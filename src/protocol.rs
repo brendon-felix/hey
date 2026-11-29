@@ -130,11 +130,64 @@ pub enum Event {
         before: u64,
         after: u64,
     },
+    /// The agent asks the terminal showing the conversation to do something
+    /// only it can; it does so as it draws this.
+    Client {
+        action: ClientAction,
+    },
     End {
         ending: Ending,
         /// How many messages the thread holds now, its answer saved.
         saved: usize,
     },
+}
+
+/// What the agent can have the terminal showing the conversation do, as the
+/// user's slash commands do: whatever is about the terminal rather than the
+/// host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ClientAction {
+    /// Show another conversation from here on (`/resume`).
+    Open { thread: SessionId },
+    /// Start an empty conversation (`/new`).
+    New,
+    /// Go on in a copy of this conversation, made once the answer has ended
+    /// so it holds all of it (`/fork`).
+    Fork,
+    /// Copy the latest reply, or all of this conversation, to the user's
+    /// clipboard (`/copy`, `/copy-all`).
+    Copy { all: bool },
+    /// Copy `text` to the user's clipboard.
+    CopyText { text: String },
+    /// Use another model for the next messages (`/model`), saved to the
+    /// config when `save` says so.
+    SetModel {
+        model: String,
+        #[serde(default)]
+        save: bool,
+    },
+    /// Think so much for the next messages (`/think`); none is the model's
+    /// default.
+    SetThinking {
+        thinking: Option<Thinking>,
+        #[serde(default)]
+        save: bool,
+    },
+    /// Highlight with another theme (`/theme`).
+    SetTheme {
+        theme: String,
+        #[serde(default)]
+        save: bool,
+    },
+    /// The goal the answers work toward (`/goal`); none clears it.
+    SetGoal { goal: Option<String> },
+    /// Clear the screen (`/clear`).
+    Clear,
+    /// Open the conversation's Markdown file in the user's editor (`/open`).
+    OpenMarkdown,
+    /// Exit hey (`/exit`).
+    Exit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,6 +399,9 @@ pub enum Surface {
     Json,
     /// `--acp`: an editor drives hey through the Agent Client Protocol.
     Acp,
+    /// Another conversation's agent sent the message, which no one reads as
+    /// it goes.
+    Thread,
 }
 
 static SURFACE: std::sync::OnceLock<Surface> = std::sync::OnceLock::new();
@@ -411,6 +467,9 @@ pub struct ClientInfo {
     /// The project the client's working directory is in, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::projects::ProjectInfo>,
+    /// The highlighting theme its terminal uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
 }
 
 /// A file or directory a mention attaches, as read where it was found, by
@@ -601,6 +660,31 @@ pub struct Undone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_action_travels_as_an_event() {
+        let event = Event::Client {
+            action: ClientAction::SetThinking {
+                thinking: Some(Thinking::High),
+                save: false,
+            },
+        };
+        let line = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            line,
+            r#"{"event":"client","action":{"action":"set_thinking","thinking":"high","save":false}}"#
+        );
+        match serde_json::from_str::<Event>(&line).unwrap() {
+            Event::Client { action } => assert_eq!(
+                action,
+                ClientAction::SetThinking {
+                    thinking: Some(Thinking::High),
+                    save: false
+                }
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn a_logged_event_reads_as_the_event_and_an_older_hosts_event_as_logged() {

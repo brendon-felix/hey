@@ -86,6 +86,7 @@ impl Client {
                 project: std::env::current_dir()
                     .ok()
                     .and_then(|dir| crate::projects::detect(&dir)),
+                theme: None,
             }),
             base,
         };
@@ -258,6 +259,7 @@ impl Client {
         }
         info.skills = crate::skills::find(&crate::agent::working_directory()).skills;
         info.project = crate::projects::detect(&crate::agent::working_directory());
+        info.theme = Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
         let request = RunRequest {
             client: Some(info),
             ..request
@@ -863,6 +865,7 @@ mod tests {
                 lent: None,
                 skills: Vec::new(),
                 project: None,
+                theme: None,
             }),
         };
         let request = RunRequest {

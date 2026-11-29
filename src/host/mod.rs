@@ -29,6 +29,7 @@ use crate::agent::{self, Model};
 use crate::checkpoint::{Checkpoints, Turn};
 use crate::compaction::{self, Applied, Compactor};
 use crate::config::{self, Config, Providers, Thinking};
+use crate::control;
 use crate::gate;
 use crate::goal;
 use crate::hooks::{HookEvent, Hooks, MAX_STOP_BLOCKS, Scope, ToolHooks};
@@ -116,6 +117,11 @@ pub struct Host {
     crew: Option<Arc<Crew>>,
     /// The model subagents use, when not their parent's.
     subagent_model: Option<String>,
+    /// The remotes the host's config names, which the user connects through.
+    remotes: Vec<String>,
+    /// Where each conversation's full Markdown, compacted parts included, is
+    /// written for the agent to search.
+    exports: PathBuf,
     threads: Mutex<HashMap<SessionId, Thread>>,
     /// What the threads are doing, published at every change.
     activity: watch::Sender<Activities>,
@@ -206,6 +212,12 @@ impl std::error::Error for ThreadError {}
 /// How long a model may take to name a thread.
 const NAMING_TIMEOUT: Duration = Duration::from_secs(60);
 
+fn checkpoints_off() -> ThreadError {
+    ThreadError::Other(anyhow::anyhow!(
+        "checkpoints are off in the host's config (`checkpoints.enabled`)"
+    ))
+}
+
 impl Host {
     /// Opens the sessions store and connects every MCP server.
     pub async fn new(config: &Config, hosting: Hosting) -> Result<Self> {
@@ -228,6 +240,7 @@ impl Host {
             wake::TOOL,
         ]
         .into_iter()
+        .chain(control::names())
         .chain(spawn)
         .chain(memory_tool);
         let host_only = host_only.map(|name| (name, &Origin::Builtin));
@@ -284,6 +297,8 @@ impl Host {
             permissions,
             crew,
             subagent_model: config.subagents.model.clone(),
+            remotes: config.remotes.keys().cloned().collect(),
+            exports: config::data_dir()?.join("exports"),
             threads: Mutex::default(),
             activity: watch::Sender::default(),
             tasks: TaskTracker::new(),
@@ -597,12 +612,15 @@ impl Host {
             Task::Answer => request.prompt.clone(),
             Task::Compact => format!("/compact {}", request.prompt).trim_end().to_owned(),
         };
-        let run = Arc::new(Run::new(
-            shown,
-            request.options.model.clone(),
-            basis.messages.len(),
-            asking,
-        ));
+        let run = Arc::new(
+            Run::new(
+                shown,
+                request.options.model.clone(),
+                basis.messages.len(),
+                asking,
+            )
+            .with_goal(request.goal.clone()),
+        );
         if let Some(failure) = self.take_memory_failure() {
             run.emit(Event::Notice { text: failure });
         }
@@ -625,7 +643,7 @@ impl Host {
                     skills: self.skills(),
                     live: Arc::new(live),
                 };
-                let agent = self.agent(&id, thread, &run, &answering);
+                let agent = self.agent(&id, thread, &run, &answering, Arc::downgrade(self));
                 self.clone()
                     .drive(id, run.clone(), agent, answering)
                     .boxed()
@@ -651,6 +669,110 @@ impl Host {
     /// or its answer is ending.
     pub fn compact_running(&self, id: &SessionId, focus: &str) -> bool {
         self.run(id).is_some_and(|run| run.compact(focus))
+    }
+
+    /// This machine's name, as calls name it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// This machine, as the model is told of it.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// How the host is run, in words.
+    pub fn hosting_description(&self) -> String {
+        match self.hosting {
+            Hosting::Local => "in the user's own terminal process".into(),
+            Hosting::Served { listen } => format!("`hey --serve`, listening on {listen}"),
+        }
+    }
+
+    /// The remotes the host's config names.
+    pub fn remotes(&self) -> &[String] {
+        &self.remotes
+    }
+
+    /// Where conversations are saved.
+    pub fn sessions_dir(&self) -> &std::path::Path {
+        self.sessions.dir()
+    }
+
+    /// The memories file, when memory is on.
+    pub fn memories_file(&self) -> Option<&std::path::Path> {
+        self.memory.as_ref().map(|memory| memory.file())
+    }
+
+    /// The model subagents of a conversation with `notes` use: the one the
+    /// agent chose for them, else the config's; none when they use their
+    /// parent's.
+    pub fn subagent_model_for(&self, notes: &Notes) -> Option<String> {
+        notes.crew().model.or_else(|| self.subagent_model.clone())
+    }
+
+    /// What conversation `id` held, for the agent to read: as the model reads
+    /// it, or with `whole` everything it ever held, compacted parts included.
+    pub fn thread_messages(&self, id: &SessionId, whole: bool) -> Result<Vec<Message>> {
+        let messages = match whole {
+            true => self.sessions.full_messages(id)?,
+            false => self.sessions.messages(id)?,
+        };
+        // What its run in progress has said is not saved yet.
+        Ok(match self.run(id) {
+            Some(run) => messages.into_iter().take(run.history()).collect(),
+            None => messages,
+        })
+    }
+
+    /// The latest reply saved in conversation `id`.
+    pub fn last_reply(&self, id: &SessionId) -> Option<String> {
+        transcript::last_reply(&self.sessions.messages(id).ok()?)
+    }
+
+    /// Writes conversation `id` as Markdown on this host, for the agent to
+    /// read and search, and returns where. With `whole` it holds every
+    /// message the conversation ever had and what the tools did.
+    pub fn export_markdown(&self, id: &SessionId, whole: bool) -> Result<PathBuf> {
+        let messages = self.thread_messages(id, whole)?;
+        let started = id
+            .started()
+            .map(|started| started.format("%Y-%m-%dT%H:%M:%S").to_string());
+        let text = match whole {
+            true => transcript::detailed_document(id.as_str(), started.as_deref(), &messages, 4_000),
+            false => transcript::document(id.as_str(), started.as_deref(), &messages),
+        }
+        .context("nothing was said in it yet")?;
+        let file = self.exports.join(format!(
+            "{}{}.md",
+            id.as_str(),
+            if whole { "-full" } else { "" }
+        ));
+        crate::fsio::write_atomic(&file, text)
+            .with_context(|| format!("cannot write {}", file.display()))?;
+        Ok(file)
+    }
+
+    /// What each earlier answer in thread `id` changed, newest first, for
+    /// `undo_changes`; `current` is the answer in progress, left out.
+    pub fn undo_preview(
+        &self,
+        id: &SessionId,
+        current: Option<&Turn>,
+    ) -> Result<Vec<Vec<String>>, ThreadError> {
+        let checkpoints = self.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
+        Ok(checkpoints.preview(id, current))
+    }
+
+    /// Puts back the files of the newest earlier answer in thread `id` that
+    /// changed any, leaving the answer in progress, `current`, alone.
+    pub fn undo_before(
+        &self,
+        id: &SessionId,
+        current: Option<&Turn>,
+    ) -> Result<Option<Undone>, ThreadError> {
+        let checkpoints = self.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
+        checkpoints.undo_except(id, current).map_err(ThreadError::Other)
     }
 
     /// Puts the files the latest answer in thread `id` that changed any
@@ -857,6 +979,7 @@ impl Host {
         thread: &Thread,
         run: &Arc<Run>,
         answering: &Answering,
+        this: std::sync::Weak<Host>,
     ) -> Agent {
         let Answering {
             model,
@@ -908,6 +1031,7 @@ impl Host {
             run: run.clone(),
             turn: self.turn(id),
         };
+        let kit_turn = kit.turn.clone();
         let (tools, routes) = kit.tools(&thread.seen, Some(live), None);
         let current = request
             .client
@@ -988,15 +1112,38 @@ impl Host {
                 run: run.clone(),
                 notes: notes.clone(),
             });
-        if let Some((name, machine)) = current {
-            builder = builder.tool(crate::projects_tool::ProjectTool {
-                projects: self.projects.clone(),
-                run: run.clone(),
-                host: self.name.clone(),
-                client: Some(machine),
-                current: Some(name),
-            });
-        }
+        let context = Arc::new(control::Context {
+            host: this,
+            run: run.clone(),
+            thread: id.clone(),
+            notes: notes.clone(),
+            options: request.options.clone(),
+            surface: request.surface,
+            client: request.client.clone(),
+            turn: kit_turn,
+        });
+        builder = builder
+            .tool(control::Threads { ctx: context.clone() })
+            .tool(control::ThreadMessage { ctx: context.clone() })
+            .tool(control::Terminal { ctx: context.clone() })
+            .tool(control::Undo { ctx: context.clone() })
+            .tool(control::EnterPlan { ctx: context.clone() })
+            .tool(control::Goal { ctx: context.clone() })
+            .tool(control::Settings { ctx: context.clone() })
+            .tool(control::Catalog { ctx: context.clone() })
+            .tool(control::Subagents { ctx: context.clone() })
+            .tool(control::Init { ctx: context });
+        let (current_name, client_machine) = match current {
+            Some((name, machine)) => (Some(name), Some(machine)),
+            None => (None, None),
+        };
+        builder = builder.tool(crate::projects_tool::ProjectTool {
+            projects: self.projects.clone(),
+            run: run.clone(),
+            host: self.name.clone(),
+            client: client_machine,
+            current: current_name,
+        });
         if let Some(client) = request
             .client
             .as_ref()
@@ -1071,6 +1218,7 @@ impl Host {
                 .clone()
                 .unwrap_or_else(|| request.options.model.clone()),
             thinking: request.options.thinking,
+            notes: Some(thread.notes.clone()),
             kinds: subagents::kinds(&agent::working_directory()),
             hooks: Some(self.scope(id)),
             instructions: thread.instructions.as_ref().and_then(Instructions::preamble),
@@ -1377,7 +1525,6 @@ impl Host {
             prompt,
             attachments,
             options,
-            goal,
             ..
         } = request;
         let scope = self.scope(id);
@@ -1442,7 +1589,7 @@ impl Host {
             let resumed = match self.stop_hooks(&scope, run, &reply, &mut stops).await {
                 Some(reason) => Some(reason),
                 None => {
-                    self.pursue(run, model, goal.as_deref(), &reply, &mut rounds)
+                    self.pursue(run, model, run.goal().as_deref(), &reply, &mut rounds)
                         .await
                 }
             };

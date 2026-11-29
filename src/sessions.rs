@@ -166,6 +166,49 @@ impl Sessions {
             .collect())
     }
 
+    /// Every message the conversation `id` ever held, in the order they were
+    /// said: those a compaction replaced too, each summary where it was
+    /// written. [`Self::messages`] gives only what the model reads now.
+    pub fn full_messages(&self, id: &SessionId) -> Result<Vec<Message>> {
+        use rig_core::conversation::{Change, Entry};
+        use rig_memory::LogRecord;
+
+        let records = rig_memory::history(&self.store, id.as_str())
+            .with_context(|| format!("cannot read the log of session {id}"))?;
+        let mut seen = std::collections::HashSet::new();
+        let mut messages = Vec::new();
+        let mut take = |entries: &[Entry]| {
+            for entry in entries {
+                if entry.id.is_none_or(|id| seen.insert(id)) {
+                    messages.push(Message::clone(&entry.message));
+                }
+            }
+        };
+        for (_, record) in &records {
+            let LogRecord::Change(recorded) = record else {
+                continue;
+            };
+            match &recorded.change {
+                Change::Push { entries } => take(entries),
+                Change::Splice { with, .. } => take(with),
+                Change::Reset { state } => {
+                    let held: Vec<Entry> = state
+                        .entries()
+                        .map(|entry| Entry {
+                            message: Arc::new(entry.message.clone()),
+                            author: entry.author.cloned(),
+                            id: Some(entry.id),
+                            made: Some(entry.made),
+                        })
+                        .collect();
+                    take(&held)
+                }
+                Change::Halt { .. } | Change::Aside { .. } => {}
+            }
+        }
+        Ok(messages)
+    }
+
     /// Adds `messages` to the conversation `id`, provided it still holds the
     /// `held` messages it held when they were said; else nothing, returning
     /// false.
@@ -414,6 +457,7 @@ fn is_summary(message: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcript;
 
     #[test]
     fn ids_from_clients_cannot_name_other_files() {
@@ -506,6 +550,19 @@ mod tests {
             (1, "Asked twice.")
         );
         assert_eq!(sessions.list().unwrap()[0].title, "first question");
+
+        // What the model reads is the summary and what follows it; the whole
+        // conversation is every message it ever held, the summary where it was
+        // written, each once.
+        let model_reads = transcript::thread(&sessions.messages(&id).unwrap());
+        assert!(!model_reads.contains("first answer"), "{model_reads}");
+        let all = sessions.full_messages(&id).unwrap();
+        let whole = transcript::thread(&all);
+        for text in said {
+            assert!(whole.contains(text), "{text} missing from {whole}");
+        }
+        assert!(whole.contains("Asked twice."), "{whole}");
+        assert_eq!(all.len(), 5, "four messages and a summary");
         fs::remove_dir_all(dir).unwrap();
     }
 }

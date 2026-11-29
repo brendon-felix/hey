@@ -84,7 +84,22 @@ pub fn thread(messages: &[Message]) -> String {
 /// shows as properties and other tools skip over, then [`thread`]. None when
 /// nothing was said yet.
 pub fn document(id: &str, started: Option<&str>, messages: &[Message]) -> Option<String> {
-    let body = thread(messages);
+    framed(id, started, messages, thread(messages))
+}
+
+/// [`document`] with the tool calls and their results too, each result cut
+/// to `result_chars`: for finding a detail in a conversation that was
+/// compacted, `messages` being all it ever held.
+pub fn detailed_document(
+    id: &str,
+    started: Option<&str>,
+    messages: &[Message],
+    result_chars: usize,
+) -> Option<String> {
+    framed(id, started, messages, detailed(messages, result_chars))
+}
+
+fn framed(id: &str, started: Option<&str>, messages: &[Message], body: String) -> Option<String> {
     if body.is_empty() {
         return None;
     }
@@ -104,6 +119,82 @@ pub fn document(id: &str, started: Option<&str>, messages: &[Message]) -> Option
     }
     front.push_str("tags: [hey]\n---\n\n");
     Some(format!("{front}# {title}\n\n{body}\n"))
+}
+
+/// [`thread`] with what the model called and what came back: calls as
+/// fenced JSON under their reply, results under the user, each cut to
+/// `result_chars`.
+pub fn detailed(messages: &[Message], result_chars: usize) -> String {
+    let cut = |text: &str| match text.char_indices().nth(result_chars) {
+        Some((at, _)) => format!("{}\n… ({} more characters)", &text[..at], text[at..].chars().count()),
+        None => text.to_owned(),
+    };
+    let fence = |label: &str, body: &str| {
+        let ticks = "`".repeat(longest_run(body).max(2) + 1);
+        format!("{label}\n{ticks}\n{body}\n{ticks}")
+    };
+    messages
+        .iter()
+        .filter_map(|message| {
+            let mut parts: Vec<String> = Vec::new();
+            let heading = match said(message) {
+                Some((speaker, texts)) => {
+                    parts.extend(texts.iter().map(|text| (*text).to_owned()));
+                    speaker.heading()
+                }
+                None => match message {
+                    Message::Assistant(_) => Speaker::Assistant.heading(),
+                    _ => Speaker::User.heading(),
+                },
+            };
+            match message {
+                Message::Assistant(reply) => {
+                    for content in &reply.content {
+                        if let AssistantContent::ToolCall(call) = content {
+                            let args = serde_json::Value::Object(call.function.arguments.clone());
+                            parts.push(fence(
+                                &format!("**Tool call** `{}`", call.function.name),
+                                &cut(&serde_json::to_string_pretty(&args).unwrap_or_default()),
+                            ));
+                        }
+                    }
+                }
+                Message::User { content } => {
+                    for content in content {
+                        if let UserContent::ToolResult(result) = content {
+                            let text: Vec<&str> = result
+                                .content
+                                .iter()
+                                .filter_map(rig_core::message::ToolResultContent::as_text)
+                                .filter(|text| steer::prompts_in(text).is_none())
+                                .collect();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            let label = match result.is_error {
+                                true => format!("**Tool error** `{}`", result.name),
+                                false => format!("**Tool result** `{}`", result.name),
+                            };
+                            parts.push(fence(&label, &cut(&text.join("\n"))));
+                        }
+                    }
+                }
+                Message::System { .. } => return None,
+            }
+            (!parts.is_empty()).then(|| format!("{heading}\n\n{}", parts.join("\n\n")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The length of the longest run of backticks in `text`.
+fn longest_run(text: &str) -> usize {
+    let (mut longest, mut run) = (0, 0);
+    for character in text.chars() {
+        run = if character == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    longest
 }
 
 /// The latest reply: all the model wrote after the prompt it answered, as

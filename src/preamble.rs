@@ -296,6 +296,13 @@ impl Setting<'_> {
                               reply as a stream of JSON events, and no one can answer \
                               questions, so decide sensibly."
                 .into(),
+            Surface::Thread => "Another conversation's agent started this run by sending you \
+                                a message with `thread_message`; no user is reading as you \
+                                go, and no one can answer questions. Do what it asks and \
+                                end with a reply that says what you did or found: the \
+                                sender can read it with `threads`, and you can message it \
+                                back with `thread_message` if it needs more."
+                .into(),
             Surface::Acp => "You run as an external agent in an editor through the Agent \
                              Client Protocol (`hey --acp`), not in a terminal: replies are \
                              shown in the editor's chat panel, which renders Markdown \

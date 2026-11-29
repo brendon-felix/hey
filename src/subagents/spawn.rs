@@ -46,6 +46,9 @@ pub struct Spawn {
     pub kit: Kit,
     pub model: String,
     pub thinking: Option<Thinking>,
+    /// What the agent chose for its subagents, which wins over the above and
+    /// may change while the run goes on.
+    pub notes: Option<Arc<crate::notes::Notes>>,
     /// The kinds of agent a task may name as its `type`.
     pub kinds: Kinds,
     pub hooks: Option<Scope>,
@@ -194,6 +197,9 @@ impl Spawn {
             agent: agent.clone(),
             label: label.to_owned(),
         });
+        let chosen = self.notes.as_ref().map(|notes| notes.crew()).unwrap_or_default();
+        let model = chosen.model.unwrap_or_else(|| self.model.clone());
+        let thinking = chosen.thinking.or(self.thinking);
         let mut message = message.to_owned();
         let mut blocked = 0;
         let result = loop {
@@ -201,8 +207,8 @@ impl Spawn {
                 agent,
                 label,
                 message: &message,
-                model: &self.model,
-                thinking: self.thinking,
+                model: &model,
+                thinking,
                 kind,
                 hooks: self.hooks.as_ref(),
                 instructions: self.instructions.as_deref(),

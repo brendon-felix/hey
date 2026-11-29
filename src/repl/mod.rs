@@ -25,7 +25,9 @@ use crate::clipboard::{Clipboard, Copied};
 use crate::config::{Config, Setting, Thinking};
 use crate::mention;
 use crate::permissions::Permission;
-use crate::protocol::{AgentId, ApprovalId, Ask, ModelInfo, RunId, RunOptions, Snapshot};
+use crate::protocol::{
+    AgentId, ApprovalId, Ask, ClientAction, ModelInfo, RunId, RunOptions, Snapshot,
+};
 use crate::render::{self, Reply, Style, Theme, palette, screen, snailprint};
 use crate::sessions::SessionId;
 use crate::skills::Invocation;
@@ -88,11 +90,16 @@ struct Session {
     /// The condition `/goal` set, which each answer works toward.
     goal: Option<String>,
     config_path: Option<PathBuf>,
+    /// What the agent asked this terminal to do once its answer ended.
+    pending: Vec<ClientAction>,
 }
 
 struct Current {
     follow: Follow,
     then: Then,
+    /// Whether this terminal sent the message the run answers, rather than
+    /// following one another terminal or machine started.
+    mine: bool,
 }
 
 /// What follows the end of the run this terminal follows.
@@ -191,6 +198,7 @@ impl Repl {
             plan: false,
             goal: None,
             config_path: setup.config_path,
+            pending: Vec::new(),
         };
         if setup.plan {
             session.set_plan(true).await;
@@ -219,6 +227,9 @@ impl Repl {
         }
         loop {
             session.prepare(&mut editor).await;
+            if let Flow::Exit = session.perform(&mut editor).await {
+                break;
+            }
             let read;
             (editor, read) = session.read(editor).await;
             if let Flow::Exit = session.handle(read, &mut editor).await {
@@ -311,7 +322,14 @@ impl Session {
                 self.asking = Some((id, ask));
                 screen::wake_when_printed(wake.clone());
             }
-            Step::Ended(outcome) => self.ended(outcome).await,
+            Step::Ended(outcome) => {
+                self.ended(outcome).await;
+                // The read is broken off so the actions are done at once, not
+                // at the next line typed.
+                if !self.pending.is_empty() {
+                    wake.store(true, Ordering::Relaxed);
+                }
+            }
         }
         if !self.returned.is_empty() {
             wake.store(true, Ordering::Relaxed);
@@ -473,10 +491,18 @@ impl Session {
     /// sent if it answered, or was stopped for that; else what waited goes
     /// back to the input.
     async fn ended(&mut self, outcome: Outcome) {
-        let Some(Current { follow, then }) = self.current.take() else {
+        let Some(Current {
+            follow,
+            then,
+            mine,
+        }) = self.current.take()
+        else {
             return;
         };
-        let turn = follow.end(&self.backend, &self.thread, outcome).await;
+        let mut turn = follow.end(&self.backend, &self.thread, outcome).await;
+        if mine {
+            self.pending.append(&mut turn.actions);
+        }
         self.record(&turn);
         let unsteered = self.outbox.unsteered();
         if matches!(then, Then::Halt) {
@@ -585,6 +611,7 @@ impl Session {
         self.current = Some(Current {
             follow,
             then: Then::Answer,
+            mine: true,
         });
     }
 
@@ -683,6 +710,9 @@ impl Session {
             (Some(running), Some(events)) => {
                 render::user_message(&running.prompt);
                 self.follow(Follow::new(events, &self.style));
+                if let Some(current) = &mut self.current {
+                    current.mine = false;
+                }
             }
             _ => turn::viewed(&self.backend, &self.thread).await,
         }
@@ -783,6 +813,48 @@ impl Session {
                 .collect(),
         );
         Ok(all)
+    }
+
+    /// Does what the agent asked of this terminal once its answer ended, in
+    /// the order it asked. A failed one is told and the rest go on.
+    async fn perform(&mut self, editor: &mut Editor) -> Flow {
+        if self.current.is_some() {
+            return Flow::Continue;
+        }
+        for action in std::mem::take(&mut self.pending) {
+            if let ClientAction::Exit = action {
+                return Flow::Exit;
+            }
+            if let Err(error) = self.act(action, editor).await {
+                render::error(&format!("{error:#}"));
+                println!();
+            }
+        }
+        Flow::Continue
+    }
+
+    async fn act(&mut self, action: ClientAction, editor: &mut Editor) -> Result<()> {
+        match action {
+            ClientAction::Open { thread } => self.open(thread).await,
+            ClientAction::New => {
+                self.set_thread(SessionId::new());
+                println!("{}\n", "Started a new conversation.".bold());
+            }
+            ClientAction::Fork => self.fork().await?,
+            ClientAction::Copy { all } => {
+                let scope = if all { Scope::Thread } else { Scope::Reply };
+                self.copy(scope).await?
+            }
+            ClientAction::CopyText { text } => self.copy_text(&text, "the text")?,
+            ClientAction::SetModel { model, save } => self.use_model(&model, save).await?,
+            ClientAction::SetThinking { thinking, save } => self.use_thinking(thinking, save),
+            ClientAction::SetTheme { theme, save } => self.use_theme(&theme, save, editor)?,
+            ClientAction::SetGoal { goal } => self.set_goal(goal),
+            ClientAction::OpenMarkdown => self.write_markdown(None).await?,
+            ClientAction::Clear => editor.clear_screen(),
+            ClientAction::Exit => {}
+        }
+        Ok(())
     }
 
     async fn execute(&mut self, command: Command, editor: &mut Editor) -> Result<()> {
@@ -976,7 +1048,13 @@ impl Session {
             return Ok(());
         };
         let what = format!("{what} ({} lines)", text.lines().count());
-        match self.clipboard.copy(&text)? {
+        self.copy_text(&text, &what)
+    }
+
+    /// Puts `text`, which is `what`, on the user's clipboard.
+    fn copy_text(&mut self, text: &str, what: &str) -> Result<()> {
+        let what = what.to_owned();
+        match self.clipboard.copy(text)? {
             Copied::System => println!("{}\n", format!("Copied {what}.").bold()),
             Copied::Terminal(unavailable) => {
                 println!(
@@ -1116,12 +1194,21 @@ impl Session {
                 None => return Ok(()),
             },
         };
-        let model = self.backend.model(&reference).await?;
+        self.use_model(&reference, true).await
+    }
+
+    /// Uses `reference` from the next message, saving it to the config when
+    /// `save` says so.
+    async fn use_model(&mut self, reference: &str, save: bool) -> Result<()> {
+        let model = self.backend.model(reference).await?;
         self.options.model = model.reference;
         self.window = model.context_window;
         self.show_status(None, None);
-        println!("{} {}", "Using".bold(), palette().name.paint(&reference));
-        self.save(Setting::Model(&reference));
+        println!("{} {}", "Using".bold(), palette().name.paint(reference));
+        match save {
+            true => self.save(Setting::Model(reference)),
+            false => println!(),
+        }
         Ok(())
     }
 
@@ -1241,11 +1328,20 @@ impl Session {
             DEFAULT_THINKING => None,
             level => Some(level.parse::<Thinking>().map_err(anyhow::Error::msg)?),
         };
+        self.use_thinking(thinking, true);
+        Ok(())
+    }
+
+    /// Thinks `thinking` from the next message, saving it to the config when
+    /// `save` says so.
+    fn use_thinking(&mut self, thinking: Option<Thinking>, save: bool) {
         self.options.thinking = thinking;
         let described = thinking.map_or("the model's default", Thinking::as_str);
         println!("{} {}", "Thinking:".bold(), palette().name.paint(described));
-        self.save(Setting::Thinking(thinking));
-        Ok(())
+        match save {
+            true => self.save(Setting::Thinking(thinking)),
+            false => println!(),
+        }
     }
 
     fn switch_theme(&mut self, theme: Option<String>, editor: &mut Editor) -> Result<()> {
@@ -1256,13 +1352,21 @@ impl Session {
                 None => return Ok(()),
             },
         };
-        render::set_theme(Theme::load(&theme)?);
+        self.use_theme(&theme, true, editor)
+    }
+
+    /// Highlights with `theme`, saving it to the config when `save` says so.
+    fn use_theme(&mut self, theme: &str, save: bool, editor: &mut Editor) -> Result<()> {
+        render::set_theme(Theme::load(theme)?);
         editor.restyle();
         self.style.highlight = true;
         let mut sample = Reply::new(&self.style);
         sample.text(theme_picker::SAMPLE);
         sample.finish();
-        self.save(Setting::Theme(&theme));
+        match save {
+            true => self.save(Setting::Theme(theme)),
+            false => println!(),
+        }
         Ok(())
     }
 

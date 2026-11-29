@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::config::Thinking;
 use crate::permissions::Permissions;
 
 /// One item of the agent's todo list.
@@ -69,6 +70,18 @@ struct Saved {
     plan: bool,
     #[serde(default)]
     todos: Vec<Todo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subagent_thinking: Option<Thinking>,
+}
+
+/// What the agent chose for its subagents in this conversation, over the
+/// config's and its own.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Crew {
+    pub model: Option<String>,
+    pub thinking: Option<Thinking>,
 }
 
 /// A conversation's notes. Plan mode lives in its tool permissions, which
@@ -77,6 +90,7 @@ pub struct Notes {
     file: Option<PathBuf>,
     permissions: Arc<Permissions>,
     todos: Mutex<Vec<Todo>>,
+    crew: Mutex<Crew>,
 }
 
 impl Notes {
@@ -93,7 +107,21 @@ impl Notes {
             file,
             permissions,
             todos: Mutex::new(saved.todos),
+            crew: Mutex::new(Crew {
+                model: saved.subagent_model,
+                thinking: saved.subagent_thinking,
+            }),
         }
+    }
+
+    /// The model and thinking level chosen for this conversation's subagents.
+    pub fn crew(&self) -> Crew {
+        self.crew.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn set_crew(&self, crew: Crew) {
+        *self.crew.lock().unwrap_or_else(PoisonError::into_inner) = crew;
+        self.save();
     }
 
     pub fn planning(&self) -> bool {
@@ -118,9 +146,12 @@ impl Notes {
         let Some(file) = &self.file else {
             return;
         };
+        let crew = self.crew();
         let saved = Saved {
             plan: self.planning(),
             todos: self.todos(),
+            subagent_model: crew.model,
+            subagent_thinking: crew.thinking,
         };
         let json = match serde_json::to_vec(&saved) {
             Ok(json) => json,
@@ -153,11 +184,17 @@ mod tests {
         let notes = Notes::load(Some(file.clone()), Arc::default());
         notes.set_planning(true);
         notes.set_todos(todos.clone());
+        let crew = Crew {
+            model: Some("openai/mini".into()),
+            thinking: Some(Thinking::Low),
+        };
+        notes.set_crew(crew.clone());
 
         let permissions = Arc::new(Permissions::default());
         let again = Notes::load(Some(file.clone()), permissions.clone());
         assert!(permissions.planning(), "plan mode reaches the permissions");
         assert_eq!(again.todos(), todos);
+        assert_eq!(again.crew(), crew);
         assert_eq!(
             todo_section(&todos).as_deref(),
             Some("## Todo list\n- [~] write tests")

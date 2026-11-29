@@ -14,8 +14,8 @@ use crate::backend::{Backend, Events};
 use crate::mention;
 use crate::notify;
 use crate::protocol::{
-    AgentId, ApprovalId, Ask, Attachment, Ending, Event, FollowerId, RunId, RunOptions, RunRequest,
-    Task,
+    AgentId, ApprovalId, Ask, Attachment, ClientAction, Ending, Event, FollowerId, RunId,
+    RunOptions, RunRequest, Task,
 };
 use crate::render::{self, Stream, Style, screen};
 use crate::sessions::SessionId;
@@ -39,6 +39,8 @@ pub struct Turn {
     pub saved: Option<usize>,
     /// Whether the thread was left in plan mode, when the run changed it.
     pub plan: Option<bool>,
+    /// What the agent asked this terminal to do once the run ended, in order.
+    pub actions: Vec<ClientAction>,
     /// How long the run took, when the host said when it began.
     pub elapsed: Option<Duration>,
 }
@@ -160,6 +162,7 @@ pub async fn run(
                 run: None,
                 saved: None,
                 plan: None,
+                actions: Vec::new(),
                 elapsed: None,
             }
         }
@@ -241,6 +244,8 @@ struct Seen {
     follower: Option<FollowerId>,
     /// Plan mode, as the run last changed it.
     plan: Option<bool>,
+    /// What the agent asked this terminal to do, once the run ends.
+    actions: Vec<ClientAction>,
 }
 
 impl Seen {
@@ -374,6 +379,7 @@ impl Follow {
             run: self.seen.run,
             saved: self.seen.saved,
             plan: self.seen.plan,
+            actions: std::mem::take(&mut self.seen.actions),
             elapsed: self.began.map(|began| began.elapsed()),
         }
     }
@@ -422,6 +428,7 @@ impl Follow {
                 self.seen.plan = Some(on);
                 render::notice(if on { "plan mode" } else { "left plan mode" });
             }
+            Event::Client { action } => self.seen.actions.push(action),
             Event::Compacted {
                 summary,
                 before,
@@ -592,6 +599,7 @@ fn report(event: Event) -> Option<Outcome> {
         | Event::Decided { .. }
         | Event::Context { .. }
         | Event::Compacted { .. }
+        | Event::Client { .. }
         | Event::Plan { .. }
         | Event::AgentStarted { .. }
         | Event::Agent { .. }

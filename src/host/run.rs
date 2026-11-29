@@ -38,6 +38,9 @@ pub struct Run {
     steers: Mutex<Waiting>,
     /// Compactions asked for the next model call to make.
     compactions: Mutex<compaction::Requests>,
+    /// The condition the answer is judged against, which the user's `/goal`
+    /// set and the agent may set or clear as it works.
+    goal: Mutex<Option<String>>,
     log: watch::Sender<Vec<Event>>,
     approvals: Mutex<HashMap<ApprovalId, oneshot::Sender<Decision>>>,
     calls: Mutex<Calls>,
@@ -102,6 +105,7 @@ impl Run {
             history,
             steers: Mutex::default(),
             compactions: Mutex::default(),
+            goal: Mutex::default(),
             log: watch::Sender::default(),
             approvals: Mutex::default(),
             calls: Mutex::default(),
@@ -111,6 +115,22 @@ impl Run {
             asking_changed: Box::new(asking_changed),
             patience: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Starts the run working toward `goal`, if there is one.
+    pub fn with_goal(self, goal: Option<String>) -> Self {
+        *lock(&self.goal) = goal;
+        self
+    }
+
+    /// The goal the answer is judged against now.
+    pub fn goal(&self) -> Option<String> {
+        lock(&self.goal).clone()
+    }
+
+    /// Works toward `goal` from the next judgement on; none clears it.
+    pub fn set_goal(&self, goal: Option<String>) {
+        *lock(&self.goal) = goal;
     }
 
     /// Has calls for a machine no client follows wait up to `patience` for

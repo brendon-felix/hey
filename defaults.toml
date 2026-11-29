@@ -247,7 +247,9 @@ result_bytes = 16384
 # Rules by tool. Built-in tools: read, list, search, write, edit, move, delete,
 # shell, spawn_process, process_output, process_list, process_kill, skill,
 # fetch, web_search, spawn_agents, compact, todo, ask_user, exit_plan,
-# tool_search, mcp_call, mcp_resources, mcp_read_resource. In plan mode
+# tool_search, mcp_call, mcp_resources, mcp_read_resource, clipboard, threads,
+# thread_message, terminal, undo_changes, enter_plan, goal, settings, catalog,
+# subagent_view, init_agents_md, project. In plan mode
 # (`/plan`, `hey --plan`) only those that change nothing run, whatever their
 # rule says. MCP tools are "mcp:<server>:<tool>", or "mcp:<server>" for all of
 # a server's tools; a deferred tool called through `mcp_call` is permitted
@@ -266,6 +268,18 @@ todo = "allow"
 ask_user = "allow"
 exit_plan = "allow"
 tool_search = "allow"
+# The slash commands as tools. `thread_message` starts work in other
+# conversations and `undo_changes` puts files back, so they ask (the default
+# for a tool with no rule); the rest only look or change the view.
+threads = "allow"
+terminal = "allow"
+enter_plan = "allow"
+goal = "allow"
+settings = "allow"
+catalog = "allow"
+subagent_view = "allow"
+init_agents_md = "allow"
+clipboard = "allow"
 
 [subagents]
 # Let the agent start subagents (the `spawn_agents` tool): agents that each

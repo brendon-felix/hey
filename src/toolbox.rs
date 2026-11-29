@@ -34,7 +34,7 @@ use crate::web::Web;
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
-pub const BUILTIN: [&str; 13] = [
+pub const BUILTIN: [&str; 14] = [
     Read::NAME,
     List::NAME,
     Search::NAME,
@@ -48,6 +48,7 @@ pub const BUILTIN: [&str; 13] = [
     ProcessList::NAME,
     ProcessKill::NAME,
     Table::NAME,
+    crate::clipboard_tool::NAME,
 ];
 
 /// This machine's name: `HEY_MACHINE`, else its host name without the
@@ -399,6 +400,7 @@ impl Toolbox {
             dynamic(ProcessList),
             dynamic(ProcessKill),
             dynamic(Table),
+            dynamic(crate::clipboard_tool::Clipboard),
             dynamic(self.web.fetch()),
         ];
         let search = self.web.search().map(dynamic);

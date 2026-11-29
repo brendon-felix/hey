@@ -283,6 +283,7 @@ mod tests {
                 lent: None,
                 skills: Vec::new(),
                 project: None,
+                theme: None,
             },
             surface: Surface::Repl,
         }

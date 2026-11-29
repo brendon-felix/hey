@@ -182,6 +182,11 @@ pub fn prompts(result: &ToolResult) -> impl Iterator<Item = &str> {
 }
 
 /// The message `text` carries, when it is one.
+pub fn prompts_in(text: &str) -> Option<&str> {
+    prompt(text)
+}
+
+/// The message `text` carries, when it is one.
 fn prompt(text: &str) -> Option<&str> {
     text.strip_prefix(OPEN)?.strip_suffix(CLOSE)
 }

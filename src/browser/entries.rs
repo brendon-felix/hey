@@ -271,6 +271,7 @@ impl Transcript {
             Event::Steered { prompt } => self.user(prompt),
             Event::Plan { on: true } => self.push(Kind::Notice("plan mode".into())),
             Event::Plan { on: false } => self.push(Kind::Notice("left plan mode".into())),
+            Event::Client { .. } => {}
             Event::Compacted {
                 summary,
                 before,

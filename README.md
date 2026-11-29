@@ -138,6 +138,32 @@ Type `/` or press Tab to see commands and skills; the status line describes the 
 `/model`, `/think` and `/theme` save their choice to the config file, so later sessions start
 with it; `--model` and `--think` apply to one run only.
 
+### Commands by asking
+
+Every command above can be asked for in plain language ("switch to a cheaper model", "fork this
+and go on in the copy", "undo what you just did"); the agent has a tool for each, and sees the
+values they take with `catalog`:
+
+| Tool | Does what | Asks by default |
+| --- | --- | --- |
+| `compact` | `/compact` | no |
+| `threads` | `/threads`, `/resume`, `/fork`, `/new` and `/open`: list, read, resume, fork, start and export conversations. `export` with `detail` writes every message a conversation ever held, compacted parts and tool calls included, for the agent to search after a compaction | no |
+| `thread_message` | Starts a new conversation, or messages an existing one, whose agent answers on its own and can message back; with `wait` it returns the reply | yes |
+| `terminal` | `/copy`, `/copy-all`, `/open`, `/clear`, `/exit`, and copying text it wrote; done once the answer ends | no |
+| `clipboard` | Reads the clipboard, on the machine the call names | no |
+| `undo_changes` | `/undo`, with a preview of what each answer changed | yes |
+| `enter_plan` | `/plan` (leaving it is `exit_plan`) | no |
+| `goal` | `/goal`: set, show and clear | no |
+| `settings` | `/model`, `/think`, `/theme`, and the model and thinking subagents use | no |
+| `catalog` | The models, thinking levels, themes, host, tools, MCP servers, skills, subagent kinds and projects, and the commands | no |
+| `subagent_view` | `/view <agent>`: list subagents and read what they did | no |
+| `init_agents_md` | `/init` | no |
+| `project` | `/projects`: list, where, status, adopt, record, forget a location, host copy consent, per-project tool rules, remove | `adopt` and changes ask the user themselves |
+
+Changes to the model, thinking and theme apply to the terminal, so they need the interactive REPL;
+they last for the session unless the agent is told to save them. Plan mode lets the read-only ones
+run; set any of them in `[tools.permissions]` like other tools.
+
 `/model` and its Tab completion list the models the host can use, with their names, context
 windows, whether they think, and prices in USD per million input/output tokens. Models come
 from rig's catalog for each vendor with an API key set, and from the vendor itself where they

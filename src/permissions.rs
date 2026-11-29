@@ -52,15 +52,19 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
         crate::projects::TOOL,
         // Only leaves a note for the host to act on.
         crate::wake::TOOL,
+        // Reads the clipboard the user would paste.
+        crate::clipboard_tool::NAME,
     ];
     tools
+        .into_iter()
+        .chain(crate::control::ALLOWED)
         .map(|tool| (tool.to_owned(), Permission::Allow))
-        .into()
+        .collect()
 }
 
 /// The tools plan mode lets run: those that change nothing. Subagents
 /// share their conversation's permissions, so theirs are held to it too.
-const PLANNING: [&str; 17] = [
+const PLANNING: [&str; 18] = [
     "read",
     "list",
     "search",
@@ -68,6 +72,7 @@ const PLANNING: [&str; 17] = [
     "process_list",
     "fetch",
     "web_search",
+    crate::clipboard_tool::NAME,
     crate::skills::TOOL,
     crate::compaction::TOOL,
     crate::subagents::TOOL,
@@ -82,7 +87,7 @@ const PLANNING: [&str; 17] = [
 
 /// Whether plan mode lets `tool` run.
 pub fn plans_with(tool: &str) -> bool {
-    PLANNING.contains(&tool)
+    PLANNING.contains(&tool) || crate::control::PLANNING.contains(&tool)
 }
 
 /// What the model is told of a call plan mode does not let run.

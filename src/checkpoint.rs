@@ -127,8 +127,17 @@ impl Checkpoints {
     /// back as they were before it, and forgets its checkpoint; `None` when
     /// no answer left one.
     pub fn undo(&self, id: &SessionId) -> Result<Option<Undone>> {
+        self.undo_except(id, None)
+    }
+
+    /// [`Self::undo`], leaving alone the answer in progress, `current`,
+    /// whose files are still being kept.
+    pub fn undo_except(&self, id: &SessionId, current: Option<&Turn>) -> Result<Option<Undone>> {
         let thread = self.dir.join(id.as_str());
         let mut answers = answers(&thread);
+        if let Some(current) = current {
+            answers.retain(|(_, dir)| *dir != current.dir);
+        }
         let Some((_, dir)) = answers.pop() else {
             return Ok(None);
         };
@@ -168,6 +177,28 @@ impl Checkpoints {
         }
         fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()))?;
         Ok(Some(undone))
+    }
+
+    /// The files each earlier answer in thread `id` changed, newest first,
+    /// that [`Self::undo_except`] would put back; `current` is left out.
+    pub fn preview(&self, id: &SessionId, current: Option<&Turn>) -> Vec<Vec<String>> {
+        let mut found = answers(&self.dir.join(id.as_str()));
+        if let Some(current) = current {
+            found.retain(|(_, dir)| *dir != current.dir);
+        }
+        found
+            .into_iter()
+            .rev()
+            .map(|(_, dir)| {
+                fs::read(dir.join(MANIFEST))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Vec<Entry>>(&bytes).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|entry| entry.path.display().to_string())
+                    .collect()
+            })
+            .collect()
     }
 
     /// Forgets thread `id`'s checkpoints, as when it is deleted.

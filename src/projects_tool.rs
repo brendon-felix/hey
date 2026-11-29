@@ -19,12 +19,18 @@ use crate::projects::{self, Consent, Projects, Report};
 use crate::protocol::{Ask, Call, Decision};
 
 const GUIDANCE: &str = "Finds out where the project the user is working in lives and whether its \
-copies match, and keeps a copy on this host. `where` lists its places; `status` reports each \
-copy's branch, HEAD and uncommitted changes and whether they match (it does not fetch); `adopt` \
-asks the user whether this host may keep a copy of a project that has none, and clones it from \
-its git remote if they agree; `record` notes a copy you made in `path` on `machine`, as the \
-`project-sync` skill describes for a project with no remote. To bring copies level, follow the \
-`project-sync` skill.";
+copies match, keeps a copy on this host, and manages the host's project registry as the user's \
+`/projects` does. `list` gives every project the host knows; `where` lists one's places; `status` \
+reports each copy's branch, HEAD and uncommitted changes and whether they match (it does not \
+fetch); `adopt` asks the user whether this host may keep a copy of a project that has none, and \
+clones it from its git remote if they agree; `record` notes a copy you made in `path` on \
+`machine`, as the `project-sync` skill describes for a project with no remote; `forget_location` \
+drops a recorded place (`machine`); `host_copy` sets whether this host may keep a copy \
+(`consent`: `unasked`, `granted` or `never`), which the user decides, so use it only when they \
+asked; `set_tool` sets the permission (`allow`, `confirm` or `deny`) of a `tool` while working on \
+the project, or clears it when `permission` is left out; `remove` forgets the project (the user \
+must have asked, and no files are deleted). `project` defaults to the one the user works in. To \
+bring copies level, follow the `project-sync` skill.";
 
 pub struct ProjectTool {
     pub projects: Arc<Projects>,
@@ -40,10 +46,15 @@ pub struct ProjectTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    List,
     Where,
     Status,
     Adopt,
     Record,
+    ForgetLocation,
+    HostCopy,
+    SetTool,
+    Remove,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -53,12 +64,21 @@ pub struct Args {
     /// The project's name; the one the user works in when left out.
     #[serde(default)]
     pub project: Option<String>,
-    /// For `record`: the machine the copy is on.
+    /// For `record`, `forget_location`: the machine the copy is on.
     #[serde(default)]
     pub machine: Option<String>,
     /// For `record`: the copy's directory.
     #[serde(default)]
     pub path: Option<String>,
+    /// For `host_copy`: `unasked`, `granted` or `never`.
+    #[serde(default)]
+    pub consent: Option<String>,
+    /// For `set_tool`: the tool's name.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// For `set_tool`: `allow`, `confirm` or `deny`; leave it out to clear the rule.
+    #[serde(default)]
+    pub permission: Option<String>,
 }
 
 fn failed(text: impl Into<String>) -> ToolExecutionError {
@@ -195,8 +215,23 @@ impl ProjectTool {
     fn save(&self, name: &str, change: impl FnOnce(&mut projects::Project)) -> Result<(), ToolExecutionError> {
         self.projects
             .update(name, change)
-            .map_err(|error| failed(format!("{error:#}")))?;
-        Ok(())
+            .map_err(|error| failed(format!("{error:#}")))?
+            .then_some(())
+            .ok_or_else(|| failed(format!("no project `{name}`")))
+    }
+
+    /// Has the user confirm a change to the registry, which the tool being
+    /// allowed does not stand for.
+    async fn sure(&self, question: &str) -> Result<(), ToolExecutionError> {
+        let ask = Ask::Question {
+            question: question.to_owned(),
+            choices: vec!["Yes".into(), "No".into()],
+        };
+        match self.run.ask(ask).await {
+            Decision::Answer(answer) if answer == "Yes" => Ok(()),
+            Decision::Stop => Err(failed("stopped")),
+            _ => Err(failed("the user declined; do not retry")),
+        }
     }
 }
 
@@ -220,6 +255,90 @@ impl Tool for ProjectTool {
 
     async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
         match args.action {
+            Action::List => {
+                let all = self.projects.all();
+                if all.is_empty() {
+                    return Ok("The host knows no projects yet.".into());
+                }
+                let mut out = String::new();
+                for (name, project) in all {
+                    out.push_str(&format!("{name} (host copy: {:?})\n", project.host_copy));
+                    if let Some(remote) = &project.remote {
+                        out.push_str(&format!("  git remote: {remote}\n"));
+                    }
+                    for (machine, path) in &project.locations {
+                        out.push_str(&format!("  {machine}: {path}\n"));
+                    }
+                    for (tool, rule) in &project.tools {
+                        out.push_str(&format!("  tool {tool}: {rule:?}\n"));
+                    }
+                }
+                Ok(out)
+            }
+            Action::ForgetLocation => {
+                let name = self.name(&args)?;
+                let machine = args
+                    .machine
+                    .ok_or_else(|| failed("`forget_location` needs `machine`"))?;
+                self.sure(&format!("Forget where `{name}` lives on {machine}?")).await?;
+                self.save(&name, |p| {
+                    p.locations.remove(&machine);
+                })?;
+                Ok(format!("forgot `{name}` on {machine}"))
+            }
+            Action::HostCopy => {
+                let name = self.name(&args)?;
+                let consent = match args.consent.as_deref().map(str::trim) {
+                    Some("unasked") => Consent::Unasked,
+                    Some("granted") => Consent::Granted,
+                    Some("never") => Consent::Never,
+                    _ => return Err(failed("`host_copy` needs `consent`: unasked, granted or never")),
+                };
+                self.sure(&format!(
+                    "Set whether this host may keep a copy of `{name}` to {consent:?}?"
+                ))
+                .await?;
+                self.save(&name, |p| p.host_copy = consent)?;
+                Ok(format!("host copy of `{name}`: {consent:?}"))
+            }
+            Action::SetTool => {
+                let name = self.name(&args)?;
+                let tool = args.tool.ok_or_else(|| failed("`set_tool` needs `tool`"))?;
+                let permission = match args.permission.as_deref().map(str::trim) {
+                    None | Some("") => None,
+                    Some("allow") => Some(crate::permissions::Permission::Allow),
+                    Some("confirm") => Some(crate::permissions::Permission::Confirm),
+                    Some("deny") => Some(crate::permissions::Permission::Deny),
+                    Some(other) => {
+                        return Err(failed(format!(
+                            "no permission `{other}`; use allow, confirm or deny"
+                        )));
+                    }
+                };
+                self.sure(&format!(
+                    "While working on `{name}`, set `{tool}` to {}?",
+                    permission.map_or("no rule".to_owned(), |rule| format!("{rule:?}"))
+                ))
+                .await?;
+                self.save(&name, |p| {
+                    match permission {
+                        Some(rule) => p.tools.insert(tool.clone(), rule),
+                        None => p.tools.remove(&tool),
+                    };
+                })?;
+                Ok(format!("`{tool}` for `{name}`: {}", permission.map_or("cleared".to_owned(), |rule| format!("{rule:?}"))))
+            }
+            Action::Remove => {
+                let name = self.name(&args)?;
+                self.sure(&format!(
+                    "Forget the project `{name}`? Its places and rules are dropped; no files are deleted."
+                ))
+                .await?;
+                match self.projects.remove(&name).map_err(|error| failed(format!("{error:#}")))? {
+                    true => Ok(format!("forgot `{name}`")),
+                    false => Err(failed(format!("no project `{name}`"))),
+                }
+            }
             Action::Where => {
                 let name = self.name(&args)?;
                 let project = self.projects.get(&name).ok_or_else(|| failed(format!("no project `{name}`")))?;
