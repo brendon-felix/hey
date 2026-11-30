@@ -64,13 +64,22 @@ pub async fn connect_one(name: &str, server: &McpServer) -> Result<Connected> {
 }
 
 async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
-    let client = ClientConfig::default();
-    // Try `server/discover` (protocol 2026-07-28, per-request `_meta`) first,
-    // and fall back to the `initialize` handshake for older servers.
-    let lifecycle = ClientLifecycleMode::Auto {
+    // Try `server/discover` (protocol 2026-07-28, per-request `_meta`) first.
+    // Servers on older protocols answer it with an unusable reply or an
+    // error, so on any failure start over with the `initialize` handshake.
+    let discover = ClientLifecycleMode::Discover {
         preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
     };
+    let connection = match open(config, discover).await {
+        Ok(connection) => connection,
+        Err(_) => open(config, ClientLifecycleMode::Initialize).await?,
+    };
+    finish(server, config, connection).await
+}
+
+/// Starts the server and connects with the given lifecycle.
+async fn open(config: &McpServer, lifecycle: ClientLifecycleMode) -> Result<McpConnection> {
+    let client = ClientConfig::default();
     let connection: McpConnection = match &config.transport {
         McpTransport::Stdio { command, args, env } => {
             let mut command = tokio::process::Command::new(expand(command)?);
@@ -104,6 +113,10 @@ async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
             client.map_err(explain_sign_in)?.into()
         }
     };
+    Ok(connection)
+}
+
+async fn finish(server: &str, config: &McpServer, connection: McpConnection) -> Result<Connected> {
     let tools = connection.tools().await?;
     let tools = match &config.tools {
         Some(wanted) => only(tools, wanted)?,
