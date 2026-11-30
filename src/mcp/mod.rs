@@ -10,13 +10,14 @@ use anyhow::{Context, Result, bail};
 use rig_core::message::ToolName;
 use rig_core::tool::DynamicTool;
 use rig_rmcp::{McpConnection, McpTool};
-use rmcp::ServiceExt;
+use rmcp::model::ProtocolVersion;
 use rmcp::model::{ClientConfig, ContentBlock, GetPromptRequestParams, ResourceContents};
 use rmcp::service::ClientInitializeError;
 use rmcp::transport::streamable_http_client::{
     AuthRequiredError, StreamableHttpClientTransportConfig,
 };
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientLifecycleMode, ClientServiceExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -64,6 +65,12 @@ pub async fn connect_one(name: &str, server: &McpServer) -> Result<Connected> {
 
 async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
     let client = ClientConfig::default();
+    // Try `server/discover` (protocol 2026-07-28, per-request `_meta`) first,
+    // and fall back to the `initialize` handshake for older servers.
+    let lifecycle = ClientLifecycleMode::Auto {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+    };
     let connection: McpConnection = match &config.transport {
         McpTransport::Stdio { command, args, env } => {
             let mut command = tokio::process::Command::new(expand(command)?);
@@ -81,7 +88,7 @@ async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
                 .spawn()
                 .context("cannot start the server")?;
             client
-                .serve(transport)
+                .serve_with_lifecycle(transport, lifecycle)
                 .await
                 .map_err(initialize_error)?
                 .into()
@@ -90,7 +97,10 @@ async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
             let config = StreamableHttpClientTransportConfig::with_uri(expand(url)?)
                 .custom_headers(expand_headers(headers)?);
             let transport = StreamableHttpClientTransport::from_config(config);
-            let client = client.serve(transport).await.map_err(initialize_error);
+            let client = client
+                .serve_with_lifecycle(transport, lifecycle)
+                .await
+                .map_err(initialize_error);
             client.map_err(explain_sign_in)?.into()
         }
     };
