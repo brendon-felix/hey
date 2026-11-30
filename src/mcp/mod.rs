@@ -79,7 +79,11 @@ async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
 
 /// Starts the server and connects with the given lifecycle.
 async fn open(config: &McpServer, lifecycle: ClientLifecycleMode) -> Result<McpConnection> {
-    let client = ClientConfig::default();
+    let mut client = ClientConfig::default();
+    if matches!(lifecycle, ClientLifecycleMode::Initialize) {
+        // `initialize` cannot name 2026-07-28, which has no handshake.
+        client.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
+    }
     let connection: McpConnection = match &config.transport {
         McpTransport::Stdio { command, args, env } => {
             let mut command = tokio::process::Command::new(expand(command)?);
