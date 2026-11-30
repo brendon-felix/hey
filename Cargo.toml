@@ -45,7 +45,7 @@ rig-memory = { version = "0.46", features = ["fs"] }
 rig-reqwest = "0.46"
 rig-rmcp = "0.46"
 rig-tools = "0.46"
-rmcp = { version = "3.9", features = [
+rmcp = { version = "3.12", features = [
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
