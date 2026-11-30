@@ -3,6 +3,7 @@
 /* -------------------------------------------------------------------------- */
 
 mod attach;
+mod conf;
 mod record;
 mod run;
 
@@ -10,8 +11,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use futures::stream::BoxStream;
@@ -26,19 +27,19 @@ use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
 
 use crate::agent::{self, Model};
-use crate::checkpoint::{Checkpoints, Turn};
+use crate::checkpoint::Turn;
 use crate::compaction::{self, Applied, Compactor};
-use crate::config::{self, Config, Providers, Thinking};
+use crate::config::{self, Config, Thinking};
 use crate::control;
 use crate::gate;
 use crate::goal;
-use crate::hooks::{HookEvent, Hooks, MAX_STOP_BLOCKS, Scope, ToolHooks};
+use crate::hooks::{HookEvent, MAX_STOP_BLOCKS, Scope, ToolHooks};
 use crate::instructions::Instructions;
 use crate::memory::{self, Memory};
 use crate::models;
 use crate::naming;
 use crate::notes::Notes;
-use crate::permissions::{Origin, Permissions};
+use crate::permissions::Permissions;
 use crate::preamble::{Hosting, Setting};
 use crate::protocol::{
     Activities, Activity, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult,
@@ -54,11 +55,12 @@ use crate::skills::{self, Found};
 use crate::steer::{self, Delivery, Steer};
 use crate::subagents::Kinds;
 use crate::subagents::{self, Crew, Spawn};
-use crate::toolbox::{Toolbox, machine_name};
+use crate::toolbox::machine_name;
 use crate::tools;
 use crate::transcript;
 use crate::wake::{self, Wake, Wakes};
 
+use conf::Conf;
 pub use run::Run;
 
 pub type Events = BoxStream<'static, Logged>;
@@ -90,35 +92,20 @@ pub struct Host {
     machine: Machine,
     /// This machine's name, as calls name it.
     name: String,
-    defaults: Defaults,
-    system_prompt: String,
-    max_turns: usize,
-    max_tokens: Option<u64>,
-    result_bytes: usize,
-    toolbox: Arc<Toolbox>,
-    providers: Providers,
+    /// What the config file gave, read again once it changes, so a new
+    /// answer, in a new conversation or an old one, goes by the latest.
+    conf: RwLock<Arc<Conf>>,
+    /// The config file, and when it was last read.
+    config_file: Option<PathBuf>,
+    config_read: Mutex<Option<SystemTime>>,
     sessions: Sessions,
-    /// The repository `@shared:` mentions attach from.
-    shared: PathBuf,
     /// What clients synced, for agents to go on with while they are away.
     sync: crate::sync::Store,
     projects: Arc<crate::projects::Projects>,
-    memory: Option<Arc<Memory>>,
-    /// The last time memory failed, until a client is told.
+    /// The last time memory or the config failed, until a client is told.
     memory_failure: Mutex<Option<String>>,
-    compaction: config::Compaction,
-    instructions: config::Instructions,
-    /// The files each answer changed, as they were, when checkpoints are on.
-    checkpoints: Option<Checkpoints>,
-    goal: config::Goal,
-    hooks: Arc<Hooks>,
-    permissions: Permissions,
-    /// Runs subagents here, when the config offers them.
-    crew: Option<Arc<Crew>>,
-    /// The model subagents use, when not their parent's.
-    subagent_model: Option<String>,
-    /// The remotes the host's config names, which the user connects through.
-    remotes: Vec<String>,
+    /// Runs subagents, when the config offers them.
+    crew: Arc<Crew>,
     /// Where each conversation's full Markdown, compacted parts included, is
     /// written for the agent to search.
     exports: PathBuf,
@@ -223,55 +210,16 @@ impl Host {
     pub async fn new(config: &Config, hosting: Hosting) -> Result<Self> {
         let sessions_dir = config.sessions.dir()?;
         let sessions = Sessions::open(sessions_dir.clone(), config.sessions.markdown_dir()?)?;
-        let toolbox = Toolbox::new(config)?;
-        let crew = config
-            .subagents
-            .enabled
-            .then(|| Arc::new(Crew::new(config)));
-        let spawn = crew.as_ref().map(|_| subagents::TOOL);
-        let memory_tool = config.memory.enabled.then_some(memory::TOOL);
-        let host_only = [
-            skills::TOOL,
-            compaction::TOOL,
-            tools::TODO,
-            tools::ASK_USER,
-            tools::EXIT_PLAN,
-            crate::projects::TOOL,
-            wake::TOOL,
-        ]
-        .into_iter()
-        .chain(control::names())
-        .chain(spawn)
-        .chain(memory_tool);
-        let host_only = host_only.map(|name| (name, &Origin::Builtin));
-        let permissions = Permissions::resolve(
-            toolbox
-                .origins()
-                .iter()
-                .map(|(name, origin)| (name.as_str(), origin))
-                .chain(host_only),
-            &config.tools,
-        )
-        .with_later(toolbox.later());
+        let conf = Conf::build(config, None)?;
+        let crew = Arc::new(Crew::new(config));
         Ok(Self {
             hosting,
             machine: Machine::here(config.file.as_deref()),
             name: machine_name(),
-            defaults: Defaults {
-                model: config.model.clone(),
-                thinking: config.thinking,
-            },
-            system_prompt: config
-                .system_prompt
-                .clone()
-                .unwrap_or_else(|| agent::DEFAULT_SYSTEM_PROMPT.into()),
-            max_turns: config.max_turns,
-            max_tokens: config.max_tokens,
-            result_bytes: config.tools.result_bytes,
-            toolbox: Arc::new(toolbox),
-            providers: config.providers.clone(),
+            conf: RwLock::new(Arc::new(conf)),
+            config_read: Mutex::new(config_stamp(config.file.as_deref())),
+            config_file: config.file.clone(),
             sessions,
-            shared: config.shared.dir()?,
             sync: crate::sync::Store::new(config.sync.dir()?),
             projects: {
                 let data = config::data_dir()?;
@@ -281,23 +229,8 @@ impl Host {
                     data.join("projects"),
                 )?)
             },
-            memory: Memory::open(&config.memory, &config.providers)?.map(Arc::new),
             memory_failure: Mutex::default(),
-            compaction: config.compaction.clone(),
-            instructions: config.instructions.clone(),
-            checkpoints: match config.checkpoints.enabled {
-                true => Some(Checkpoints::new(
-                    &config::data_dir()?,
-                    agent::working_directory(),
-                )),
-                false => None,
-            },
-            goal: config.goal.clone(),
-            hooks: Arc::new(Hooks::new(&config.hooks)?),
-            permissions,
             crew,
-            subagent_model: config.subagents.model.clone(),
-            remotes: config.remotes.keys().cloned().collect(),
             exports: config::data_dir()?.join("exports"),
             threads: Mutex::default(),
             activity: watch::Sender::default(),
@@ -307,16 +240,62 @@ impl Host {
         })
     }
 
+    /// What the config gave, as of the last time it was read.
+    fn conf(&self) -> Arc<Conf> {
+        self.conf
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Reads the config file again if it changed since it was last read,
+    /// keeping what was read before if it no longer loads.
+    fn reload(&self) {
+        let Some(file) = &self.config_file else {
+            return;
+        };
+        let stamp = config_stamp(Some(file));
+        {
+            let mut read = self
+                .config_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *read == stamp {
+                return;
+            }
+            *read = stamp;
+        }
+        let previous = self.conf();
+        let loaded = Config::load(Some(file))
+            .and_then(|config| {
+                let conf = Conf::build(&config, Some(&previous))?;
+                self.crew.configure(&config);
+                Ok(conf)
+            });
+        match loaded {
+            Ok(conf) => {
+                tracing::info!(file = %file.display(), "config reloaded");
+                *self.conf.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(conf);
+            }
+            Err(error) => {
+                tracing::warn!(error = format!("{error:#}"), "config not reloaded");
+                *self.lock_memory_failure() =
+                    Some(format!("config not reloaded, using the last good one: {error:#}"));
+            }
+        }
+    }
+
     pub fn defaults(&self) -> Defaults {
-        self.defaults.clone()
+        self.reload();
+        self.conf().defaults.clone()
     }
 
     pub fn model(&self, reference: &str) -> Result<ModelInfo> {
-        Model::connect(reference, &self.providers).map(|model| model.info())
+        Model::connect(reference, &self.conf().providers).map(|model| model.info())
     }
 
     pub async fn models(&self) -> Models {
-        models::list(&self.providers).await
+        models::list(&self.conf().providers).await
     }
 
     /// Every conversation, newest first: those saved, and those whose first
@@ -480,7 +459,7 @@ impl Host {
         id: &SessionId,
     ) -> &'a mut Thread {
         threads.entry(id.clone()).or_insert_with(|| {
-            let permissions = Arc::new(self.permissions.fork());
+            let permissions = Arc::new(self.conf().permissions.fork());
             Thread {
                 seen: Seen::default(),
                 notes: Arc::new(Notes::load(Some(self.notes_file(id)), permissions.clone())),
@@ -506,14 +485,12 @@ impl Host {
             return Err(ThreadError::Busy);
         }
         threads.remove(id);
-        if let Some(checkpoints) = &self.checkpoints {
+        if let Some(checkpoints) = &self.conf().checkpoints {
             checkpoints.forget(id);
         }
         _ = std::fs::remove_file(self.notes_file(id));
         self.wakes.forget(id);
-        if let Some(crew) = &self.crew {
-            crew.forget(id);
-        }
+        self.crew.forget(id);
         self.sessions.delete(id).map_err(ThreadError::Other)?;
         self.publish(&threads);
         Ok(())
@@ -581,10 +558,12 @@ impl Host {
         }
         // The MCP servers have had the time the user took to type; those
         // still connecting miss this answer, rather than hold it up long.
-        self.toolbox.settled(crate::toolbox::PATIENCE).await;
+        self.reload();
+        let conf = self.conf();
+        conf.toolbox.settled(crate::toolbox::PATIENCE).await;
         let model =
-            Model::connect(&request.options.model, &self.providers).map_err(ThreadError::Other)?;
-        let compactor = Compactor::new(&self.compaction, &model, &self.providers)
+            Model::connect(&request.options.model, &conf.providers).map_err(ThreadError::Other)?;
+        let compactor = Compactor::new(&conf.compaction, &model, &conf.providers)
             .map_err(ThreadError::Other)?;
         let mut threads = self.lock();
         let thread = self.thread(&mut threads, &id);
@@ -594,10 +573,10 @@ impl Host {
         }
         // Whoever speaks in the conversation now has taken over from the note.
         self.wakes.forget(&id);
-        if thread.instructions.is_none() && self.instructions.enabled {
+        if thread.instructions.is_none() && conf.instructions.enabled {
             thread.instructions = Some(Instructions::find(
                 &agent::working_directory(),
-                self.instructions.max_bytes,
+                conf.instructions.max_bytes,
             ));
         }
         let basis = self.sessions.basis(&id).map_err(ThreadError::Other)?;
@@ -690,8 +669,8 @@ impl Host {
     }
 
     /// The remotes the host's config names.
-    pub fn remotes(&self) -> &[String] {
-        &self.remotes
+    pub fn remotes(&self) -> Vec<String> {
+        self.conf().remotes.clone()
     }
 
     /// Where conversations are saved.
@@ -700,15 +679,15 @@ impl Host {
     }
 
     /// The memories file, when memory is on.
-    pub fn memories_file(&self) -> Option<&std::path::Path> {
-        self.memory.as_ref().map(|memory| memory.file())
+    pub fn memories_file(&self) -> Option<PathBuf> {
+        self.conf().memory.as_ref().map(|memory| memory.file().to_owned())
     }
 
     /// The model subagents of a conversation with `notes` use: the one the
     /// agent chose for them, else the config's; none when they use their
     /// parent's.
     pub fn subagent_model_for(&self, notes: &Notes) -> Option<String> {
-        notes.crew().model.or_else(|| self.subagent_model.clone())
+        notes.crew().model.or_else(|| self.conf().subagent_model.clone())
     }
 
     /// What conversation `id` held, for the agent to read: as the model reads
@@ -760,7 +739,8 @@ impl Host {
         id: &SessionId,
         current: Option<&Turn>,
     ) -> Result<Vec<Vec<String>>, ThreadError> {
-        let checkpoints = self.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
+        let conf = self.conf();
+        let checkpoints = conf.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
         Ok(checkpoints.preview(id, current))
     }
 
@@ -771,7 +751,8 @@ impl Host {
         id: &SessionId,
         current: Option<&Turn>,
     ) -> Result<Option<Undone>, ThreadError> {
-        let checkpoints = self.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
+        let conf = self.conf();
+        let checkpoints = conf.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
         checkpoints.undo_except(id, current).map_err(ThreadError::Other)
     }
 
@@ -783,7 +764,8 @@ impl Host {
         if threads.get(id).is_some_and(|thread| thread.run.is_some()) {
             return Err(ThreadError::Busy);
         }
-        let checkpoints = self.checkpoints.as_ref().ok_or_else(|| {
+        let conf = self.conf();
+        let checkpoints = conf.checkpoints.as_ref().ok_or_else(|| {
             ThreadError::Other(anyhow::anyhow!(
                 "checkpoints are off in the host's config (`checkpoints.enabled`)"
             ))
@@ -865,11 +847,11 @@ impl Host {
     pub fn tools(&self, id: &SessionId) -> Tools {
         let permissions = match self.lock().get(id) {
             Some(thread) => thread.permissions.snapshot(),
-            None => self.permissions.snapshot(),
+            None => self.conf().permissions.snapshot(),
         };
         Tools {
             permissions,
-            servers: self.toolbox.servers(),
+            servers: self.conf().toolbox.servers(),
         }
     }
 
@@ -899,12 +881,12 @@ impl Host {
     }
 
     fn team(&self, id: &SessionId) -> Option<Arc<subagents::Team>> {
-        self.crew.as_ref()?.find(id)
+        self.crew.find(id)
     }
 
     /// The prompts the host's MCP servers offer.
     pub fn prompts(&self) -> Vec<crate::mcp::Prompt> {
-        self.toolbox.prompts()
+        self.conf().toolbox.prompts()
     }
 
     /// Every project the host knows, by name.
@@ -995,11 +977,12 @@ impl Host {
                 })
             }
         });
+        let conf = self.conf();
         let system_prompt = request
             .options
             .system_prompt
             .as_deref()
-            .unwrap_or(&self.system_prompt);
+            .unwrap_or(&conf.system_prompt);
         let spill = agent::spill_dir();
         let setting = Setting {
             hosting: self.hosting,
@@ -1010,14 +993,14 @@ impl Host {
             started: id.started(),
             thread: id,
             sessions: self.sessions.dir(),
-            shared: &self.shared,
+            shared: &conf.shared,
             synced: self.sync.dir(),
-            memories: self.memory.as_ref().map(|memory| memory.file()),
+            memories: conf.memory.as_ref().map(|memory| memory.file()),
             skills: &skills.roots,
             spill: spill.as_deref(),
         };
         let kit = Kit {
-            toolbox: self.toolbox.clone(),
+            toolbox: conf.toolbox.clone(),
             host: self.name.clone(),
             lent: request
                 .client
@@ -1092,16 +1075,16 @@ impl Host {
             _ => builder,
         };
         let mut builder = builder
-            .default_max_turns(self.max_turns)
+            .default_max_turns(conf.max_turns)
             .memory(self.sessions.store())
             .add_hook(ResultLimit {
-                bytes: self.result_bytes,
+                bytes: conf.result_bytes,
                 spill: agent::spill(),
             })
             .add_hook(run.record().clone())
             .add_hook(Delivery(run.clone()))
             .add_hook(compaction::Hook(compaction.clone()))
-            .add_hook(crate::budget::Budget::new(self.max_turns, Some(run.clone())))
+            .add_hook(crate::budget::Budget::new(conf.max_turns, Some(run.clone())))
             .add_hook(crate::recovery::Recovery)
             .tool(compaction::Compact { run: run.clone() })
             .tool(tools::Todos {
@@ -1159,13 +1142,13 @@ impl Host {
                 surface: request.surface,
             });
         }
-        if let Some(crew) = &self.crew {
-            builder = builder.tool(self.spawn(crew, id, thread, request, kit));
+        if conf.subagents {
+            builder = builder.tool(self.spawn(&self.crew, id, thread, request, kit));
         }
-        if let Some(deferred) = self.toolbox.preamble() {
+        if let Some(deferred) = conf.toolbox.preamble() {
             builder = builder.append_preamble(&deferred);
         }
-        if let Some(memory) = &self.memory {
+        if let Some(memory) = &conf.memory {
             builder = builder.tool(memory::Recall {
                 memory: memory.clone(),
             });
@@ -1179,7 +1162,7 @@ impl Host {
         }
         // Anthropic refuses a request without `max_tokens`, and the catalog
         // does not know every model's, so fall back to a safe amount.
-        let max_tokens = self.max_tokens.or_else(|| {
+        let max_tokens = conf.max_tokens.or_else(|| {
             model
                 .reference()
                 .starts_with("anthropic/")
@@ -1193,7 +1176,8 @@ impl Host {
 
     /// A new answer's checkpoint in thread `id`, when checkpoints are on.
     fn turn(&self, id: &SessionId) -> Option<Arc<Turn>> {
-        self.checkpoints
+        self.conf()
+            .checkpoints
             .as_ref()
             .map(|checkpoints| checkpoints.turn(id))
     }
@@ -1214,6 +1198,7 @@ impl Host {
             team: crew.team(id, thread.permissions.clone()),
             kit,
             model: self
+                .conf()
                 .subagent_model
                 .clone()
                 .unwrap_or_else(|| request.options.model.clone()),
@@ -1228,7 +1213,7 @@ impl Host {
     /// The config's hooks, run for thread `id`.
     fn scope(&self, id: &SessionId) -> Scope {
         Scope {
-            hooks: self.hooks.clone(),
+            hooks: self.conf().hooks.clone(),
             conversation: id.as_str().to_owned(),
         }
     }
@@ -1269,7 +1254,7 @@ impl Host {
         }
         let answered = matches!(ending, Ending::Answered);
         // Read before a summary takes the place of what the answer said.
-        let exchange = (answered && self.memory.is_some()).then(|| {
+        let exchange = (answered && self.conf().memory.is_some()).then(|| {
             let messages = self.sessions.messages(&id)?;
             anyhow::Ok(messages.get(run.history()..).unwrap_or_default().to_vec())
         });
@@ -1316,10 +1301,11 @@ impl Host {
     async fn rename(&self, id: &SessionId, model: &Model) {
         let result = async {
             let namer = self
+                .conf()
                 .compaction
                 .model
                 .as_ref()
-                .map(|reference| Model::connect(reference, &self.providers))
+                .map(|reference| Model::connect(reference, &self.conf().providers))
                 .transpose()?;
             let messages = self.sessions.messages(id)?;
             let current = self.sessions.names()?.remove(id);
@@ -1644,9 +1630,10 @@ impl Host {
         rounds: &mut usize,
     ) -> Option<String> {
         let goal = goal?;
-        let reference = self.goal.model.as_ref().or(self.compaction.model.as_ref());
+        let conf = self.conf();
+        let reference = conf.goal.model.as_ref().or(conf.compaction.model.as_ref());
         let judge = match reference
-            .map(|reference| Model::connect(reference, &self.providers))
+            .map(|reference| Model::connect(reference, &conf.providers))
             .transpose()
         {
             Ok(judge) => judge,
@@ -1675,11 +1662,11 @@ impl Host {
                 });
                 None
             }
-            Ok(_) if *rounds >= self.goal.max_rounds => {
+            Ok(_) if *rounds >= conf.goal.max_rounds => {
                 run.emit(Event::Notice {
                     text: format!(
                         "goal not met after {} rounds; stopping",
-                        self.goal.max_rounds
+                        conf.goal.max_rounds
                     ),
                 });
                 None
@@ -1689,7 +1676,7 @@ impl Host {
                 run.emit(Event::Notice {
                     text: format!(
                         "goal not met ({}/{}): {}",
-                        rounds, self.goal.max_rounds, judged.reason
+                        rounds, conf.goal.max_rounds, judged.reason
                     ),
                 });
                 Some(goal::prompt(goal, &judged.reason))
@@ -1802,32 +1789,34 @@ impl Host {
     /// first fails this way, retries once against this host's default
     /// model, which is expected to support it.
     async fn learn(&self, exchange: &[Message], model: &Model) -> Result<()> {
-        let Some(memory) = &self.memory else {
+        let conf = self.conf();
+        let Some(memory) = &conf.memory else {
             return Ok(());
         };
         let configured = memory
             .model()
-            .map(|reference| Model::connect(reference, &self.providers))
+            .map(|reference| Model::connect(reference, &conf.providers))
             .transpose()?;
         let primary = configured.as_ref().unwrap_or(model);
         match memory.learn(primary, exchange).await {
             Ok(()) => Ok(()),
-            Err(error) if primary.reference() != self.defaults.model => {
+            Err(error) if primary.reference() != conf.defaults.model => {
                 tracing::warn!(
                     model = primary.reference(),
                     error = format!("{error:#}"),
                     "memory not updated with this model; falling back to the default model"
                 );
-                let fallback = Model::connect(&self.defaults.model, &self.providers)?;
+                let fallback = Model::connect(&conf.defaults.model, &conf.providers)?;
                 memory.learn(&fallback, exchange).await
             }
             Err(error) => Err(error),
         }
     }
 
-    fn memory(&self) -> Result<&Memory> {
-        self.memory
-            .as_deref()
+    fn memory(&self) -> Result<Arc<Memory>> {
+        self.conf()
+            .memory
+            .clone()
             .context("memory is off in the host's config (`memory.enabled`)")
     }
 
@@ -1880,4 +1869,9 @@ impl Host {
     fn lock(&self) -> MutexGuard<'_, HashMap<SessionId, Thread>> {
         self.threads.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// When the config file last changed, if it exists.
+fn config_stamp(file: Option<&std::path::Path>) -> Option<SystemTime> {
+    std::fs::metadata(file?).and_then(|meta| meta.modified()).ok()
 }

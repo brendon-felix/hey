@@ -61,7 +61,7 @@ impl Host {
     /// to be handed with it. What failed to attach is told at once; what
     /// did is not, as the message itself shows only once handed over.
     pub(super) async fn steering(&self, steer: Steer, run: &Run) -> Steering {
-        let model = Model::connect(run.model(), &self.providers);
+        let model = Model::connect(run.model(), &self.conf().providers);
         let context = match &model {
             Ok(model) => {
                 let skills = self.skills();
@@ -115,7 +115,7 @@ impl Host {
             context.attach(attachment);
         }
         if let Some(invoked) = skills::invoked(prompt)
-            && let Some(mcp_prompt) = crate::mcp::invoked(&self.toolbox.prompts(), invoked)
+            && let Some(mcp_prompt) = crate::mcp::invoked(&self.conf().toolbox.prompts(), invoked)
         {
             let name = format!("prompt {}", mcp_prompt.command());
             told.push(Event::Attached { name: name.clone() });
@@ -123,7 +123,7 @@ impl Host {
                 .trim_start()
                 .get(invoked.len() + 1..)
                 .unwrap_or_default();
-            match self.toolbox.prompt(mcp_prompt, arguments).await {
+            match self.conf().toolbox.prompt(mcp_prompt, arguments).await {
                 Ok(text) => context.prompt(text),
                 Err(error) => {
                     tracing::warn!(error = format!("{error:#}"), "{name} not attached");
@@ -157,7 +157,7 @@ impl Host {
 
     /// Every path of the shared repository, for completion.
     pub fn shared(&self) -> Vec<String> {
-        mention::walk(&self.shared)
+        mention::walk(&self.conf().shared)
             .take(mention::MAX_INDEXED)
             .collect()
     }
@@ -175,7 +175,7 @@ impl Host {
             mention.resolve(|reference| match reference {
                 Reference::Local(_) => None,
                 Reference::Shared(path) => Some(Target::Shared {
-                    item: shared(&self.shared, path)?,
+                    item: shared(&self.conf().shared, path)?,
                     path: path.to_owned(),
                 }),
                 Reference::Thread(id) => self.sessions.find(id).map(Target::Thread),

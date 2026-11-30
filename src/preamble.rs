@@ -354,8 +354,8 @@ impl Setting<'_> {
             false => " (not created yet, so every option has its default)",
         };
         let (whose, restart) = match self.hosting {
-            Hosting::Local => ("hey's", "the next time hey starts"),
-            Hosting::Served { .. } => ("The host's", "once `hey --serve` restarts"),
+            Hosting::Local => ("hey's", "in the next answer"),
+            Hosting::Served { .. } => ("The host's", "in the next answer"),
         };
         format!(
             "{whose} config file is {config}{missing}. It sets the model, tools and their \

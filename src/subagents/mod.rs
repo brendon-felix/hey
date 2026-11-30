@@ -11,7 +11,7 @@ mod spawn;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use rig_agent::agent::Agent;
@@ -66,11 +66,28 @@ working around the refusal.\n\
 /// What the host needs to run subagents: the model settings its config
 /// gives them, and what each conversation's subagents have done.
 pub struct Crew {
+    settings: RwLock<Settings>,
+    teams: Mutex<HashMap<SessionId, Arc<Team>>>,
+}
+
+/// The model settings the config gives subagents, read again as it changes.
+#[derive(Clone)]
+struct Settings {
     providers: Providers,
     max_turns: usize,
     max_tokens: Option<u64>,
     result_bytes: usize,
-    teams: Mutex<HashMap<SessionId, Arc<Team>>>,
+}
+
+impl Settings {
+    fn of(config: &Config) -> Self {
+        Self {
+            providers: config.providers.clone(),
+            max_turns: config.max_turns,
+            max_tokens: config.max_tokens,
+            result_bytes: config.tools.result_bytes,
+        }
+    }
 }
 
 /// A conversation's subagents.
@@ -118,12 +135,24 @@ pub struct Turn<'a> {
 impl Crew {
     pub fn new(config: &Config) -> Self {
         Self {
-            providers: config.providers.clone(),
-            max_turns: config.max_turns,
-            max_tokens: config.max_tokens,
-            result_bytes: config.tools.result_bytes,
+            settings: RwLock::new(Settings::of(config)),
             teams: Mutex::default(),
         }
+    }
+
+    /// Takes the model settings of a reloaded `config`.
+    pub fn configure(&self, config: &Config) {
+        *self
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Settings::of(config);
+    }
+
+    fn settings(&self) -> Settings {
+        self.settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The subagents of conversation `thread`, sharing its `permissions`.
@@ -160,7 +189,7 @@ impl Crew {
             .and_then(|kind| kind.model.as_deref())
             .unwrap_or(turn.model);
         let model =
-            Model::connect(model_name, &self.providers).map_err(|error| format!("{error:#}"))?;
+            Model::connect(model_name, &self.settings().providers).map_err(|error| format!("{error:#}"))?;
         let agent = self.agent(team, kit, &turn, &model, reporter);
         let runner = agent
             .prompt(turn.message.to_owned())
@@ -248,16 +277,17 @@ impl Crew {
             Some(catalog) => builder.append_preamble(&catalog),
             None => builder,
         };
+        let settings = self.settings();
         let mut builder = builder
-            .default_max_turns(self.max_turns)
-            .add_hook(crate::budget::Budget::new(self.max_turns, None))
+            .default_max_turns(settings.max_turns)
+            .add_hook(crate::budget::Budget::new(settings.max_turns, None))
             .add_hook(crate::recovery::Recovery)
             .memory(team.store.clone())
             .add_hook(ResultLimit {
-                bytes: self.result_bytes,
+                bytes: settings.result_bytes,
                 spill: agent::spill(),
             });
-        if let Some(max_tokens) = self.max_tokens {
+        if let Some(max_tokens) = settings.max_tokens {
             builder = builder.max_tokens(max_tokens);
         }
         builder.build()
