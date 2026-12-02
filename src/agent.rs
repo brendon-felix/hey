@@ -249,11 +249,17 @@ pub fn builder<R: Reporter>(
     hooks: Option<ToolHooks>,
 ) -> AgentBuilder {
     let server = ToolServer::new().run();
-    let approval = Approval::new(permissions, reporter, Gate::new(server.clone()), routes);
+    let approval = Approval::new(
+        permissions,
+        reporter.clone(),
+        Gate::new(server.clone()),
+        routes,
+    );
     let builder = AgentBuilder::new(model.inner.clone())
         .record_content_telemetry(crate::log::content())
         .tool_server_handle(server);
     // Before the approval, so a call a hook blocks is never asked about.
+    let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter.clone()));
     let builder = match hooks {
         Some(hooks) => builder.add_hook(hooks),
         None => builder,
