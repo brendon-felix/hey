@@ -48,6 +48,9 @@ pub struct Config {
     pub remotes: BTreeMap<String, Remote>,
     pub server: Server,
     pub log: Log,
+    /// Settings for particular machines or operating systems, merged over
+    /// the rest on those; see [`Config::load`].
+    pub on: BTreeMap<String, toml::Table>,
     /// The file this was read from, or would be once created.
     #[serde(skip)]
     pub file: Option<PathBuf>,
@@ -83,6 +86,7 @@ impl Default for Config {
             remotes: BTreeMap::new(),
             server: Server::default(),
             log: Log::default(),
+            on: BTreeMap::new(),
             file: None,
         }
     }
@@ -90,6 +94,12 @@ impl Default for Config {
 
 impl Config {
     /// The config at `path`, else the default file if it exists, else the defaults.
+    ///
+    /// One file can serve a host and its clients: tables under `[on.NAME]`
+    /// are merged over the top level on the machine called NAME (its host
+    /// name, or `HEY_MACHINE`) or running the operating system NAME
+    /// (`linux`, `macos`, `windows`), the system's first. Tables merge key
+    /// by key; any other value, a list included, is replaced.
     pub fn load(path: Option<&Path>) -> Result<Self> {
         let file = path
             .map(Path::to_path_buf)
@@ -100,13 +110,51 @@ impl Config {
                     .with_context(|| format!("failed to read config {}", file.display()))?;
                 // The toml error names the line and column and shows the
                 // source line; `{:#}` keeps it after this path.
-                toml::from_str(&text)
+                Self::parse(&text, &crate::toolbox::machine_name(), std::env::consts::OS)
                     .with_context(|| format!("invalid config {}", file.display()))?
             }
             _ => Self::default(),
         };
         config.file = file;
         Ok(config)
+    }
+
+    /// The config in `text` as machine `machine` running system `os` reads it.
+    fn parse(text: &str, machine: &str, os: &str) -> Result<Self> {
+        let config: Self = toml::from_str(text)?;
+        if config.on.is_empty() {
+            return Ok(config);
+        }
+        let mut root: toml::Table = toml::from_str(text)?;
+        root.remove("on");
+        // Every overlay is checked, so a typo in another machine's shows up
+        // here too, but only those that apply are used.
+        let mut applied = root.clone();
+        for (name, overlay) in &config.on {
+            let mut merged = root.clone();
+            merge(&mut merged, overlay.clone());
+            toml::Value::Table(merged)
+                .try_into::<Self>()
+                .with_context(|| format!("in `[on.{name}]`"))?;
+        }
+        for name in [os, machine] {
+            if let Some(overlay) = config.on.get(name) {
+                merge(&mut applied, overlay.clone());
+            }
+        }
+        Ok(toml::Value::Table(applied).try_into()?)
+    }
+}
+
+/// Merges `overlay` into `base`: tables key by key, anything else replaced.
+fn merge(base: &mut toml::Table, overlay: toml::Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base)), toml::Value::Table(overlay)) => merge(base, overlay),
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
     }
 }
 
@@ -946,6 +994,39 @@ mod tests {
         assert_eq!(docs.tools, Some(BTreeSet::from(["search".to_owned()])));
         assert!(docs.deferred && !github.deferred);
         assert!(config.display.syntax_highlighting);
+    }
+
+    #[test]
+    fn overlays_apply_to_their_machine_and_system_only() {
+        let text = r#"
+            model = "a/base"
+            max_turns = 10
+            [display]
+            theme = "base"
+            wrap_width = 90
+            [on.windows.display]
+            theme = "win"
+            [on.fermi]
+            model = "a/fermi"
+            [on.fermi.display]
+            wrap_width = 120
+            [mcp_servers.x]
+            command = "x"
+            [on.fermi.mcp_servers.y]
+            command = "y"
+        "#;
+        let fermi = Config::parse(text, "fermi", "linux").unwrap();
+        assert_eq!(fermi.model, "a/fermi");
+        assert_eq!((fermi.display.theme.as_str(), fermi.display.wrap_width), ("base", 120));
+        assert_eq!(fermi.mcp_servers.len(), 2);
+        assert_eq!(fermi.max_turns, 10);
+        let imkant = Config::parse(text, "imkant", "windows").unwrap();
+        assert_eq!(imkant.model, "a/base");
+        assert_eq!((imkant.display.theme.as_str(), imkant.display.wrap_width), ("win", 90));
+        assert_eq!(imkant.mcp_servers.len(), 1);
+        // Another machine's typo is still reported.
+        let error = Config::parse("[on.other]\nmax_turn = 3\n", "fermi", "linux").unwrap_err();
+        assert!(format!("{error:#}").contains("[on.other]"), "{error:#}");
     }
 
     #[test]

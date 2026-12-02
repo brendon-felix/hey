@@ -286,7 +286,12 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
     });
     let remote = match args.local {
         true => None,
-        false => args.remote.as_deref().or(config.remote.as_deref()),
+        // A configured remote that is this machine, in a file shared with
+        // its clients, is the host itself: run here.
+        false => args.remote.as_deref().or(config
+            .remote
+            .as_deref()
+            .filter(|name| *name != toolbox::machine_name())),
     };
     let backend = connect(remote, &config).await?;
     if args.memories {

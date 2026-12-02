@@ -374,6 +374,21 @@ listen = "127.0.0.1:7700"
 # the token is generated in the data directory's hey/server-token.
 # token_file = "~/Sync/hey-token"
 
+# One file for every machine. A host (`hey --serve`) and its clients can read
+# the same file: each ignores what it does not use ([server] on a client,
+# [remotes] and [display] on a host), and a machine named by `remote` that is
+# this machine runs the agent itself instead of connecting to itself.
+# Where machines differ, `[on.NAME]` tables are merged over the top level on
+# the machine called NAME (`hostname -s`, or `HEY_MACHINE`) or running the
+# system NAME ("linux", "macos" or "windows"); a machine's own table wins
+# over its system's. Tables merge key by key, any other value is replaced.
+# Every `[on.*]` table is checked on every machine, so a typo is never silent.
+#
+# [on.windows.display]
+# theme = "gruvbox-light"
+# [on.fermi.mcp_servers.rea]
+# command = "npx"
+
 # What hey records of what it does, for working out what went wrong: runs
 # starting and ending, every tool call with the machine it ran on and why it
 # failed, and rig's spans for agent runs, model calls and tool calls

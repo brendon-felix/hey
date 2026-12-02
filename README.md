@@ -614,6 +614,28 @@ that machine's config. A path inside the directory you ran `hey` in asks for tha
 what they do is not confined, so keep `shell` on `confirm` if that matters. MCP and web tools
 have no directory to check; their permissions alone decide them.
 
+### One config for every machine
+
+A host and its clients can read the same `hey.toml`. Each uses what applies to it and ignores
+the rest, and a `remote` that names the machine itself runs the agent there instead of
+connecting to itself. Where machines differ, put the difference in `[on.NAME]`, merged over the
+top level on the machine called `NAME` (`hostname -s`, or `HEY_MACHINE`) or running that
+system (`linux`, `macos`, `windows`):
+
+```toml
+remote = "fermi"
+[remotes.fermi]
+url = "https://hey.example.com"
+[server]
+listen = "127.0.0.1:7700"
+
+[on.windows.display]
+theme = "gruvbox-light"
+[on.fermi.mcp_servers.nu]
+command = "nu"
+args = ["--mcp"]
+```
+
 ### Web
 
 `fetch` downloads a page and gives the model its main content as Markdown, found as Firefox's
