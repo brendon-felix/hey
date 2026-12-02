@@ -29,7 +29,7 @@ use crate::sessions::SessionId;
 use crate::toolbox::{Place, Toolbox, machine_name};
 
 use access::{Access, Verdict};
-use fence::Fenced;
+pub use fence::Fenced;
 
 /// The most output [`forward`] gathers into one piece.
 const MAX_BATCH: usize = 64 * 1024;

@@ -524,10 +524,14 @@ impl Hinter for MessageHinter {
 /// values like `code --wait` work.
 pub fn buffer_editor() -> std::process::Command {
     let mut words = editor_words().into_iter();
-    let program = words.next().unwrap_or_else(|| "vi".into());
+    let program = words.next().unwrap_or_else(default_editor);
     let mut command = std::process::Command::new(program);
     command.args(words);
     command
+}
+
+fn default_editor() -> String {
+    if cfg!(windows) { "notepad" } else { "vi" }.into()
 }
 
 /// The editor to use as a command line: `$VISUAL` or `$EDITOR` when what it
@@ -537,21 +541,17 @@ fn editor_words() -> Vec<String> {
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
         .map(|editor| editor.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
-    let usual = ["zed", "code", "nvim", "hx", "vim", "vi", "nano"]
+    let usual = ["zed", "code", "nvim", "hx", "vim", "vi", "nano", "notepad"]
         .into_iter()
         .map(|name| vec![name.to_owned()]);
     set.chain(usual)
         .find(|words| words.first().is_some_and(|program| on_path(program)))
-        .unwrap_or_else(|| vec!["vi".into()])
+        .unwrap_or_else(|| vec![default_editor()])
 }
 
 /// Whether `program` is a path to a file, or is found in `$PATH`.
 fn on_path(program: &str) -> bool {
-    if program.contains('/') {
-        return std::path::Path::new(program).is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    which::which(program).is_ok()
 }
 
 /// Why no editor could be started, naming the one tried.

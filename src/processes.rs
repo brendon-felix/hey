@@ -9,7 +9,6 @@
 //! and kills them all when hey exits.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -150,8 +149,8 @@ fn spawn(
         stdin: None,
         merge_stderr: true,
     };
-    let args = [OsString::from("-c"), OsString::from(command)];
-    let process = workspace.spawn(launcher, dir, OsStr::new("sh"), &args, how)?;
+    let (program, args) = crate::sh::command_line(command);
+    let process = workspace.spawn(launcher, dir, &program, &args, how)?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let state = State {
         spill: spill.and_then(|spill| spill.create(&format!("process-{id}")).ok()),

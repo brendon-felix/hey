@@ -17,7 +17,7 @@ use rig_core::message::ToolName;
 use rig_core::serve::adapters::ToolAdapter;
 use rig_core::tool::{DynamicTool, Tool, ToolErrorKind, ToolExecutionError};
 use rig_tools::process::Launcher;
-use rig_tools::workspace::{Local, Workspace};
+use rig_tools::workspace::Workspace;
 use rig_tools::{Delete, Edit, List, Live, Move, Read, Search, Seen, Shell, Write};
 use tokio::sync::watch;
 
@@ -241,7 +241,7 @@ pub struct Place {
 impl Place {
     /// Anywhere on this machine, from the working directory.
     pub fn here(live: Option<Live>) -> Self {
-        Self::on(Arc::new(Local), live)
+        Self::on(Arc::new(crate::workbench::Fenced::new(Vec::new())), live)
     }
 
     /// Anywhere `workspace` lets them, from the working directory.

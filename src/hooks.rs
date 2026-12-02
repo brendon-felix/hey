@@ -204,15 +204,18 @@ struct Said {
 const BLOCKED: &str = "blocked by a hook";
 
 async fn execute(entry: &Entry, payload: &str) -> Result<Reply> {
-    let mut child = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(&entry.command)
+    let (program, args) = crate::sh::command_line(&entry.command);
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    #[cfg(windows)]
+    command.creation_flags(crate::sh::CREATE_NO_WINDOW);
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("cannot start `sh`")?;
+        .context("cannot start the shell")?;
     if let Some(mut stdin) = child.stdin.take() {
         let payload = payload.to_owned();
         // A hook may not read its stdin, so this is not waited for.

@@ -46,6 +46,7 @@ mod retry;
 mod route;
 mod server;
 mod sessions;
+mod sh;
 mod shell_guard;
 mod skills;
 mod steer;

@@ -96,9 +96,12 @@ impl ProjectTool {
     async fn report(&self, machine: &str, path: &str) -> Result<Report, String> {
         let script = projects::report_script(path);
         if machine == self.host {
-            let output = tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(&script)
+            let (program, args) = crate::sh::command_line(&script);
+            let mut command = tokio::process::Command::new(program);
+            command.args(args);
+            #[cfg(windows)]
+            command.creation_flags(crate::sh::CREATE_NO_WINDOW);
+            let output = command
                 .output()
                 .await
                 .map_err(|error| error.to_string())?;

@@ -139,7 +139,9 @@ impl Workspace for Fenced {
         if let Some(dir) = dir.or(launcher.cwd.as_deref()) {
             self.check(dir)?;
         }
-        Local.spawn(launcher, dir, program, args, how)
+        // The built-in shell asks for `sh -c`; Windows has no `sh`.
+        let (program, args) = crate::sh::invocation(program, args);
+        Local.spawn(launcher, dir, &program, &args, how)
     }
 }
 
