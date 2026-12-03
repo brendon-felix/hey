@@ -1,6 +1,6 @@
 [package]
 name = "hey-rs"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["Brendon Felix"]
 edition = "2024"
 license = "MIT"
