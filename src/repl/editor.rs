@@ -113,6 +113,8 @@ pub enum Read {
     Manage,
     /// Ctrl+V: attach the clipboard's image.
     Paste,
+    /// Ctrl+X: show the conversation as an outline, full-screen.
+    Outline,
     /// Ctrl+C, with what was typed.
     Interrupted(String),
     /// Something outside the editor needs the terminal. What was typed
@@ -126,6 +128,7 @@ const QUEUE: &str = "queue";
 const NOW: &str = "now";
 const MANAGE: &str = "manage";
 const PASTE: &str = "paste";
+const OUTLINE: &str = "outline";
 
 pub struct Editor {
     line_editor: Reedline,
@@ -275,6 +278,7 @@ impl Editor {
             NOW => Read::Now,
             MANAGE => return Read::Manage,
             PASTE => return Read::Paste,
+            OUTLINE => return Read::Outline,
             _ => return Read::Woken,
         };
         let typed = self.line_editor.current_buffer_contents().to_owned();
@@ -452,6 +456,7 @@ fn with_menu_bindings(mut keybindings: Keybindings) -> Keybindings {
         (KeyModifiers::CONTROL, KeyCode::Char('s'), NOW),
         (KeyModifiers::ALT, KeyCode::Up, MANAGE),
         (KeyModifiers::CONTROL, KeyCode::Char('v'), PASTE),
+        (KeyModifiers::CONTROL, KeyCode::Char('x'), OUTLINE),
     ] {
         keybindings.add_binding(
             modifiers,

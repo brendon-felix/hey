@@ -31,6 +31,8 @@ const WHEN_WIDTH: usize = 11;
 pub struct Browsed {
     /// The thread to open, if one was picked.
     pub open: Option<SessionId>,
+    /// What to put in the input once it is open, as an edited message.
+    pub draft: Option<String>,
     pub deleted: Vec<SessionId>,
 }
 
@@ -118,11 +120,15 @@ impl Browser<'_> {
             };
             match self.key(key).await {
                 Act::Stay => {}
-                Act::View(thread) => {
-                    if let Closed::Open = self.view(&thread, &mut input).await {
-                        return Ok(self.finish(Some(thread)));
+                Act::View(thread) => match self.view(&thread, &mut input).await {
+                    Closed::Open => return Ok(self.finish(Some(thread))),
+                    Closed::Continue { thread, draft } => {
+                        let mut browsed = self.finish(Some(thread));
+                        browsed.draft = draft;
+                        return Ok(browsed);
                     }
-                }
+                    Closed::Back => {}
+                },
                 Act::Close(open) => return Ok(self.finish(open)),
             }
         }
@@ -142,6 +148,7 @@ impl Browser<'_> {
     fn finish(&mut self, open: Option<SessionId>) -> Browsed {
         Browsed {
             open,
+            draft: None,
             deleted: std::mem::take(&mut self.deleted),
         }
     }

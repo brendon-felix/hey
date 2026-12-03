@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use crossterm::event::{
-    Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    DisableMouseCapture, EnableMouseCapture, Event as Input, EventStream, KeyCode, KeyEvent,
+    KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use futures::{FutureExt, StreamExt};
 use textwrap::core::display_width;
@@ -45,29 +46,49 @@ const MAX_LOADED: usize = WINDOW * 3;
 /// Entries nearer the view than this stay loaded; load more nearer than it.
 const KEEP_NEAR: usize = 20;
 
+/// Rows a step of the mouse wheel or trackpad scrolls, as a terminal's own
+/// scrollback moves for each it reports.
+const WHEEL_ROWS: isize = 1;
+
 /// How the viewer was closed.
 pub enum Closed {
     Back,
     /// To continue the conversation in this terminal.
     Open,
+    /// To continue in `thread`, a fork or this thread taken back, with
+    /// `draft` put in the input to edit and send.
+    Continue {
+        thread: SessionId,
+        draft: Option<String>,
+    },
+}
+
+/// What the viewer asks before it acts.
+enum Asking {
+    /// Whether editing the message `at`, which said `text`, forks the
+    /// thread or takes this one back to it.
+    Edit { at: usize, text: String },
 }
 
 /// Shows `thread`, titled `title`, full-screen until closed: opened on its
-/// subagent `agent`, if one is named, which goes back to the thread.
+/// subagent `agent`, if one is named, which goes back to the thread, or on
+/// its latest prompt to edit when `edit` says so.
 pub async fn view(
     backend: &Backend,
     thread: &SessionId,
     title: &str,
     agent: Option<AgentId>,
+    edit: bool,
     style: &Style,
-) -> Result<()> {
+) -> Result<Closed> {
     super::ensure_terminal("the conversation viewer")?;
     let mut viewer = Viewer::new(backend, thread, title, style, false).await?;
     if let Some(agent) = agent {
         viewer.open_agent(agent).await;
     }
+    viewer.editing = edit;
     let _screen = Screen::enter()?;
-    viewer.run(&mut EventStream::new()).await.map(drop)
+    viewer.run(&mut EventStream::new()).await
 }
 
 /// Shows `thread` on a screen already entered, reading keys from `input`;
@@ -104,6 +125,12 @@ struct Viewer<'a> {
     /// As last drawn, for keys to move through.
     layout: Layout,
     painted: Vec<String>,
+    /// A question waiting for its key.
+    asking_user: Option<Asking>,
+    /// Opened to pick a prompt to edit: the first draw selects the latest.
+    editing: bool,
+    /// The first key of a two-key motion, as vim's `z` and `g`.
+    pending: Option<char>,
 }
 
 struct Page {
@@ -128,24 +155,69 @@ enum Subject {
     },
 }
 
+/// Something the tree shows, which stays itself as others open and close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Node {
+    /// An entry of the transcript, by its index.
+    Entry(usize),
+    /// The response starting at this entry, as a line of what it did, and
+    /// when closed, the end of its reply.
+    Response(usize),
+}
+
+impl Node {
+    /// The entry it is, or starts at.
+    fn entry(self) -> usize {
+        match self {
+            Node::Entry(at) | Node::Response(at) => at,
+        }
+    }
+
+    fn shifted(self, by: isize) -> Self {
+        let at = self.entry().saturating_add_signed(by);
+        match self {
+            Node::Entry(_) => Node::Entry(at),
+            Node::Response(_) => Node::Response(at),
+        }
+    }
+}
+
 /// Where the view is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// At the end, following what is added.
     Latest,
-    /// On an entry, with the view's first row.
-    At { selected: usize, top: usize },
-    /// On an entry, with the view brought to its first row.
-    Reveal(usize),
+    /// On a node, with the view's first row.
+    At { selected: Node, top: usize },
+    /// On a node, with the view moved from `top` only as far as needed to
+    /// show it, or its first rows when it is taller than the view.
+    Fit { selected: Node, top: usize },
+    /// On a node kept at the same row of the screen, `row` below the view's
+    /// top, as far as it then shows; as what is around it opens, closes or
+    /// wraps anew.
+    Anchor { selected: Node, row: isize },
+    /// On a node, with the view brought to its first row.
+    Reveal(Node),
 }
 
-/// Rows of the page shown, and the rows each entry takes.
+/// A node as shown, under the item it belongs to.
+struct Item {
+    node: Node,
+    parent: Option<usize>,
+    /// The entries of the response it is or is part of.
+    response: Option<Range<usize>>,
+}
+
+/// Rows of the page shown, and the rows each item takes.
 #[derive(Default)]
 struct Layout {
     rows: Vec<String>,
     spans: Vec<Range<usize>>,
+    items: Vec<Item>,
     /// Rows the view has room for.
     height: usize,
+    /// Columns the rows were laid out in.
+    width: usize,
 }
 
 impl Layout {
@@ -153,10 +225,45 @@ impl Layout {
         self.rows.len().saturating_sub(self.height)
     }
 
-    /// The entry the row `row` is in, or the first after it.
+    /// The item the row `row` is in, or the first after it.
     fn entry_at(&self, row: usize) -> Option<usize> {
         let found = self.spans.iter().position(|span| span.end > row);
         found.or(self.spans.len().checked_sub(1))
+    }
+
+    /// The item showing `node`, or when it is hidden in a closed response,
+    /// the response.
+    fn find(&self, node: Node) -> Option<usize> {
+        let shown = self.items.iter().position(|item| item.node == node);
+        shown.or_else(|| {
+            self.items
+                .iter()
+                .rposition(|item| item.node.entry() <= node.entry())
+        })
+    }
+
+    /// The rows of `item` and of what shows under it.
+    fn extent(&self, item: usize) -> Range<usize> {
+        let end = (item + 1..self.items.len())
+            .take_while(|&child| self.items[child].parent == Some(item))
+            .last()
+            .map_or(self.spans[item].end, |child| self.spans[child].end);
+        self.spans[item].start..end
+    }
+
+    fn push(
+        &mut self,
+        node: Node,
+        parent: Option<usize>,
+        response: Option<Range<usize>>,
+        start: usize,
+    ) {
+        self.items.push(Item {
+            node,
+            parent,
+            response,
+        });
+        self.spans.push(start..self.rows.len());
     }
 }
 
@@ -195,12 +302,16 @@ impl<'a> Viewer<'a> {
             frame: 0,
             layout: Layout::default(),
             painted: Vec::new(),
+            asking_user: None,
+            editing: false,
+            pending: None,
         };
         viewer.reload().await?;
         Ok(viewer)
     }
 
     async fn run(&mut self, input: &mut EventStream) -> Result<Closed> {
+        let _mouse = Mouse::capture();
         let mut frames = interval(FRAME);
         frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -227,6 +338,17 @@ impl<'a> Viewer<'a> {
                         }
                         true
                     }
+                    Some(Ok(Input::Mouse(mouse))) => match mouse.kind {
+                        MouseEventKind::ScrollDown => {
+                            self.scroll(WHEEL_ROWS);
+                            true
+                        }
+                        MouseEventKind::ScrollUp => {
+                            self.scroll(-WHEEL_ROWS);
+                            true
+                        }
+                        _ => false,
+                    },
                     Some(Ok(_)) => {
                         Vec::clear(&mut self.painted);
                         true
@@ -252,13 +374,13 @@ impl<'a> Viewer<'a> {
             true => root.start,
             false => transcript::horizon(&messages, WINDOW),
         };
-        let mut transcript = Transcript::saved(&messages[root.start..]);
+        root.messages = messages;
+        let mut transcript = root.saved(root.start..root.messages.len());
         if let Some(running) = &opened.snapshot.running {
             transcript.user(&running.prompt);
         }
         transcript.unfold_as(&root.transcript);
         root.transcript = transcript;
-        root.messages = messages;
         self.run = opened.events;
         HashSet::clear(&mut self.asking);
         if self.run.is_none() {
@@ -411,309 +533,20 @@ impl<'a> Viewer<'a> {
             self.note = Some(Note::failed(error.context("still marked as new")));
         }
     }
-
-    /// Handles a key; `Some` closes the viewer.
-    async fn key(&mut self, key: KeyEvent) -> Option<Closed> {
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        self.note = None;
-        match key.code {
-            KeyCode::Char('c') if control => return Some(Closed::Back),
-            KeyCode::Char('d') if control => self.scroll(self.layout.height as isize / 2),
-            KeyCode::Char('u') if control => self.scroll(-(self.layout.height as isize / 2)),
-            KeyCode::Char('q') => return Some(Closed::Back),
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => match self.pages.len() {
-                1 => return Some(Closed::Back),
-                _ => {
-                    self.pages.pop();
-                    self.stale_agents(None);
-                }
-            },
-            KeyCode::Char('o') if self.openable && self.pages.len() == 1 => {
-                return Some(Closed::Open);
-            }
-            KeyCode::Down | KeyCode::Char('j') => self.down(),
-            KeyCode::Up | KeyCode::Char('k') => self.up(),
-            KeyCode::PageDown | KeyCode::Char('f') => self.scroll(self.layout.height as isize),
-            KeyCode::PageUp | KeyCode::Char('b') => self.scroll(-(self.layout.height as isize)),
-            KeyCode::Home | KeyCode::Char('g') => {
-                self.page().load_earlier(None);
-                self.page().place = Place::At {
-                    selected: 0,
-                    top: 0,
-                }
-            }
-            KeyCode::End | KeyCode::Char('G') => {
-                self.page().place = Place::Latest;
-                let page = self.page();
-                // Back at the end, what is far from it unloads.
-                if !page.messages.is_empty() {
-                    let at = transcript::horizon(&page.messages, WINDOW);
-                    if at > page.start {
-                        page.transcript = Transcript::saved(&page.messages[at..]);
-                        page.start = at;
-                    }
-                }
-            }
-            KeyCode::Char(' ') | KeyCode::Tab => self.toggle(),
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => match self.selected_agent() {
-                Some(agent) => self.open_agent(agent).await,
-                None => self.toggle(),
-            },
-            KeyCode::Char('e') => self.unfold_all(true),
-            KeyCode::Char('c') => self.unfold_all(false),
-            _ => {}
-        }
-        None
-    }
-
-    fn page(&mut self) -> &mut Page {
-        let last = self.pages.len() - 1;
-        &mut self.pages[last]
-    }
-
-    fn selected_agent(&mut self) -> Option<AgentId> {
-        let (selected, _) = self.position()?;
-        self.page().transcript.agent(selected).cloned()
-    }
-
-    /// The selected entry and the view's first row, as last drawn.
-    fn position(&self) -> Option<(usize, usize)> {
-        let page = self.pages.last()?;
-        let last = self.layout.spans.len().checked_sub(1)?;
-        Some(match page.place {
-            Place::Latest => (last, self.layout.bottom()),
-            Place::At { selected, top } => (selected.min(last), top.min(self.layout.bottom())),
-            Place::Reveal(selected) => {
-                let selected = selected.min(last);
-                (
-                    selected,
-                    self.layout.spans[selected].start.min(self.layout.bottom()),
-                )
-            }
-        })
-    }
-
-    /// To the next entry, through the rest of a tall one first.
-    fn down(&mut self) {
-        let Some((mut selected, mut top)) = self.position() else {
-            return;
-        };
-        let (height, spans) = (self.layout.height, &self.layout.spans);
-        let span = &spans[selected];
-        if span.end > top + height {
-            top = (top + height / 2).min(span.end - height);
-        } else if selected + 1 < spans.len() {
-            selected += 1;
-            let span = &spans[selected];
-            top = top.max(span.start.min(span.end.saturating_sub(height)));
-        }
-        let at_end = selected + 1 == spans.len() && top >= self.layout.bottom();
-        self.page().place = match at_end {
-            true => Place::Latest,
-            false => Place::At { selected, top },
-        };
-    }
-
-    /// To the entry before, through the rest of a tall one first.
-    fn up(&mut self) {
-        let Some((mut selected, mut top)) = self.position() else {
-            return;
-        };
-        let (height, spans) = (self.layout.height, &self.layout.spans);
-        let span = &spans[selected];
-        if span.start < top {
-            top = top.saturating_sub(height / 2).max(span.start);
-        } else if selected > 0 {
-            selected -= 1;
-            let span = &spans[selected];
-            if span.start < top {
-                top = span.start.max(span.end.saturating_sub(height));
-            }
-        }
-        self.page().place = Place::At { selected, top };
-    }
-
-    /// Moves the view `by` rows, selecting the first entry in it.
-    fn scroll(&mut self, by: isize) {
-        let Some((_, top)) = self.position() else {
-            return;
-        };
-        let top = top.saturating_add_signed(by).min(self.layout.bottom());
-        let Some(selected) = self.layout.entry_at(top) else {
-            return;
-        };
-        self.page().place = match top >= self.layout.bottom() && by > 0 {
-            true => Place::Latest,
-            false => Place::At { selected, top },
-        };
-    }
-
-    fn toggle(&mut self) {
-        let Some((selected, top)) = self.position() else {
-            return;
-        };
-        let start = self.layout.spans[selected].start;
-        let page = self.page();
-        if let Some(entry) = page.transcript.entry(selected) {
-            entry.set_expanded(!entry.expanded());
-        }
-        page.place = Place::At {
-            selected,
-            top: top.min(start),
-        };
-    }
-
-    fn unfold_all(&mut self, expanded: bool) {
-        let selected = self.position().map(|(selected, _)| selected);
-        let page = self.page();
-        page.transcript
-            .entries()
-            .for_each(|entry| entry.set_expanded(expanded));
-        if let Some(selected) = selected {
-            page.place = Place::Reveal(selected);
-        }
-    }
-
-    fn draw(&mut self) -> Result<()> {
-        let (width, height) = super::size()?;
-        let spinner = SPINNER[self.frame % SPINNER.len()];
-        let style = self.style.clone();
-        let page = self.page();
-        let mut layout = layout(
-            &mut page.transcript,
-            width.saturating_sub(2),
-            &style,
-            spinner,
-        );
-        layout.height = height.saturating_sub(CHROME).max(1);
-        self.layout = layout;
-        let position = self.position();
-        let page = self.page();
-        if let (Some((selected, top)), Place::Reveal(_)) = (position, page.place) {
-            page.place = Place::At { selected, top };
-        }
-        // Load earlier messages as the view nears the top, drop the oldest
-        // once it is far from them; the next frame shows the change.
-        if let Some((selected, _)) = position
-            && page.place != Place::Latest
-            && !page.messages.is_empty()
-        {
-            if selected < KEEP_NEAR {
-                page.load_earlier(Some(WINDOW));
-            } else {
-                page.unload_far(selected);
-            }
-        }
-
-        let (selected, top) = position.map_or((None, 0), |(selected, top)| (Some(selected), top));
-        let marked = selected.map_or(0..0, |selected| self.layout.spans[selected].clone());
-        let mut lines = vec![self.header(width)];
-        lines.extend(
-            self.layout
-                .rows
-                .iter()
-                .enumerate()
-                .skip(top)
-                .take(self.layout.height)
-                .map(|(row, line)| {
-                    let mark = match marked.contains(&row) {
-                        true => palette().accent.paint("▌ ").to_string(),
-                        false => "  ".to_owned(),
-                    };
-                    mark + &clipped(line, width.saturating_sub(2))
-                }),
-        );
-        if self.layout.spans.is_empty() {
-            lines.push(format!("  {}", palette().muted.paint("Nothing said yet.")));
-        }
-        let footer = self.footer(width);
-        let mut frame = lines.clone();
-        frame.push(footer.clone());
-        if frame != self.painted {
-            super::paint(lines, footer, height)?;
-            self.painted = frame;
-        }
-        Ok(())
-    }
-
-    fn header(&self, width: usize) -> String {
-        let spinner = SPINNER[self.frame % SPINNER.len()];
-        let page = &self.pages[self.pages.len() - 1];
-        let (view, working) = match &page.subject {
-            Subject::Thread => (format!("“{}”", self.title), self.run.is_some()),
-            Subject::Agent { label, working, .. } => {
-                (format!("Subagent “{label}” of “{}”", self.title), *working)
-            }
-        };
-        let mut tallies = Vec::new();
-        if working {
-            tallies.push(
-                palette()
-                    .accent
-                    .paint(&format!("{spinner} working"))
-                    .to_string(),
-            );
-        }
-        if !self.asking.is_empty() {
-            let close = if self.openable {
-                "open it"
-            } else {
-                "close this"
-            };
-            tallies.push(
-                format!("? waits for approval: {close} to answer")
-                    .yellow()
-                    .to_string(),
-            );
-        }
-        if let Some((selected, _)) = self.position()
-            && page.place != Place::Latest
-        {
-            tallies.push(
-                palette()
-                    .muted
-                    .paint(&format!("{}/{}", selected + 1, self.layout.spans.len()))
-                    .to_string(),
-            );
-        }
-        super::header(self.backend, &view, &tallies, width)
-    }
-
-    fn footer(&mut self, width: usize) -> String {
-        let mut keys = vec!["↑↓ move"];
-        let selected = self.position().map(|(selected, _)| selected);
-        let agent = self.selected_agent().is_some();
-        let page = self.page();
-        if let Some(entry) = selected.and_then(|selected| page.transcript.entry(selected))
-            && entry.expandable()
-        {
-            keys.push(if entry.expanded() {
-                "space fold"
-            } else {
-                "space unfold"
-            });
-        }
-        if agent {
-            keys.push("⏎ open subagent");
-        }
-        keys.push("e/c unfold/fold all");
-        if page.place != Place::Latest {
-            keys.push("G latest");
-        }
-        if self.openable && self.pages.len() == 1 {
-            keys.push("o open here");
-        }
-        keys.push(if self.pages.len() > 1 {
-            "esc back"
-        } else {
-            "q close"
-        });
-        let keys = format!(" {}", keys.join(" · "));
-        super::footer(self.note.as_ref(), &keys, width)
-    }
 }
 
+mod tree;
+
 impl Page {
+    /// The page's saved messages in `range`, each entry knowing which of
+    /// them it came from.
+    fn saved(&self, range: Range<usize>) -> Transcript {
+        let start = range.start;
+        let mut transcript = Transcript::saved(&self.messages[range]);
+        transcript.offset(start);
+        transcript
+    }
+
     /// Loads the messages before those shown, `more` of them, or all.
     fn load_earlier(&mut self, more: Option<usize>) {
         if self.start == 0 {
@@ -728,7 +561,7 @@ impl Page {
         if to >= self.start {
             return;
         }
-        let earlier = Transcript::saved(&self.messages[to..self.start]);
+        let earlier = self.saved(to..self.start);
         let added = earlier.len();
         self.transcript.prepend(earlier);
         self.start = to;
@@ -755,9 +588,10 @@ impl Page {
     fn shift(&mut self, by: isize) {
         self.place = match self.place {
             Place::Latest => Place::Latest,
-            Place::At { selected, .. } | Place::Reveal(selected) => {
-                Place::Reveal(selected.saturating_add_signed(by))
-            }
+            Place::At { selected, .. }
+            | Place::Fit { selected, .. }
+            | Place::Anchor { selected, .. }
+            | Place::Reveal(selected) => Place::Reveal(selected.shifted(by)),
         };
     }
 
@@ -781,22 +615,171 @@ async fn next<T>(stream: &mut Option<futures::stream::BoxStream<'static, T>>) ->
     }
 }
 
-/// `transcript`'s rows, `width` columns wide, a blank row between entries
-/// but for those of one line each.
+/// Rows of a closed response's reply it previews: the end of it.
+const PREVIEW_ROWS: usize = 6;
+
+/// `transcript`'s rows as a tree, `width` columns wide: each user message,
+/// then the response to it, a line of what it did over either the end of its
+/// reply (closed) or each of its parts (open). A blank row comes between
+/// what the user said and the responses, and around tall parts.
 fn layout(transcript: &mut Transcript, width: usize, style: &Style, spinner: &str) -> Layout {
-    let mut layout = Layout::default();
-    let mut previous: Option<bool> = None;
-    for entry in transcript.entries() {
-        let compact = entry.compact();
-        if previous.is_some_and(|previous| !(previous && compact)) {
+    let mut layout = Layout {
+        width,
+        ..Layout::default()
+    };
+    let responses = transcript.responses();
+    let mut next = responses.iter().peekable();
+    let mut at = 0;
+    let count = transcript.len();
+    while at < count {
+        let response = next.peek().filter(|range| range.start == at).cloned();
+        let Some(range) = response else {
+            // A user message, or what stands outside any response.
+            if !layout.rows.is_empty() {
+                layout.rows.push(String::new());
+            }
+            let start = layout.rows.len();
+            if let Some(entry) = transcript.entry(at) {
+                layout.rows.extend(entry.rows(width, style, spinner));
+            }
+            layout.push(Node::Entry(at), None, None, start);
+            at += 1;
+            continue;
+        };
+        next.next();
+        if !layout.rows.is_empty() {
             layout.rows.push(String::new());
         }
+        let open = transcript
+            .entry(range.start)
+            .is_some_and(|entry| entry.group_open());
+        let busy = transcript.busy(range.clone());
         let start = layout.rows.len();
-        layout.rows.extend(entry.rows(width, style, spinner));
-        layout.spans.push(start..layout.rows.len());
-        previous = Some(compact);
+        layout.rows.push(response_line(
+            transcript,
+            range.clone(),
+            open,
+            busy,
+            spinner,
+            width,
+        ));
+        if !open
+            && let Some(reply) = transcript.last_reply(range.clone())
+            && let Some(entry) = transcript.entry(reply)
+        {
+            let rows = entry.rows(width.saturating_sub(2), style, spinner);
+            let hidden = rows.len().saturating_sub(PREVIEW_ROWS);
+            if hidden > 0 {
+                layout.rows.push(format!(
+                    "{} {}",
+                    palette().muted.paint("│"),
+                    palette().muted.paint("…").italic()
+                ));
+            }
+            layout.rows.extend(
+                rows[hidden..]
+                    .iter()
+                    .map(|row| format!("{} {row}", palette().muted.paint("│"))),
+            );
+        }
+        let parent = layout.items.len();
+        layout.push(
+            Node::Response(range.start),
+            None,
+            Some(range.clone()),
+            start,
+        );
+        if open {
+            let mut previous_compact = true;
+            for part in range.clone() {
+                let Some(entry) = transcript.entry(part) else {
+                    continue;
+                };
+                let compact = entry.compact();
+                if !(previous_compact && compact) {
+                    layout.rows.push(String::new());
+                }
+                let start = layout.rows.len();
+                layout.rows.extend(
+                    entry
+                        .rows(width.saturating_sub(2), style, spinner)
+                        .into_iter()
+                        .map(|row| format!("  {row}")),
+                );
+                layout.push(Node::Entry(part), Some(parent), Some(range.clone()), start);
+                previous_compact = compact;
+            }
+        }
+        at = range.end;
     }
     layout
+}
+
+/// The line a response shows over its reply or parts: open or closed, what
+/// it did, and whether it still goes on.
+fn response_line(
+    transcript: &Transcript,
+    range: Range<usize>,
+    open: bool,
+    busy: bool,
+    spinner: &str,
+    width: usize,
+) -> String {
+    let palette = palette();
+    let arrow = match open {
+        true => "▾",
+        false => "▸",
+    };
+    let tally = transcript.tally(range.clone());
+    let said = match (tally.is_empty(), busy) {
+        (true, true) => "Answering".to_owned(),
+        (true, false) => "Answered".to_owned(),
+        (false, _) => tally,
+    };
+    let lead = match busy {
+        true => palette.accent.paint(spinner).to_string(),
+        false => palette.name.paint(arrow).to_string(),
+    };
+    let parts = range.len();
+    let parts = match parts {
+        1 => " · 1 part".to_owned(),
+        parts => format!(" · {parts} parts"),
+    };
+    let text = clip_text(&format!("{said}{parts}"), width.saturating_sub(2));
+    format!("{lead} {}", palette.muted.paint(&text))
+}
+
+/// `text` cut to `width` columns, with an ellipsis when cut.
+fn clip_text(text: &str, width: usize) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    let mut kept = String::new();
+    for c in text.chars() {
+        if display_width(&kept) + display_width(c.encode_utf8(&mut [0; 4])) + 1 > width {
+            break;
+        }
+        kept.push(c);
+    }
+    kept.push('…');
+    kept
+}
+
+/// The mouse's wheel and trackpad reported as scroll events while it lives,
+/// rather than turned into arrow keys by the terminal.
+struct Mouse;
+
+impl Mouse {
+    fn capture() -> Self {
+        _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+        Self
+    }
+}
+
+impl Drop for Mouse {
+    fn drop(&mut self) {
+        _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+    }
 }
 
 /// `row` cut to `width` columns, its colour codes kept, so none wraps.
@@ -830,6 +813,92 @@ fn clipped(row: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Event;
+
+    fn style() -> Style {
+        Style {
+            highlight: false,
+            wrap: None,
+            thinking_output: crate::config::Output::Preview,
+            tool_output: crate::config::Output::Preview,
+            subagent_output: crate::config::Output::Preview,
+            notify_after: None,
+        }
+    }
+
+    /// Two turns: a question, then a response that thinks, reads a file,
+    /// edits it and replies.
+    fn transcript() -> Transcript {
+        let mut transcript = Transcript::default();
+        for turn in ["first", "second"] {
+            transcript.user(turn);
+            transcript.advance(&Event::Reasoning { text: "hmm".into() });
+            transcript.advance(&Event::Thought {
+                duration: Duration::from_secs(1),
+            });
+            for (name, path) in [("read", "a.rs"), ("edit", "a.rs")] {
+                transcript.advance(&Event::ToolCall {
+                    name: name.into(),
+                    args: format!(r#"{{"path":"{path}"}}"#),
+                    machine: None,
+                    call: None,
+                });
+            }
+            transcript.advance(&Event::Text {
+                text: format!("done with {turn}"),
+            });
+            transcript.advance(&Event::PartEnd);
+        }
+        transcript.settle();
+        transcript
+    }
+
+    #[test]
+    fn a_closed_thread_shows_prompts_and_what_each_response_did() {
+        yansi::disable();
+        let mut transcript = transcript();
+        let layout = layout(&mut transcript, 60, &style(), "*");
+        let nodes: Vec<Node> = layout.items.iter().map(|item| item.node).collect();
+        assert_eq!(
+            nodes,
+            [
+                Node::Entry(0),
+                Node::Response(1),
+                Node::Entry(5),
+                Node::Response(6)
+            ]
+        );
+        let text = layout.rows.join("\n");
+        assert!(
+            text.contains("▸ edited 1 file · read 1 file · 4 parts"),
+            "{text}"
+        );
+        assert!(
+            text.contains("│ done with first"),
+            "the reply's end previews: {text}"
+        );
+        assert!(!text.contains("Thought"), "parts stay hidden: {text}");
+    }
+
+    #[test]
+    fn an_open_response_shows_its_parts_under_it() {
+        yansi::disable();
+        let mut transcript = transcript();
+        transcript.entry(1).unwrap().set_group_open(true);
+        let layout = layout(&mut transcript, 60, &style(), "*");
+        let parents: Vec<Option<usize>> = layout.items.iter().map(|item| item.parent).collect();
+        assert_eq!(
+            parents,
+            [None, None, Some(1), Some(1), Some(1), Some(1), None, None]
+        );
+        assert_eq!(layout.find(Node::Entry(3)), Some(4));
+        // A part of a closed response is found as that response.
+        assert_eq!(layout.find(Node::Entry(8)), Some(7));
+        assert_eq!(layout.extent(1).end, layout.spans[5].end);
+        let text = layout.rows.join("\n");
+        assert!(text.contains("▾ edited 1 file"), "{text}");
+        assert!(text.contains("  ◇ Thought"), "parts are indented: {text}");
+    }
 
     #[test]
     fn clipping_keeps_colours_and_counts_only_what_shows() {

@@ -145,6 +145,8 @@ pub struct Setup {
     /// The config file given on the command line, which `/host` reads the
     /// known hosts from.
     pub config_path: Option<PathBuf>,
+    /// What to put in the input at first, as a message edited before.
+    pub draft: Option<String>,
 }
 
 impl Repl {
@@ -194,7 +196,7 @@ impl Repl {
             current: None,
             outbox,
             asking: None,
-            returned: Vec::new(),
+            returned: setup.draft.into_iter().collect(),
             plan: false,
             goal: None,
             config_path: setup.config_path,
@@ -307,7 +309,12 @@ impl Session {
         // here would be drawn over.
         match read {
             Read::Line(_) | Read::Interrupted(_) | Read::Exit => screen::direct(),
-            Read::Queue(_) | Read::Now(_) | Read::Manage | Read::Paste | Read::Woken => {}
+            Read::Queue(_)
+            | Read::Now(_)
+            | Read::Manage
+            | Read::Paste
+            | Read::Outline
+            | Read::Woken => {}
         }
         (editor, read)
     }
@@ -341,6 +348,11 @@ impl Session {
             Read::Line(line) => return self.input(&line, Way::Steer, editor).await,
             Read::Queue(typed) => return self.input(&typed, Way::Queue, editor).await,
             Read::Now(typed) => return self.input(&typed, Way::Now, editor).await,
+            Read::Outline => {
+                if let Err(error) = self.view(None).await {
+                    render::error(&format!("{error:#}"));
+                }
+            }
             Read::Paste => match crate::clipboard::paste_image() {
                 Ok(Some(mention)) => editor.type_text(&format!("{mention} ")),
                 Ok(None) => render::notice("no image in the clipboard"),
@@ -687,7 +699,7 @@ impl Session {
                 let from = transcript::horizon(&messages, transcript::HORIZON);
                 if from > 0 {
                     render::notice(&format!(
-                        "{from} earlier messages not shown; /view scrolls back to them"
+                        "{from} earlier messages not shown; Ctrl+X outlines all of it"
                     ));
                 }
                 &messages[from..]
@@ -862,6 +874,7 @@ impl Session {
             Command::Threads => self.browse().await?,
             Command::Resume(query) => self.resume(query.as_deref()).await?,
             Command::Fork => self.fork().await?,
+            Command::Edit => self.view_and(None, true).await?,
             Command::View(query) => self.view(query.as_deref()).await?,
             Command::Copy(scope) => self.copy(scope).await?,
             Command::Open(path) => self.write_markdown(path.as_deref()).await?,
@@ -911,6 +924,9 @@ impl Session {
         let browsed =
             browser::threads::browse(&self.backend, Some(&self.thread), &self.style).await?;
         match browsed.open {
+            Some(thread) if browsed.draft.is_some() || thread == self.thread => {
+                self.continue_in(thread, browsed.draft).await
+            }
             Some(thread) => self.open(thread).await,
             None if browsed.deleted.contains(&self.thread) => {
                 self.set_thread(SessionId::new());
@@ -982,6 +998,17 @@ impl Session {
     /// Shows this conversation full-screen, or its subagent `query` names
     /// by id or label, until the viewer closes.
     async fn view(&mut self, query: Option<&str>) -> Result<()> {
+        self.view_and(query, false).await
+    }
+
+    /// [`Self::view`], opened on the latest prompt to edit when `edit` says
+    /// so; an edit or fork made there goes on here.
+    async fn view_and(&mut self, query: Option<&str>, edit: bool) -> Result<()> {
+        if edit && self.current.is_some() {
+            anyhow::bail!(
+                "wait for the answer to end, or stop it, before editing; /fork copies it as it is"
+            );
+        }
         let agent = match query {
             Some(query) => Some(self.subagent(query).await?),
             None => None,
@@ -994,9 +1021,43 @@ impl Session {
                 || "This conversation".to_owned(),
                 |summary| summary.title.clone(),
             );
-        browser::viewer::view(&self.backend, &self.thread, &title, agent, &self.style).await?;
+        let closed = browser::viewer::view(
+            &self.backend,
+            &self.thread,
+            &title,
+            agent,
+            edit,
+            &self.style,
+        )
+        .await?;
         self.indexed = None;
+        if let browser::viewer::Closed::Continue { thread, draft } = closed {
+            self.continue_in(thread, draft).await;
+        }
         Ok(())
+    }
+
+    /// Goes on in `thread`, a fork or this thread taken back, printed anew,
+    /// with `draft` in the input to edit and send.
+    async fn continue_in(&mut self, thread: SessionId, draft: Option<String>) {
+        let forked = thread != self.thread;
+        if forked {
+            self.set_thread(thread);
+        } else {
+            // What was dropped is still on screen: print the rest afresh.
+            self.let_go();
+            self.displayed = 0;
+        }
+        let told = match (forked, draft.is_some()) {
+            (true, true) => "Forked before that message; edit it below and send it.",
+            (true, false) => "Forked here; you are now in the copy.",
+            (false, _) => "Took this conversation back to that message; edit it below and send it.",
+        };
+        println!("\n{}\n", told.bold());
+        self.show_thread(false).await;
+        if let Some(draft) = draft {
+            self.returned.push(draft);
+        }
     }
 
     /// The subagent of this conversation `query` names: by id, else by the
@@ -1611,6 +1672,10 @@ fn help() {
         ("Ctrl+S", "send now, stopping the answer"),
         ("Alt+Up", "reorder, edit or remove waiting messages"),
         ("Ctrl+V", "attach the clipboard's image"),
+        (
+            "Ctrl+X",
+            "outline: the conversation full-screen, to fold, edit and fork",
+        ),
         ("Ctrl+C", "stop a running answer, or exit"),
         ("Ctrl+D", "exit"),
     ] {

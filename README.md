@@ -112,7 +112,8 @@ Type `/` or press Tab to see commands and skills; the status line describes the 
 | `/threads`, `/load`, `/l` | List conversations to view, open, archive, delete or fork |
 | `/resume [thread]` | Continue the newest other conversation that is not archived, or the one named |
 | `/fork` | Continue in a copy of this conversation, leaving the original as it is |
-| `/view [agent]`, `/v` | View this conversation full-screen, or one of its subagents; see [Viewing a conversation](#viewing-a-conversation) |
+| `/outline [agent]`, `/o`, `/view` | Outline this conversation full-screen (Ctrl+X), or one of its subagents; see [The outline](#the-outline) |
+| `/edit`, `/rewind` | Edit a message you sent, in a fork or in place, or fork from any point; see [The outline](#the-outline) |
 | `/copy` | Copy the latest reply as Markdown |
 | `/copy-all` | Copy this conversation as Markdown |
 | `/open [path]`, `/export` | Open the conversation's live Markdown file in `$VISUAL`/`$EDITOR`; with a path, save a copy there instead; see [Markdown files](#markdown-files) |
@@ -156,7 +157,7 @@ values they take with `catalog`:
 | `goal` | `/goal`: set, show and clear | no |
 | `settings` | `/model`, `/think`, `/theme`, and the model and thinking subagents use | no |
 | `catalog` | The models, thinking levels, themes, host, tools, MCP servers, skills, subagent kinds and projects, and the commands | no |
-| `subagent_view` | `/view <agent>`: list subagents and read what they did | no |
+| `subagent_view` | `/outline <agent>`: list subagents and read what they did | no |
 | `init_agents_md` | `/init` | no |
 | `project` | `/projects`: list, where, status, adopt, record, forget a location, host copy consent, per-project tool rules, remove | `adopt` and changes ask the user themselves |
 
@@ -221,6 +222,7 @@ work in one-shot messages too: `hey review @src/main.rs`.
 | Ctrl+S | Send now, stopping the answer |
 | Alt+Up | Manage waiting messages: reorder, edit, remove |
 | Ctrl+V | Attach the clipboard's image, as a mention of it saved in hey's cache |
+| Ctrl+X | Outline the conversation full-screen, and close it again; see [The outline](#the-outline) |
 | Ctrl+C | Stop a running answer, or exit |
 | Ctrl+D | Exit |
 
@@ -276,32 +278,51 @@ the reply it was writing.
 With a remote, the list is the host's, so every machine sees the same conversations and marks.
 `hey -r` skips archived conversations.
 
-### Viewing a conversation
+### The outline
 
-`/view`, or Enter in `/threads`, shows a whole conversation full-screen, as Zed's agent panel
-shows a thread: messages and replies in full, thinking as a preview of its latest lines, and each
-tool call and subagent as a line that unfolds. It keeps up with an answer in progress as it
-streams, and with one that starts while you look, whichever terminal sent it. Looking changes
-nothing: tool calls for your machine and approvals stay with the terminal following the
-conversation, so one that waits for you says so in the title.
+Ctrl+X, `/outline` (or `/o`, `/view`), or Enter in `/threads` shows a whole conversation
+full-screen as an outline, a tree as Zed's project panel shows files; Ctrl+X again closes it.
+Folded all the way, it shows what you said, and under each message a line of what the response
+did (files edited and read, commands run, other tool calls, subagents, failures) over the end of
+its reply. A response opens into its parts — thinking, replies, tool calls, subagents — each of
+which opens in turn. It keeps up with an answer in progress as it streams, and with one that
+starts while you look, whichever terminal sent it. Looking changes nothing: tool calls for your
+machine and approvals stay with the terminal following the conversation, so one that waits for
+you says so in the title.
 
-Unfolded, a tool call shows its arguments and what it gave back: a command's output, a file's
+Opened, a tool call shows its arguments and what it gave back: a command's output, a file's
 contents, an edit's lines removed and added. A subagent's card shows its task, its latest steps
-and its report, and opens its own conversation. `/view <agent>` opens a subagent's directly, by
+and its report, and opens its own conversation. `/outline <agent>` opens a subagent's directly, by
 the id Tab completes or part of its label. The host keeps subagents' conversations until it
-restarts.
+restarts. What opens or closes keeps the selection where it is on screen, and what opens below
+scrolls into view, its top first when it is taller than the screen.
+
+From the outline you can also edit a message you sent, or fork the conversation at any point:
+Enter on your message asks whether to edit it in a fork, leaving this conversation as it is, or
+here, dropping what followed (it stays in the conversation's log). Either way you are back at
+the prompt with the message to change and send. `F` forks at the selection: before a message
+you sent, putting it in the prompt, or after anything else. `/edit` opens the outline on your
+latest message. Files are never changed back; `/undo` does that.
 
 | Keys | Action |
 | --- | --- |
-| ↑ ↓, `j` `k` | Move between entries, through a long one a half screen at a time |
-| PgUp PgDn, `b` `f`, Ctrl+U Ctrl+D | Scroll |
-| `g` `G` | First entry; the end, following what is added |
-| Space, Tab | Unfold or fold the entry |
-| Enter, → | Open a subagent's conversation; on anything else, unfold or fold it |
-| `e`, `c` | Unfold or fold every entry |
+| ↑ ↓, `j` `k` | Move, through a tall item a half screen at a time |
+| →, `l` | Open; open already, into its first part |
+| ←, `h` | Close; closed already, up to the response, closing it |
+| `-` | Up to the response, leaving it open |
+| Space, Tab, `za` | Open or close |
+| `e`, `zO` | Open the selection and all in it |
+| `c`, `zC` | Close the response the selection is in, and all in it |
+| `E` `C`, `zR` `zM`, Alt+→ Alt+← | Open or close everything |
+| `{` `}`, `[` `]` | Previous or next message you sent |
+| Enter | On your message, edit it; on a subagent, open its conversation; else open or close |
+| `F` | Fork here |
+| `gg` `G`, Home End | First; the end, following what is added |
+| PgUp PgDn, `b` `f`, Ctrl+U Ctrl+D, Ctrl+Y Ctrl+E | Scroll; the mouse wheel and trackpad scroll too |
+| `zz` `zt` `zb` | Put the selection in the middle, at the top or at the bottom |
 | `o` | From `/threads`: open the conversation to continue it here |
-| Esc, ← | Back from a subagent's conversation, else close |
-| `q` | Close |
+| Esc | Back from a subagent's conversation, else close |
+| Ctrl+X, `q` | Close |
 
 ### One-off messages
 
@@ -370,7 +391,7 @@ stay as they are, so it fits the model's window and each call reads less. It hap
 - **When the agent asks**, with its `compact` tool, such as between unrelated tasks.
 
 The summary shows where it was made, in every terminal following the conversation, as
-`[display] tool_output` shows what a tool gave back, and `/view` shows it as an entry that
+`[display] tool_output` shows what a tool gave back, and the outline shows it as an entry that
 unfolds. A later compaction folds the
 earlier summary into the new one. What a summary replaced stays in the conversation's log, and the
 conversation keeps its title.
@@ -543,9 +564,9 @@ The agent can hand tasks to subagents with its `spawn_agents` tool, several at o
 on one task with the agent's own tools and replies with a report, which is all the agent sees;
 its tool calls show under its label as it works, and are permitted as the agent's are. The agent
 can follow up with a subagent later in the conversation, which remembers its earlier work until
-hey (or, with a remote, the host) restarts. Subagents cannot start subagents. `/view` shows each
+hey (or, with a remote, the host) restarts. Subagents cannot start subagents. The outline shows each
 subagent as a card in its conversation, which opens the subagent's own; see
-[Viewing a conversation](#viewing-a-conversation).
+[The outline](#the-outline).
 `[subagents] model` picks a cheaper model for them, and `enabled = false` turns them off.
 
 #### Agent types

@@ -22,7 +22,7 @@ const READ_MAX: usize = 40_000;
 const RESULT_CHARS: usize = 1_500;
 
 const GUIDANCE: &str = "Looks at the subagents you started in this conversation, as the user's \
-`/view <agent>` does. `list` gives each with its id, label and whether it works now. `read` \
+`/outline <agent>` does. `list` gives each with its id, label and whether it works now. `read` \
 gives what one said and did (`agent` is its id or words of its label): its conversation, and \
 for one still working, the task and the steps so far. `detail` adds the tool calls and results. \
 To start or follow up with one, use `spawn_agents`; the host keeps subagents only until it \

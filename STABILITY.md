@@ -23,7 +23,7 @@ in an earlier minor release where that is possible.
 - The look of terminal output, colours, wording of messages and notices.
 - Tool names and arguments the model sees may be refined; they are not an
   interface for scripts.
-- Log contents, `/view` and the Markdown conversation files' layout beyond the
+- Log contents, the outline (`/outline`, Ctrl+X) and the Markdown conversation files' layout beyond the
   front matter.
 - Anything the README marks experimental.
 

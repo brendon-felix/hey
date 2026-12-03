@@ -347,11 +347,17 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         first => Launch::Repl(first),
     };
     let style = render::Style::from(&config.display);
+    // A message edited in the viewer of `--threads`, to send in the REPL.
+    let mut draft = None;
     let thread = match (args.threads, args.resume) {
-        (true, _) => match browser::threads::browse(&backend, None, &style).await?.open {
-            Some(thread) => thread,
-            None => return Ok(ExitCode::SUCCESS),
-        },
+        (true, _) => {
+            let browsed = browser::threads::browse(&backend, None, &style).await?;
+            draft = browsed.draft;
+            match browsed.open {
+                Some(thread) => thread,
+                None => return Ok(ExitCode::SUCCESS),
+            }
+        }
         (false, true) => latest(&backend).await?,
         (false, false) => match launch {
             Launch::Once(_) => terminal::thread(),
@@ -393,6 +399,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
                 colors: config.display.colors,
                 plan: args.plan,
                 config_path: args.config.clone(),
+                draft,
             })
             .await;
             repl.run(first).await?;

@@ -9,7 +9,9 @@ pub enum Command {
     Threads,
     Resume(Option<String>),
     Fork,
-    /// View this conversation full-screen, or the subagent of it named.
+    /// Pick a message sent earlier to edit, in a fork or in place.
+    Edit,
+    /// Outline this conversation full-screen, or the subagent of it named.
     View(Option<String>),
     Copy(Scope),
     /// Write this conversation as a Markdown file and open it in the
@@ -135,10 +137,17 @@ pub const COMMANDS: &[Spec] = &[
         build: |_| Command::Fork,
     },
     Spec {
-        name: "view",
-        aliases: &["v"],
+        name: "edit",
+        aliases: &["rewind"],
+        arg: None,
+        about: "Edit a message you sent, in a fork or in place, or fork from any point",
+        build: |_| Command::Edit,
+    },
+    Spec {
+        name: "outline",
+        aliases: &["o", "view", "v"],
         arg: Some(Arg::Agent),
-        about: "View this conversation full-screen, or one of its subagents",
+        about: "Outline this conversation full-screen (Ctrl+X), or one of its subagents",
         build: Command::View,
     },
     Spec {
@@ -367,6 +376,8 @@ mod tests {
         );
         assert_eq!(parse("/goal"), Input::Command(Command::Goal(None)));
         assert_eq!(parse("/view"), Input::Command(Command::View(None)));
+        assert_eq!(parse("/outline"), Input::Command(Command::View(None)));
+        assert_eq!(parse("/o"), Input::Command(Command::View(None)));
         assert_eq!(
             parse("/v a1b2c3"),
             Input::Command(Command::View(Some("a1b2c3".into())))

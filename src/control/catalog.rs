@@ -89,6 +89,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("/new", "threads: new", ""),
     ("/fork", "threads: fork", ""),
+    (
+        "/edit",
+        "",
+        "the user picks a message to edit, in a fork or in place, or forks from any point",
+    ),
     ("/copy, /copy-all", "terminal: copy", ""),
     (
         "/open [path]",

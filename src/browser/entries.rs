@@ -3,10 +3,11 @@
 /* -------------------------------------------------------------------------- */
 
 //! A conversation as entries to look through and unfold, as Zed's agent
-//! panel shows a thread: what was said in full, thinking as a preview of
-//! its latest lines, and tool calls and subagents as a line each. Built from
+//! panel shows a thread: what was said in full, and thinking, tool calls
+//! and subagents as a line each. Built from
 //! what the conversation saved, and kept up as its run goes on.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use rig_core::message::{AssistantContent, CallId, Message, ToolResult, UserContent};
@@ -20,14 +21,14 @@ use crate::render::{self, Style, palette};
 use crate::steer;
 use crate::subagents;
 
-/// Rows of reasoning a folded thinking block shows: its latest.
-const PREVIEW_ROWS: usize = 4;
 /// Steps of a subagent an unfolded card shows: its latest.
 const AGENT_STEPS: usize = 8;
 
 #[derive(Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// The saved message being read, which entries pushed now come from.
+    reading: Option<usize>,
 }
 
 pub struct Entry {
@@ -35,6 +36,15 @@ pub struct Entry {
     expanded: bool,
     /// The rows below its header, as last drawn.
     body: Option<Body>,
+    /// The saved message it came from, counted from the first given to
+    /// [`Transcript::saved`]; none for what a run streams.
+    at: Option<usize>,
+    /// Whether it is what the user typed to start a turn, as opposed to a
+    /// message steered into a tool result, which cannot be cut at.
+    turn: bool,
+    /// For the first entry of a response, whether the response shows its
+    /// parts rather than a summary.
+    group: bool,
 }
 
 struct Body {
@@ -131,11 +141,23 @@ impl Transcript {
     /// What `messages` said, everything in them ended.
     pub fn saved(messages: &[Message]) -> Self {
         let mut transcript = Self::default();
-        messages
-            .iter()
-            .for_each(|message| transcript.message(message));
+        for (at, message) in messages.iter().enumerate() {
+            transcript.reading = Some(at);
+            transcript.message(message);
+        }
+        transcript.reading = None;
         transcript.settle();
         transcript
+    }
+
+    /// Moves where each saved entry says it came from `by` messages on, as
+    /// when they are shown after other messages.
+    pub fn offset(&mut self, by: usize) {
+        for entry in &mut self.entries {
+            if let Some(at) = &mut entry.at {
+                *at += by;
+            }
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -176,6 +198,7 @@ impl Transcript {
                 break;
             }
             entry.expanded = was.expanded;
+            entry.group = was.group;
         }
     }
 
@@ -193,7 +216,12 @@ impl Transcript {
                             summary: summary.to_owned(),
                             sizes: None,
                         }),
-                        None => self.user(&text.text),
+                        None => {
+                            self.user(&text.text);
+                            if let Some(entry) = self.entries.last_mut() {
+                                entry.turn = true;
+                            }
+                        }
                     }
                 }
                 UserContent::ToolResult(result) => {
@@ -333,7 +361,9 @@ impl Transcript {
 
     fn push(&mut self, kind: Kind) {
         self.close();
-        self.entries.push(Entry::new(kind));
+        let mut entry = Entry::new(kind);
+        entry.at = self.reading;
+        self.entries.push(entry);
     }
 
     /// Ends the text or thinking being written.
@@ -553,6 +583,95 @@ impl Transcript {
             .iter()
             .rposition(|entry| matches!(&entry.kind, Kind::Tool(tool) if matching(tool)))
     }
+
+    /// Where each response begins and ends: the entries between one user
+    /// message and the next.
+    pub fn responses(&self) -> Vec<Range<usize>> {
+        let mut responses = Vec::new();
+        let mut start = None;
+        for (at, entry) in self.entries.iter().enumerate() {
+            match (&entry.kind, start) {
+                (Kind::User(_), Some(from)) => {
+                    responses.push(from..at);
+                    start = None;
+                }
+                (Kind::User(_), None) => {}
+                (_, None) => start = Some(at),
+                (_, Some(_)) => {}
+            }
+        }
+        if let Some(from) = start {
+            responses.push(from..self.entries.len());
+        }
+        responses
+    }
+
+    /// A line telling what the response in `range` did: the files it
+    /// changed and read, its commands, other tool calls and subagents.
+    pub fn tally(&self, range: Range<usize>) -> String {
+        let mut edited = std::collections::BTreeSet::new();
+        let mut read = std::collections::BTreeSet::new();
+        let (mut ran, mut other, mut agents, mut failed) = (0, 0, 0, 0);
+        for entry in &self.entries[range] {
+            match &entry.kind {
+                Kind::Tool(tool) => {
+                    if matches!(tool.state, ToolState::Failed(_)) {
+                        failed += 1;
+                    }
+                    let path = tool.path().unwrap_or_default();
+                    match tool.name.as_str() {
+                        "read" => _ = read.insert(path),
+                        "write" | "edit" | "move" | "delete" => _ = edited.insert(path),
+                        "shell" | "bash" | "spawn_process" => ran += 1,
+                        _ => other += 1,
+                    }
+                }
+                Kind::Agent(_) => agents += 1,
+                _ => {}
+            }
+        }
+        let count = |count: usize, one: &str, many: &str| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {many}"),
+        };
+        let mut said = Vec::new();
+        if !edited.is_empty() {
+            said.push(format!("edited {}", count(edited.len(), "file", "files")));
+        }
+        if !read.is_empty() {
+            said.push(format!("read {}", count(read.len(), "file", "files")));
+        }
+        if ran > 0 {
+            said.push(format!("ran {}", count(ran, "command", "commands")));
+        }
+        if other > 0 {
+            said.push(count(other, "other tool call", "other tool calls"));
+        }
+        if agents > 0 {
+            said.push(count(agents, "subagent", "subagents"));
+        }
+        if failed > 0 {
+            said.push(count(failed, "failure", "failures"));
+        }
+        said.join(" · ")
+    }
+
+    /// The last text reply of `range`, which a closed response previews.
+    pub fn last_reply(&self, range: Range<usize>) -> Option<usize> {
+        range
+            .rev()
+            .find(|&at| matches!(self.entries[at].kind, Kind::Reply { .. }))
+    }
+
+    /// Whether anything in `range` is still being written or run.
+    pub fn busy(&self, range: Range<usize>) -> bool {
+        self.entries[range].iter().any(|entry| match &entry.kind {
+            Kind::Reply { open, .. } | Kind::Thinking { open, .. } => *open,
+            Kind::Tool(tool) => matches!(tool.state, ToolState::Writing | ToolState::Running),
+            Kind::Agent(agent) => matches!(agent.state, AgentState::Waiting | AgentState::Working),
+            _ => false,
+        })
+    }
 }
 
 /// The cards of a `spawn_agents` call's tasks, waiting to start.
@@ -600,7 +719,38 @@ impl Entry {
             kind,
             expanded: false,
             body: None,
+            at: None,
+            turn: false,
+            group: false,
         }
+    }
+
+    /// Whether the response it starts shows its parts.
+    pub fn group_open(&self) -> bool {
+        self.group
+    }
+
+    pub fn set_group_open(&mut self, open: bool) {
+        self.group = open;
+    }
+
+    /// The saved message it came from, once saved.
+    pub fn at(&self) -> Option<usize> {
+        self.at
+    }
+
+    /// What the user typed, when it started a turn of the saved
+    /// conversation: a message that can be edited.
+    pub fn prompt(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::User(text) if self.turn && self.at.is_some() => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Whether it is something the user said.
+    pub fn is_user(&self) -> bool {
+        matches!(self.kind, Kind::User(_))
     }
 
     /// Whether it has more to show unfolded than folded.
@@ -620,9 +770,11 @@ impl Entry {
     /// without a gap.
     pub fn compact(&self) -> bool {
         match &self.kind {
-            Kind::Tool(_) | Kind::Agent(_) | Kind::Compacted { .. } => !self.expanded,
+            Kind::Tool(_) | Kind::Agent(_) | Kind::Compacted { .. } | Kind::Thinking { .. } => {
+                !self.expanded
+            }
             Kind::Notice(_) => true,
-            Kind::User(_) | Kind::Reply { .. } | Kind::Thinking { .. } | Kind::Error(_) => false,
+            Kind::User(_) | Kind::Reply { .. } | Kind::Error(_) => false,
         }
     }
 
@@ -654,14 +806,12 @@ impl Entry {
             Kind::Thinking { took, text, .. } => {
                 let hidden = match self.expanded {
                     true => 0,
-                    false => thinking_rows(text, inner(width))
-                        .len()
-                        .saturating_sub(PREVIEW_ROWS),
+                    false => thinking_rows(text, inner(width)).len(),
                 };
                 let more = match hidden {
                     0 => String::new(),
-                    1 => " · 1 more line".to_owned(),
-                    hidden => format!(" · {hidden} more lines"),
+                    1 => " · 1 line".to_owned(),
+                    hidden => format!(" · {hidden} lines"),
                 };
                 let said = render::clip(&render::thought_text(*took), inner(width));
                 format!(
@@ -724,17 +874,10 @@ impl Entry {
                 })
                 .collect(),
             Kind::Reply { text, .. } => markdown(text, width, style),
-            Kind::Thinking { text, .. } => {
-                let rows = thinking_rows(text, inner(width));
-                let shown = match self.expanded {
-                    true => &rows[..],
-                    false => &rows[rows.len().saturating_sub(PREVIEW_ROWS)..],
-                };
-                shown
-                    .iter()
-                    .map(|row| gutter(&palette.muted.paint(row).italic().to_string()))
-                    .collect()
-            }
+            Kind::Thinking { text, .. } if self.expanded => thinking_rows(text, inner(width))
+                .iter()
+                .map(|row| gutter(&palette.muted.paint(row).italic().to_string()))
+                .collect(),
             Kind::Tool(tool) if self.expanded => tool.body(inner(width), style),
             Kind::Agent(agent) if self.expanded => agent.body(inner(width), style),
             Kind::Compacted { summary, .. } if self.expanded => {
@@ -743,7 +886,9 @@ impl Entry {
                     .map(|row| gutter(row))
                     .collect()
             }
-            Kind::Tool(_) | Kind::Agent(_) | Kind::Compacted { .. } => Vec::new(),
+            Kind::Tool(_) | Kind::Agent(_) | Kind::Compacted { .. } | Kind::Thinking { .. } => {
+                Vec::new()
+            }
             Kind::Notice(text) => render::wrapped(text, inner(width))
                 .iter()
                 .map(|row| format!("  {}", palette.muted.paint(row)))
@@ -757,6 +902,14 @@ impl Entry {
 }
 
 impl Tool {
+    /// The file its arguments name, if any.
+    fn path(&self) -> Option<String> {
+        let args: serde_json::Value = serde_json::from_str(&self.args).ok()?;
+        ["path", "from", "file"]
+            .iter()
+            .find_map(|key| args.get(key)?.as_str().map(str::to_owned))
+    }
+
     fn header(&self, width: usize, spinner: &str) -> String {
         let palette = palette();
         let glyph = match &self.state {
@@ -1101,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_previews_its_latest_rows_and_tool_calls_fold_to_a_line() {
+    fn thinking_and_tool_calls_fold_to_a_line() {
         yansi::disable();
         let style = Style {
             highlight: false,
@@ -1125,16 +1278,7 @@ mod tests {
             call: Some(CallId::from_wire("c")),
         });
         let thinking = transcript.entries[0].rows(40, &style, "*");
-        assert_eq!(
-            thinking,
-            [
-                "◇ Thought for 3s · 2 more lines",
-                "│ 3",
-                "│ 4",
-                "│ 5",
-                "│ 6"
-            ]
-        );
+        assert_eq!(thinking, ["◇ Thought for 3s · 6 lines"]);
         assert_eq!(transcript.entries[1].rows(40, &style, "*"), ["* shell ls"]);
 
         transcript.entries[1].set_expanded(true);
@@ -1157,7 +1301,7 @@ mod tests {
             duration: Duration::from_secs(1),
         });
         let rows = long.entries[0].rows(40, &style, "*");
-        assert_eq!(rows.len(), 1 + PREVIEW_ROWS);
-        assert!(rows[0].ends_with("more lines"), "{rows:?}");
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ends_with(" lines"), "{rows:?}");
     }
 }

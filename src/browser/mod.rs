@@ -42,9 +42,9 @@ struct Note {
 }
 
 impl Note {
-    fn said(text: String) -> Self {
+    fn said(text: impl Into<String>) -> Self {
         Self {
-            text,
+            text: text.into(),
             failed: false,
         }
     }
