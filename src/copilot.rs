@@ -84,16 +84,21 @@ pub fn signed(options: ConnectOptions) -> Result<ConnectOptions> {
 
 /// A completion model of the signed-in plan. Copilot serves OpenAI's newer
 /// models only on `/responses`, which rig's Copilot dialect picks for `codex`
-/// models alone, so the catalog's API for the model decides here.
+/// models alone, so the endpoints Copilot's `/models` lists for the model
+/// decide here, or a guess by its name until they are known.
 pub fn connect(id: &str, base_url: Option<String>) -> Result<DynModel<Completion>> {
-    let responses = ProviderId::catalog(VENDOR)
-        .and_then(|provider| Catalog::builtin().get_exact(provider, id))
-        .and_then(|spec| spec.details.provider.as_ref())
-        .is_some_and(|api| {
-            api.shape.as_deref() == Some("responses")
-                || (api.shape.is_none() && api.npm.as_deref() == Some("@ai-sdk/openai"))
-        })
-        || id.to_ascii_lowercase().contains("codex");
+    let stale = endpoints_file()
+        .and_then(|path| Ok(std::fs::metadata(path)?.modified()?.elapsed()?))
+        .map_or(true, |age| age > std::time::Duration::from_secs(24 * 3600));
+    if stale && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(refresh_endpoints(base_url.clone()));
+    }
+    let responses = match endpoints().and_then(|known| known.get(id).cloned()) {
+        // Some models list `/chat/completions` yet answer there with
+        // `no_available_model_endpoints`, so `/responses` wins when listed.
+        Some(paths) => paths.iter().any(|p| p == "/responses"),
+        None => guess_responses(id),
+    };
     let mut config = OpenAIConfig::with_key(&DIALECT, UNSIGNED).with_route(match responses {
         true => Route::Responses,
         false => Route::Chat,
@@ -104,14 +109,99 @@ pub fn connect(id: &str, base_url: Option<String>) -> Result<DynModel<Completion
     Ok(Model::new(OpenAiWire::new(config, id), session()?).into())
 }
 
+/// Where the endpoints each model takes, as `/models` last listed them, are kept.
+fn endpoints_file() -> Result<PathBuf> {
+    Ok(config::data_dir()?.join("copilot-endpoints.json"))
+}
+
+fn endpoints() -> Option<std::collections::HashMap<String, Vec<String>>> {
+    let text = std::fs::read_to_string(endpoints_file().ok()?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Asks Copilot which endpoints each model takes and keeps the answer, so
+/// `connect` routes by it. Fails quietly: routing then falls back to a guess.
+pub async fn refresh_endpoints(base_url: Option<String>) {
+    let Ok(session) = session() else { return };
+    let Ok(context) = session.auth.auth_context(&session.http).await else {
+        return;
+    };
+    let base = base_url
+        .or(context.api_base.clone())
+        .unwrap_or_else(|| format!("https://{DEFAULT_HOST}"));
+    let url = format!("{}/models", base.trim_end_matches('/'));
+    let Ok(request) = Request::get(url)
+        .header(
+            AUTHORIZATION,
+            format!("Bearer {}", context.api_key.expose()),
+        )
+        .header("editor-version", "vscode/1.99")
+        .header("copilot-integration-id", "vscode-chat")
+        .body(Bytes::new())
+    else {
+        return;
+    };
+    let Ok(response) = session.http.send::<_, Bytes>(request).await else {
+        return;
+    };
+    let Ok(body) = response.into_body().await else {
+        return;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return;
+    };
+    let mut known = std::collections::HashMap::new();
+    for model in value["data"].as_array().into_iter().flatten() {
+        let (Some(id), Some(paths)) = (
+            model["id"].as_str(),
+            model["supported_endpoints"].as_array(),
+        ) else {
+            continue;
+        };
+        let paths: Vec<String> = paths
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect();
+        known.insert(id.to_owned(), paths);
+    }
+    if !known.is_empty()
+        && let (Ok(path), Ok(text)) = (endpoints_file(), serde_json::to_string(&known))
+    {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// The route for a model `/models` has not described: OpenAI's newer models,
+/// xAI's and Microsoft's take only `/responses` on Copilot; Claude, Gemini
+/// and the older GPT-4 family take `/chat/completions`.
+fn guess_responses(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    let chat = ["claude", "gemini", "gpt-4", "gpt-3"];
+    if chat.iter().any(|prefix| lower.starts_with(prefix)) {
+        return false;
+    }
+    lower.contains("codex")
+        || ["gpt-5", "gpt-6", "gpt-7", "o1", "o3", "o4", "grok", "mai-"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        || ProviderId::catalog(VENDOR)
+            .and_then(|provider| Catalog::builtin().get_exact(provider, id))
+            .and_then(|spec| spec.details.provider.as_ref())
+            .is_some_and(|api| {
+                api.shape.as_deref() == Some("responses")
+                    || (api.shape.is_none() && api.npm.as_deref() == Some("@ai-sdk/openai"))
+            })
+}
+
 /// The chat models the signed-in plan offers, at `base_url` when one is
 /// configured.
 pub async fn models(base_url: Option<String>) -> Result<Vec<ModelInfo>> {
     let config = OpenAIConfig::with_key(&DIALECT, UNSIGNED);
-    let config = match base_url {
+    let config = match base_url.clone() {
         Some(url) => config.with_base_url(url),
         None => config,
     };
+    refresh_endpoints(base_url.clone()).await;
     let models = Model::new(Models::new(config), session()?).list().await?;
     Ok(models
         .into_iter()
@@ -160,16 +250,48 @@ impl Session {
     }
 }
 
-/// Chat requests carry system messages as arrays of text parts, which
-/// Copilot's Claude models ignore; sends them as plain strings.
+/// Gives every object schema a `properties` map: Gemini rejects a tool
+/// whose parameters are an object without one, as tools taking no
+/// arguments have.
+fn fill_properties(schema: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    match schema {
+        serde_json::Value::Object(map) => {
+            if map.get("type").and_then(|t| t.as_str()) == Some("object")
+                && !map.contains_key("properties")
+            {
+                map.insert("properties".into(), serde_json::json!({}));
+                changed = true;
+            }
+            for value in map.values_mut() {
+                changed |= fill_properties(value);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                changed |= fill_properties(item);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+/// Smooths chat requests for every model family Copilot serves: system
+/// messages as arrays of text parts, which Claude ignores, become plain
+/// strings, and tool schemas get the `properties` Gemini requires.
 fn flatten_system(request: &mut Request<Bytes>) {
-    if !request.uri().path().ends_with("/chat/completions") {
+    let path = request.uri().path();
+    if !path.ends_with("/chat/completions") && !path.ends_with("/responses") {
         return;
     }
     let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(request.body()) else {
         return;
     };
     let mut changed = false;
+    if let Some(tools) = body.get_mut("tools") {
+        changed |= fill_properties(tools);
+    }
     if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
         for message in messages {
             if message["role"] != "system" {
