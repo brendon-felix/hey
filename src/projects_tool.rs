@@ -25,7 +25,7 @@ reports each copy's branch, HEAD and uncommitted changes and whether they match 
 fetch); `adopt` asks the user whether this host may keep a copy of a project that has none, and \
 clones it from its git remote if they agree; `record` notes a copy you made in `path` on \
 `machine`, as the `project-sync` skill describes for a project with no remote; `forget_location` \
-drops a recorded place (`machine`); `host_copy` sets whether this host may keep a copy \
+drops a recorded place (`machine`); `merge` folds the duplicate `project` into `into`; `host_copy` sets whether this host may keep a copy \
 (`consent`: `unasked`, `granted` or `never`), which the user decides, so use it only when they \
 asked; `set_tool` sets the permission (`allow`, `confirm` or `deny`) of a `tool` while working on \
 the project, or clears it when `permission` is left out; `remove` forgets the project (the user \
@@ -55,6 +55,7 @@ pub enum Action {
     HostCopy,
     SetTool,
     Remove,
+    Merge,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -70,6 +71,9 @@ pub struct Args {
     /// For `record`: the copy's directory.
     #[serde(default)]
     pub path: Option<String>,
+    /// For `merge`: the project that keeps everything.
+    #[serde(default)]
+    pub into: Option<String>,
     /// For `host_copy`: `unasked`, `granted` or `never`.
     #[serde(default)]
     pub consent: Option<String>,
@@ -341,6 +345,18 @@ impl Tool for ProjectTool {
                     true => Ok(format!("forgot `{name}`")),
                     false => Err(failed(format!("no project `{name}`"))),
                 }
+            }
+            Action::Merge => {
+                let from = self.name(&args)?;
+                let into = args.into.ok_or_else(|| failed("`merge` needs `into`"))?;
+                self.sure(&format!(
+                    "Merge `{from}` into `{into}`? Its places and rules move over; no files are deleted."
+                ))
+                .await?;
+                self.projects
+                    .merge(&from, &into)
+                    .map_err(|error| failed(format!("{error:#}")))?;
+                Ok(format!("merged `{from}` into `{into}`"))
             }
             Action::Where => {
                 let name = self.name(&args)?;

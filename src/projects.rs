@@ -106,6 +106,49 @@ struct Registry {
     projects: BTreeMap<String, Project>,
 }
 
+impl Registry {
+    /// Adds what `source` knows to project `into`, which wins any conflict.
+    fn fold(&mut self, into: &str, source: Project) {
+        let Some(target) = self.projects.get_mut(into) else { return };
+        target.remote = target.remote.take().or(source.remote);
+        target.branch = target.branch.take().or(source.branch);
+        if target.host_copy == Consent::Unasked {
+            target.host_copy = source.host_copy;
+        }
+        for (machine, path) in source.locations {
+            target.locations.entry(machine).or_insert(path);
+        }
+        for (tool, rule) in source.tools {
+            target.tools.entry(tool).or_insert(rule);
+        }
+    }
+
+    /// Joins projects whose remotes are the same repository; the first name
+    /// in order is kept. True when any were joined.
+    fn dedupe(&mut self) -> bool {
+        let mut seen: BTreeMap<String, String> = BTreeMap::new();
+        let mut dupes = Vec::new();
+        for (name, project) in &self.projects {
+            let Some(key) = project.remote.as_deref().map(normalize).filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            match seen.get(&key) {
+                Some(keep) => dupes.push((name.clone(), keep.clone())),
+                None => {
+                    seen.insert(key, name.clone());
+                }
+            }
+        }
+        for (name, keep) in &dupes {
+            if let Some(source) = self.projects.remove(name) {
+                self.fold(keep, source);
+            }
+        }
+        !dupes.is_empty()
+    }
+}
+
 /// The registry file, shared by every conversation on the host.
 #[derive(Debug)]
 pub struct Projects {
@@ -123,11 +166,33 @@ impl Projects {
             Err(error) if error.kind() == ErrorKind::NotFound => Registry::default(),
             Err(error) => return Err(error).context("cannot read the projects file"),
         };
-        Ok(Self {
+        let mut registry: Registry = registry;
+        let merged = registry.dedupe();
+        let this = Self {
             file,
             dir,
             registry: Mutex::new(registry),
-        })
+        };
+        if merged {
+            // Duplicates from older versions are joined once and kept so.
+            let registry = this.lock();
+            this.save(&registry)?;
+        }
+        Ok(this)
+    }
+
+    /// Folds project `from` into `into`: places, rules and consent the
+    /// target lacks move over, and `from` is forgotten. Errors say why not.
+    pub fn merge(&self, from: &str, into: &str) -> Result<()> {
+        anyhow::ensure!(from != into, "cannot merge `{from}` into itself");
+        let mut registry = self.lock();
+        anyhow::ensure!(registry.projects.contains_key(into), "no project `{into}`");
+        let source = registry
+            .projects
+            .remove(from)
+            .with_context(|| format!("no project `{from}`"))?;
+        registry.fold(into, source);
+        self.save(&registry)
     }
 
     #[cfg(test)]
@@ -159,18 +224,40 @@ impl Projects {
     /// by remote, else by its place, else making it. Returns its name.
     pub fn observe(&self, machine: &str, info: &ProjectInfo) -> Result<String> {
         let mut registry = self.lock();
-        let remote = info.remote.as_deref().map(normalize);
-        let found = registry.projects.iter().find_map(|(name, project)| {
-            let same_remote = remote.is_some()
-                && project.remote.as_deref().map(normalize) == remote;
-            let same_place = project.locations.get(machine) == Some(&info.root);
-            (same_remote || same_place).then(|| name.clone())
+        let remote = info
+            .remote
+            .as_deref()
+            .map(normalize)
+            .filter(|remote| !remote.is_empty());
+        // A shared remote is the strongest sign of one project, then the same
+        // place on the same machine, which counts only when the remotes do
+        // not disagree (a different remote there is a different repository).
+        let by_remote = remote.as_ref().and_then(|remote| {
+            registry
+                .projects
+                .iter()
+                .find(|(_, project)| {
+                    project.remote.as_deref().map(normalize).as_ref() == Some(remote)
+                })
+                .map(|(name, _)| name.clone())
         });
+        let by_place = || {
+            registry.projects.iter().find_map(|(name, project)| {
+                let same_place = project.locations.get(machine) == Some(&info.root);
+                let compatible = match (&remote, project.remote.as_deref().map(normalize)) {
+                    (Some(a), Some(b)) => *a == b,
+                    _ => true,
+                };
+                (same_place && compatible).then(|| name.clone())
+            })
+        };
+        let found = by_remote.or_else(by_place);
         let name = found.unwrap_or_else(|| {
             let base = remote
                 .as_deref()
                 .and_then(|remote| remote.rsplit('/').next())
                 .or_else(|| Path::new(&info.root).file_name()?.to_str())
+                .filter(|base| !base.is_empty())
                 .unwrap_or("project")
                 .to_owned();
             let mut name = base.clone();
@@ -181,10 +268,18 @@ impl Projects {
             }
             name
         });
+        // The machine's copy now belongs here: no other project keeps this place.
+        let mut changed = false;
+        for (other, project) in registry.projects.iter_mut() {
+            if *other != name && project.locations.get(machine) == Some(&info.root) {
+                project.locations.remove(machine);
+                changed = true;
+            }
+        }
         let project = registry.projects.entry(name.clone()).or_default();
         let before = project.clone();
         if project.remote.is_none() {
-            project.remote = info.remote.clone();
+            project.remote = info.remote.as_deref().map(redact);
         }
         if project.branch.is_none() {
             project.branch = info.branch.clone();
@@ -192,7 +287,7 @@ impl Projects {
         project
             .locations
             .insert(machine.to_owned(), info.root.clone());
-        if serde_json::to_string(&before)? != serde_json::to_string(&*project)? {
+        if changed || serde_json::to_string(&before)? != serde_json::to_string(&*project)? {
             self.save(&registry)?;
         }
         Ok(name)
@@ -296,20 +391,63 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 pub fn detect(dir: &Path) -> Option<ProjectInfo> {
     let root = git(dir, &["rev-parse", "--show-toplevel"])?;
     Some(ProjectInfo {
-        remote: git(dir, &["config", "--get", "remote.origin.url"]),
+        remote: remote_url(dir),
         branch: git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD"),
         root,
     })
 }
 
-/// A remote URL in one form, so `git@github.com:me/hey.git` and
-/// `https://github.com/me/hey` are the same project.
+/// The repository's remote URL: `origin`, else `upstream`, else the first.
+fn remote_url(dir: &Path) -> Option<String> {
+    let get = |name: &str| git(dir, &["remote", "get-url", name]);
+    get("origin")
+        .or_else(|| get("upstream"))
+        .or_else(|| get(git(dir, &["remote"])?.lines().next()?.trim()))
+}
+
+/// A remote URL without a password or token, for keeping.
+pub fn redact(url: &str) -> String {
+    let url = url.trim();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let authority = match authority.rsplit_once('@') {
+        Some((user, host)) if user.contains(':') => host,
+        _ => authority,
+    };
+    match path {
+        "" => format!("{scheme}://{authority}"),
+        path => format!("{scheme}://{authority}/{path}"),
+    }
+}
+
+/// A remote URL in one form, so `git@github.com:me/hey.git`,
+/// `ssh://git@github.com:22/me/hey` and `https://github.com/me/hey` are the
+/// same project.
 pub fn normalize(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
-    let url = url.strip_suffix(".git").unwrap_or(url);
-    let url = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let url = url.split_once('@').map_or(url, |(_, rest)| rest);
-    url.replacen(':', "/", 1).to_lowercase()
+    let url = url.strip_suffix(".git").unwrap_or(url).trim_end_matches('/');
+    let joined = match url.split_once("://") {
+        Some((_, rest)) => {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+            let host = match host.rsplit_once(':') {
+                Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
+                _ => host,
+            };
+            format!("{host}/{path}")
+        }
+        None => {
+            // scp-like: `user@host:path`.
+            let url = match (url.find('@'), url.find(':')) {
+                (Some(at), Some(colon)) if at < colon => &url[at + 1..],
+                _ => url,
+            };
+            url.replacen(':', "/", 1)
+        }
+    };
+    joined.trim_matches('/').to_lowercase()
 }
 
 /// A script that prints a git repository's state in sections, each opened by
@@ -455,6 +593,42 @@ mod tests {
             normalize("git@github.com:Me/hey.git"),
             normalize("https://github.com/me/hey/")
         );
+    }
+
+    #[test]
+    fn merge_and_open_join_duplicates() {
+        let projects = registry("merge");
+        let a = projects.observe("turing", &info("/u/a", None)).unwrap();
+        let b = projects.observe("fermi", &info("/h/b", None)).unwrap();
+        projects.merge(&b, &a).unwrap();
+        assert!(projects.get(&b).is_none());
+        assert_eq!(projects.get(&a).unwrap().locations.len(), 2);
+        assert!(projects.merge(&a, &a).is_err());
+
+        let text = "[projects.x]\nremote = \"git@h.com:me/x.git\"\n[projects.x.locations]\nturing = \"/u/x\"\n\
+                    [projects.y]\nremote = \"https://h.com/me/x\"\n[projects.y.locations]\nfermi = \"/h/x\"\n";
+        fs::write(projects.file(), text).unwrap();
+        let again = Projects::open(projects.file().to_owned(), PathBuf::new()).unwrap();
+        assert_eq!(again.all().len(), 1);
+        assert_eq!(again.get("x").unwrap().locations.len(), 2);
+    }
+
+    #[test]
+    fn urls_with_ports_users_and_secrets_normalize_and_redact() {
+        let plain = normalize("https://github.com/me/hey");
+        assert_eq!(normalize("ssh://git@github.com:22/me/hey.git"), plain);
+        assert_eq!(normalize("https://me:tok@github.com/me/hey.git"), plain);
+        assert_eq!(redact("https://me:tok@github.com/me/hey.git"), "https://github.com/me/hey.git");
+        assert_eq!(redact("git@github.com:me/hey.git"), "git@github.com:me/hey.git");
+    }
+
+    #[test]
+    fn a_different_remote_at_the_same_place_is_another_project() {
+        let projects = registry("moved");
+        let a = projects.observe("turing", &info("/u/x", Some("git@h.com:me/a.git"))).unwrap();
+        let b = projects.observe("turing", &info("/u/x", Some("git@h.com:me/b.git"))).unwrap();
+        assert_ne!(a, b);
+        assert!(projects.get(&a).unwrap().locations.is_empty());
     }
 
     #[test]
