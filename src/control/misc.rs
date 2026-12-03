@@ -76,7 +76,11 @@ impl Tool for Undo {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: UndoArgs) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: UndoArgs,
+    ) -> Result<String, ToolExecutionError> {
         let host = self.ctx.host()?;
         match args.action {
             UndoAction::Preview => {
@@ -153,15 +157,23 @@ impl Tool for EnterPlan {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, _: NoArgs) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        _: NoArgs,
+    ) -> Result<String, ToolExecutionError> {
         if self.ctx.notes.planning() {
-            return Ok("Already in plan mode; investigate, then present the plan with `exit_plan`.".into());
+            return Ok(
+                "Already in plan mode; investigate, then present the plan with `exit_plan`.".into(),
+            );
         }
         self.ctx.notes.set_planning(true);
         self.ctx.run.emit(Event::Plan { on: true });
-        Ok("Plan mode is on: only tools that change nothing run now. Investigate, then present \
+        Ok(
+            "Plan mode is on: only tools that change nothing run now. Investigate, then present \
             your plan with `exit_plan`; the user approves it before you change anything."
-            .into())
+                .into(),
+        )
     }
 }
 
@@ -205,7 +217,11 @@ impl Tool for Goal {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: GoalArgs) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: GoalArgs,
+    ) -> Result<String, ToolExecutionError> {
         let run = &self.ctx.run;
         match args.action {
             GoalAction::Show => Ok(match run.goal() {
@@ -219,7 +235,9 @@ impl Tool for Goal {
                 // does, the run's own is what counted.
                 _ = self.ctx.terminal(ClientAction::SetGoal { goal: None });
                 Ok(match had {
-                    true => "The goal is cleared; this answer is no longer judged against it.".into(),
+                    true => {
+                        "The goal is cleared; this answer is no longer judged against it.".into()
+                    }
                     false => "There was no goal.".into(),
                 })
             }
@@ -267,7 +285,11 @@ impl Tool for Init {
             .with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, _: NoArgs) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        _: NoArgs,
+    ) -> Result<String, ToolExecutionError> {
         let cwd = self
             .ctx
             .client

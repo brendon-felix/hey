@@ -22,12 +22,12 @@ use yansi::Paint;
 use rig_core::message::Message;
 
 use super::entries::Transcript;
-use crate::transcript;
 use super::{Note, SPINNER};
 use crate::backend::{ActivityStream, Backend, Events};
 use crate::protocol::{Activities, AgentId, ApprovalId, Event, RunId, ThreadStatus};
 use crate::render::{Style, palette};
 use crate::sessions::SessionId;
+use crate::transcript;
 use crate::ui::Screen;
 
 const FRAME: Duration = Duration::from_millis(80);
@@ -720,7 +720,9 @@ impl Page {
             return;
         }
         let to = match more {
-            Some(more) => transcript::earlier(&self.messages, self.start.saturating_sub(more), more),
+            Some(more) => {
+                transcript::earlier(&self.messages, self.start.saturating_sub(more), more)
+            }
             None => 0,
         };
         if to >= self.start {

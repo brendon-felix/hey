@@ -229,7 +229,12 @@ impl Permissions {
         for (tool, permission) in rules {
             match mine.get_mut(tool) {
                 Some(slot) => *slot = *permission,
-                None if self.later.0.as_ref().is_some_and(|later| later.rule(tool).is_some()) => {
+                None if self
+                    .later
+                    .0
+                    .as_ref()
+                    .is_some_and(|later| later.rule(tool).is_some()) =>
+                {
                     mine.insert(tool.clone(), *permission);
                 }
                 None => {}

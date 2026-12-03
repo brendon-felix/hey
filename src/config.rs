@@ -1017,12 +1017,18 @@ mod tests {
         "#;
         let fermi = Config::parse(text, "fermi", "linux").unwrap();
         assert_eq!(fermi.model, "a/fermi");
-        assert_eq!((fermi.display.theme.as_str(), fermi.display.wrap_width), ("base", 120));
+        assert_eq!(
+            (fermi.display.theme.as_str(), fermi.display.wrap_width),
+            ("base", 120)
+        );
         assert_eq!(fermi.mcp_servers.len(), 2);
         assert_eq!(fermi.max_turns, 10);
         let imkant = Config::parse(text, "imkant", "windows").unwrap();
         assert_eq!(imkant.model, "a/base");
-        assert_eq!((imkant.display.theme.as_str(), imkant.display.wrap_width), ("win", 90));
+        assert_eq!(
+            (imkant.display.theme.as_str(), imkant.display.wrap_width),
+            ("win", 90)
+        );
         assert_eq!(imkant.mcp_servers.len(), 1);
         // Another machine's typo is still reported.
         let error = Config::parse("[on.other]\nmax_turn = 3\n", "fermi", "linux").unwrap_err();

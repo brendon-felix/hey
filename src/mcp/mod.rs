@@ -325,6 +325,21 @@ fn namespaced(server: &str, tool: McpTool) -> Result<Tool> {
     })
 }
 
+/// `mcp__<server>__<tool>`, in the characters and length providers accept.
+pub fn model_name(server: &str, tool: &str) -> String {
+    format!("{PREFIX}{server}__{tool}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,19 +384,4 @@ mod tests {
         assert_eq!(first_line("Search docs\nMore"), Some("Search docs…".into()));
         assert_eq!(first_line("  "), None);
     }
-}
-
-/// `mcp__<server>__<tool>`, in the characters and length providers accept.
-pub fn model_name(server: &str, tool: &str) -> String {
-    format!("{PREFIX}{server}__{tool}")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect()
 }

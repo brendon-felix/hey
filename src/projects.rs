@@ -73,16 +73,28 @@ impl Project {
     pub fn apply(&mut self, change: Change) {
         match change {
             Change::HostCopy(consent) => self.host_copy = consent,
-            Change::Location { machine, path: Some(path) } => {
+            Change::Location {
+                machine,
+                path: Some(path),
+            } => {
                 self.locations.insert(machine, path);
             }
-            Change::Location { machine, path: None } => {
+            Change::Location {
+                machine,
+                path: None,
+            } => {
                 self.locations.remove(&machine);
             }
-            Change::Tool { tool, permission: Some(permission) } => {
+            Change::Tool {
+                tool,
+                permission: Some(permission),
+            } => {
                 self.tools.insert(tool, permission);
             }
-            Change::Tool { tool, permission: None } => {
+            Change::Tool {
+                tool,
+                permission: None,
+            } => {
                 self.tools.remove(&tool);
             }
         }
@@ -95,9 +107,15 @@ impl Project {
 pub enum Change {
     HostCopy(Consent),
     /// Where the project lives on `machine`; none forgets the place.
-    Location { machine: String, path: Option<String> },
+    Location {
+        machine: String,
+        path: Option<String>,
+    },
     /// The permission for `tool` while working on the project; none removes it.
-    Tool { tool: String, permission: Option<Permission> },
+    Tool {
+        tool: String,
+        permission: Option<Permission>,
+    },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -109,7 +127,9 @@ struct Registry {
 impl Registry {
     /// Adds what `source` knows to project `into`, which wins any conflict.
     fn fold(&mut self, into: &str, source: Project) {
-        let Some(target) = self.projects.get_mut(into) else { return };
+        let Some(target) = self.projects.get_mut(into) else {
+            return;
+        };
         target.remote = target.remote.take().or(source.remote);
         target.branch = target.branch.take().or(source.branch);
         if target.host_copy == Consent::Unasked {
@@ -129,7 +149,11 @@ impl Registry {
         let mut seen: BTreeMap<String, String> = BTreeMap::new();
         let mut dupes = Vec::new();
         for (name, project) in &self.projects {
-            let Some(key) = project.remote.as_deref().map(normalize).filter(|k| !k.is_empty())
+            let Some(key) = project
+                .remote
+                .as_deref()
+                .map(normalize)
+                .filter(|k| !k.is_empty())
             else {
                 continue;
             };
@@ -369,7 +393,10 @@ pub fn install_skill() {
     if file.exists() {
         return;
     }
-    if fs::create_dir_all(&dir).and_then(|()| fs::write(&file, DEFAULT_SKILL)).is_err() {
+    if fs::create_dir_all(&dir)
+        .and_then(|()| fs::write(&file, DEFAULT_SKILL))
+        .is_err()
+    {
         tracing::warn!("cannot install the default `{SKILL}` skill");
     }
 }
@@ -427,11 +454,16 @@ pub fn redact(url: &str) -> String {
 /// same project.
 pub fn normalize(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
-    let url = url.strip_suffix(".git").unwrap_or(url).trim_end_matches('/');
+    let url = url
+        .strip_suffix(".git")
+        .unwrap_or(url)
+        .trim_end_matches('/');
     let joined = match url.split_once("://") {
         Some((_, rest)) => {
             let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
             let host = match host.rsplit_once(':') {
                 Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
                 _ => host,
@@ -618,15 +650,25 @@ mod tests {
         let plain = normalize("https://github.com/me/hey");
         assert_eq!(normalize("ssh://git@github.com:22/me/hey.git"), plain);
         assert_eq!(normalize("https://me:tok@github.com/me/hey.git"), plain);
-        assert_eq!(redact("https://me:tok@github.com/me/hey.git"), "https://github.com/me/hey.git");
-        assert_eq!(redact("git@github.com:me/hey.git"), "git@github.com:me/hey.git");
+        assert_eq!(
+            redact("https://me:tok@github.com/me/hey.git"),
+            "https://github.com/me/hey.git"
+        );
+        assert_eq!(
+            redact("git@github.com:me/hey.git"),
+            "git@github.com:me/hey.git"
+        );
     }
 
     #[test]
     fn a_different_remote_at_the_same_place_is_another_project() {
         let projects = registry("moved");
-        let a = projects.observe("turing", &info("/u/x", Some("git@h.com:me/a.git"))).unwrap();
-        let b = projects.observe("turing", &info("/u/x", Some("git@h.com:me/b.git"))).unwrap();
+        let a = projects
+            .observe("turing", &info("/u/x", Some("git@h.com:me/a.git")))
+            .unwrap();
+        let b = projects
+            .observe("turing", &info("/u/x", Some("git@h.com:me/b.git")))
+            .unwrap();
         assert_ne!(a, b);
         assert!(projects.get(&a).unwrap().locations.is_empty());
     }
@@ -649,7 +691,10 @@ mod tests {
     fn projects_without_remotes_are_told_apart_by_place_and_name() {
         let projects = registry("local");
         let a = projects.observe("turing", &info("/u/app", None)).unwrap();
-        assert_eq!(projects.observe("turing", &info("/u/app", None)).unwrap(), a);
+        assert_eq!(
+            projects.observe("turing", &info("/u/app", None)).unwrap(),
+            a
+        );
         let b = projects.observe("turing", &info("/v/app", None)).unwrap();
         assert_eq!(b, "app-2");
     }
@@ -663,13 +708,23 @@ mod tests {
         projects
             .update(&name, |p| p.host_copy = Consent::Never)
             .unwrap();
-        assert!(!projects.note(&name, "fermi", "turing").unwrap().contains("`adopt`"));
+        assert!(
+            !projects
+                .note(&name, "fermi", "turing")
+                .unwrap()
+                .contains("`adopt`")
+        );
         projects
             .update(&name, |p| {
                 p.locations.insert("fermi".into(), "/h/hey".into());
             })
             .unwrap();
-        assert!(projects.note(&name, "fermi", "turing").unwrap().contains("work in /h/hey"));
+        assert!(
+            projects
+                .note(&name, "fermi", "turing")
+                .unwrap()
+                .contains("work in /h/hey")
+        );
     }
 
     #[test]
@@ -680,7 +735,10 @@ mod tests {
                 "M x\n".repeat(dirty)
             ))
         };
-        assert_eq!(compare(&report("abc", 0), &report("abc", 0)), "synced: same commit, both clean");
+        assert_eq!(
+            compare(&report("abc", 0), &report("abc", 0)),
+            "synced: same commit, both clean"
+        );
         assert!(compare(&report("abc", 0), &report("abd", 0)).contains("different commits"));
         assert!(compare(&report("abc", 2), &report("abc", 0)).contains("uncommitted"));
     }

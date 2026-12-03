@@ -47,7 +47,11 @@ impl Tool for Clipboard {
             .with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, _: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        _: Args,
+    ) -> Result<String, ToolExecutionError> {
         let text = rig_tools::blocking(|| {
             rig_tools::clipboard::read_text(&Launcher::default())
                 .map_err(|error| ToolExecutionError::new(ToolErrorKind::Other, error.to_string()))

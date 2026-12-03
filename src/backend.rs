@@ -337,7 +337,11 @@ impl Backend {
     }
 
     /// False when there is no project `name`.
-    pub async fn change_project(&self, name: &str, change: &crate::projects::Change) -> Result<bool> {
+    pub async fn change_project(
+        &self,
+        name: &str,
+        change: &crate::projects::Change,
+    ) -> Result<bool> {
         match self {
             Backend::Local(host) => host.change_project(name, change),
             Backend::Remote(client, _) => client.change_project(name, change).await,

@@ -16,8 +16,9 @@ use super::preview::{Call, Preview, Source};
 use super::reply::{Part, Reply};
 use super::tool::{self, Mark, line};
 use super::{
-    CallStatus, Style, animations, call_line, call_path, clip, compacted, link, live_clock, machine_arg,
-    palette, screen, summarize_args, terminal_height, terminal_width, theme, thought, thought_text,
+    CallStatus, Style, animations, call_line, call_path, clip, compacted, link, live_clock,
+    machine_arg, palette, screen, summarize_args, terminal_height, terminal_width, theme, thought,
+    thought_text,
 };
 use crate::config::Output;
 
@@ -412,7 +413,7 @@ impl Stream {
             && let Some(table) = crate::table::pretty(args)
         {
             self.calls.flush_all(width, &mut self.group);
-        self.group.close();
+            self.group.close();
             screen::line(format_args!("\n{}", entry.line(CallStatus::Running, width)));
             table.lines().for_each(screen::line);
             self.calls.push(CallEntry {
@@ -423,9 +424,9 @@ impl Stream {
         }
         if let Some(todos) = tool::todos(name, args) {
             self.calls.flush_all(width, &mut self.group);
-        self.group.close();
+            self.group.close();
             screen::line(format_args!("\n{}", entry.line(CallStatus::Running, width)));
-            todos.iter().for_each(|todo| screen::line(todo));
+            todos.iter().for_each(screen::line);
             self.calls.push(CallEntry {
                 state: CallState::Printed,
                 ..entry
@@ -611,9 +612,7 @@ impl Stream {
                     muted.paint(&clip(&step, terminal_width().saturating_sub(2)))
                 ));
             }
-            Output::Preview | Output::Hidden => {
-                self.preview(Source::Agents, &format!("{step}\n"))
-            }
+            Output::Preview | Output::Hidden => self.preview(Source::Agents, &format!("{step}\n")),
         }
     }
 
@@ -763,7 +762,11 @@ impl Stream {
             // A part's end alone shows nothing, so calls still waiting for
             // their results (a replay ends each message's part before the
             // results that answer its calls) stay to be updated in place.
-            if self.backlog.iter().any(|chunk| !matches!(chunk, Chunk::End)) {
+            if self
+                .backlog
+                .iter()
+                .any(|chunk| !matches!(chunk, Chunk::End))
+            {
                 self.calls.flush_all(terminal_width(), &mut self.group);
                 self.end_preview(Ending::Interrupted);
             }
@@ -841,7 +844,11 @@ impl Stream {
             "{} {}",
             palette.accent.paint(SPINNER[frame % SPINNER.len()]),
             palette.muted.paint(&clip(
-                &format!("{} {}", self.activity, live_clock(self.activity_since.elapsed())),
+                &format!(
+                    "{} {}",
+                    self.activity,
+                    live_clock(self.activity_since.elapsed())
+                ),
                 terminal_width().saturating_sub(3)
             )),
         )
@@ -933,10 +940,7 @@ mod tests {
             Some(CallId::from_wire("2")),
         );
         stream.result(&tool_result("2", "read", "No such file or directory", true));
-        assert_eq!(
-            stream.calls.live_rows(80, 24),
-            ["", "● read /first.rs"]
-        );
+        assert_eq!(stream.calls.live_rows(80, 24), ["", "● read /first.rs"]);
     }
 
     #[test]

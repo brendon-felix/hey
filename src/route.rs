@@ -281,7 +281,10 @@ impl Routes {
             }
             // A client that joined after the run began.
             (Some(On::Either), Some(machine))
-                if self.run.as_ref().is_some_and(|run| run.followed_on(machine)) =>
+                if self
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.followed_on(machine)) =>
             {
                 Ok(Target::Client(machine.to_owned()))
             }

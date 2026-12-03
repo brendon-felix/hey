@@ -19,7 +19,7 @@ use crate::permissions::{Origin, Permissions};
 use crate::protocol::Defaults;
 use crate::subagents;
 use crate::toolbox::Toolbox;
-use crate::{compaction, control, projects, tools, skills, wake};
+use crate::{compaction, control, projects, skills, tools, wake};
 
 pub(super) struct Conf {
     pub defaults: Defaults,

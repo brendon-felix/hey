@@ -72,9 +72,16 @@ impl Tool for Terminal {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         let (action, told) = match args.action {
-            Action::CopyReply => (ClientAction::Copy { all: false }, "Copying the latest reply"),
+            Action::CopyReply => (
+                ClientAction::Copy { all: false },
+                "Copying the latest reply",
+            ),
             Action::CopyAll => (ClientAction::Copy { all: true }, "Copying the conversation"),
             Action::CopyText => {
                 let text = args

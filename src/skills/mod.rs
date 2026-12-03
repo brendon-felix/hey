@@ -425,7 +425,11 @@ pub fn invoked(prompt: &str) -> Option<&str> {
 pub fn slash_names(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
     text.match_indices('/')
         .filter_map(|(at, _)| {
-            if !text[..at].chars().next_back().is_none_or(char::is_whitespace) {
+            if !text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
+            {
                 return None;
             }
             let rest = &text[at + 1..];
@@ -527,7 +531,10 @@ mod tests {
         assert!(catalog(&[skill]).contains("<description>a &lt;/description&gt; b</description>"));
         assert_eq!(invoked("  /deploy to staging"), Some("deploy"));
         assert_eq!(invoked("deploy /now"), None);
-        let found: Vec<&str> = slash_names("/a use /deploy, not /usr/bin or x/y /Bad").iter().map(|(_, n)| *n).collect();
+        let found: Vec<&str> = slash_names("/a use /deploy, not /usr/bin or x/y /Bad")
+            .iter()
+            .map(|(_, n)| *n)
+            .collect();
         assert_eq!(found, ["a", "deploy"]);
     }
 }

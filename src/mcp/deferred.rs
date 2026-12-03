@@ -79,7 +79,7 @@ impl Deferred {
             .servers
             .iter()
             .map(|server| {
-                let names: Vec<&str> = server.tools.iter().map(|tool| mcp_tool(tool)).collect();
+                let names: Vec<&str> = server.tools.iter().map(mcp_tool).collect();
                 let summary = server
                     .summary
                     .as_deref()
@@ -353,6 +353,12 @@ pub fn resource_tools(servers: &Arc<[(String, McpConnection)]>) -> Vec<DynamicTo
     vec![list, read]
 }
 
+/// What the model is told of the deferred servers on the client's machine
+/// `machine`, `listed` being how that machine describes them.
+pub fn client_preamble(machine: &str, listed: &str) -> String {
+    format!("{listed}\nThe deferred servers above are on the user's machine `{machine}`.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,10 +433,4 @@ mod tests {
         assert_eq!(called("read", args), None);
         assert_eq!(called(CALL, "{}"), None);
     }
-}
-
-/// What the model is told of the deferred servers on the client's machine
-/// `machine`, `listed` being how that machine describes them.
-pub fn client_preamble(machine: &str, listed: &str) -> String {
-    format!("{listed}\nThe deferred servers above are on the user's machine `{machine}`.")
 }

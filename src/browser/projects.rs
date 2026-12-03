@@ -193,7 +193,9 @@ impl Browser<'_> {
     }
 
     fn selected(&self) -> Option<String> {
-        self.names().get(self.position()).map(|name| (*name).clone())
+        self.names()
+            .get(self.position())
+            .map(|name| (*name).clone())
     }
 
     fn step(&mut self, by: isize) {
@@ -299,7 +301,9 @@ impl Browser<'_> {
                 Mode::Edit(draft) => format!(
                     " {} {}  {}",
                     palette().accent.paint("›"),
-                    draft.field.view(width.saturating_sub(4 + draft.kind.hint().chars().count())),
+                    draft
+                        .field
+                        .view(width.saturating_sub(4 + draft.kind.hint().chars().count())),
                     palette().muted.paint(draft.kind.hint())
                 ),
                 _ => String::new(),
@@ -323,7 +327,12 @@ impl Browser<'_> {
                 false => head,
             });
             if selected {
-                let muted = |text: String| format!("    {}", palette().muted.paint(&fit(&text, width.saturating_sub(4))));
+                let muted = |text: String| {
+                    format!(
+                        "    {}",
+                        palette().muted.paint(&fit(&text, width.saturating_sub(4)))
+                    )
+                };
                 if let Some(remote) = &project.remote {
                     body.push(muted(format!("remote  {remote}")));
                 }
@@ -331,14 +340,19 @@ impl Browser<'_> {
                     body.push(muted(format!("on {machine}  {path}")));
                 }
                 for (tool, permission) in &project.tools {
-                    body.push(muted(format!("tool {tool}  {}", permission_name(*permission))));
+                    body.push(muted(format!(
+                        "tool {tool}  {}",
+                        permission_name(*permission)
+                    )));
                 }
             }
         }
         if body.is_empty() {
             body.push(format!(
                 "  {}",
-                palette().muted.paint("No projects yet; they register as you work in them.")
+                palette()
+                    .muted
+                    .paint("No projects yet; they register as you work in them.")
             ));
         }
         self.scroll = super::scrolled(self.scroll, at_line, rows);
@@ -349,7 +363,8 @@ impl Browser<'_> {
     fn footer(&self, width: usize) -> String {
         let keys = match &self.mode {
             Mode::ConfirmRemove(name) => {
-                let prompt = format!(" Forget project {name}? y forgets it, any other key keeps it");
+                let prompt =
+                    format!(" Forget project {name}? y forgets it, any other key keeps it");
                 return super::question(&prompt, width);
             }
             Mode::Edit(_) => " ⏎ save · esc cancel",

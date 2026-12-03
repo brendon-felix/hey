@@ -128,11 +128,18 @@ impl Mcp {
     /// connected.
     fn done(&self, name: &str, outcome: Result<mcp::Connected>) {
         if let Err(error) = &outcome {
-            tracing::warn!(server = name, error = format!("{error:#}"), "MCP server unavailable");
+            tracing::warn!(
+                server = name,
+                error = format!("{error:#}"),
+                "MCP server unavailable"
+            );
             render::notice(&format!("MCP server `{name}` unavailable: {error:#}"));
         }
         let mut outcomes = self.outcomes.lock().unwrap_or_else(PoisonError::into_inner);
-        outcomes.insert(name.to_owned(), outcome.map_err(|error| format!("{error:#}")));
+        outcomes.insert(
+            name.to_owned(),
+            outcome.map_err(|error| format!("{error:#}")),
+        );
         self.publish(&outcomes);
     }
 
@@ -151,7 +158,10 @@ impl Mcp {
             .filter_map(|outcome| outcome.as_ref().ok())
             .map(|server| server.tools.len())
             .sum();
-        let defer_all = self.tools.defer_mcp_above.is_some_and(|above| total > above);
+        let defer_all = self
+            .tools
+            .defer_mcp_above
+            .is_some_and(|above| total > above);
         let mut deferred_servers = Vec::new();
         let mut resources = Vec::new();
         for name in &self.names {

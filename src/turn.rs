@@ -77,11 +77,14 @@ pub fn compaction(focus: String, options: RunOptions) -> RunRequest {
 /// The skills of this machine that the host does not have, as the prompt
 /// being sent may invoke them: the host cannot read their files, so they
 /// travel with the message.
-static CLIENT_SKILLS: std::sync::Mutex<Vec<crate::skills::Skill>> = std::sync::Mutex::new(Vec::new());
+static CLIENT_SKILLS: std::sync::Mutex<Vec<crate::skills::Skill>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Sets the skills of this machine that the host does not have.
 pub fn set_client_skills(skills: Vec<crate::skills::Skill>) {
-    *CLIENT_SKILLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = skills;
+    *CLIENT_SKILLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = skills;
 }
 
 /// The client-side skills `prompt` invokes with `/name` or `@skill:name`,
@@ -126,7 +129,10 @@ fn skill_attachments(prompt: &str) -> Vec<Attachment> {
 /// the skills of this machine it invokes.
 pub fn attachments(prompt: &str) -> Vec<Attachment> {
     let skills = skill_attachments(prompt);
-    skills.into_iter().chain(local_attachments(prompt)).collect()
+    skills
+        .into_iter()
+        .chain(local_attachments(prompt))
+        .collect()
 }
 
 fn local_attachments(prompt: &str) -> Vec<Attachment> {

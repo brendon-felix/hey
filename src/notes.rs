@@ -116,7 +116,10 @@ impl Notes {
 
     /// The model and thinking level chosen for this conversation's subagents.
     pub fn crew(&self) -> Crew {
-        self.crew.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.crew
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn set_crew(&self, crew: Crew) {

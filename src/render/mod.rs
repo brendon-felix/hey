@@ -261,21 +261,6 @@ pub fn live_clock(elapsed: Duration) -> String {
     }
 }
 
-#[cfg(test)]
-mod clock_tests {
-    use super::*;
-
-    #[test]
-    fn durations_read_in_the_unit_that_fits() {
-        assert_eq!(clock(Duration::from_millis(850)), "850ms");
-        assert_eq!(clock(Duration::ZERO), "0ms");
-        assert_eq!(clock(Duration::from_millis(1999)), "1s");
-        assert_eq!(clock(Duration::from_secs(125)), "2m 05s");
-        assert_eq!(live_clock(Duration::from_millis(850)), "0s");
-        assert_eq!(live_clock(Duration::from_millis(1999)), "1s");
-    }
-}
-
 pub fn notice(text: &str) {
     screen::line(format_args!("  {}", palette().muted.paint(text)));
 }
@@ -575,4 +560,19 @@ pub fn snailprint(text: &str, micros: u64) {
 fn show(text: impl std::fmt::Display) {
     print!("{text}");
     let _ = stdout().flush();
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_in_the_unit_that_fits() {
+        assert_eq!(clock(Duration::from_millis(850)), "850ms");
+        assert_eq!(clock(Duration::ZERO), "0ms");
+        assert_eq!(clock(Duration::from_millis(1999)), "1s");
+        assert_eq!(clock(Duration::from_secs(125)), "2m 05s");
+        assert_eq!(live_clock(Duration::from_millis(850)), "0s");
+        assert_eq!(live_clock(Duration::from_millis(1999)), "1s");
+    }
 }

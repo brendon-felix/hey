@@ -24,7 +24,10 @@ pub fn invocation(program: &OsStr, args: &[OsString]) -> (OsString, Vec<OsString
 
 /// The shell program and arguments that run `line`.
 pub fn command_line(line: &str) -> (OsString, Vec<OsString>) {
-    invocation(OsStr::new("sh"), &[OsString::from("-c"), OsString::from(line)])
+    invocation(
+        OsStr::new("sh"),
+        &[OsString::from("-c"), OsString::from(line)],
+    )
 }
 
 #[cfg(windows)]

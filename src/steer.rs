@@ -101,7 +101,10 @@ impl Waiting {
         let Self::Open(waiting) = self else {
             return false;
         };
-        match waiting.iter().position(|steering| steering.prompt == prompt) {
+        match waiting
+            .iter()
+            .position(|steering| steering.prompt == prompt)
+        {
             Some(at) => {
                 waiting.remove(at);
                 true

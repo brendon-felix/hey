@@ -20,7 +20,8 @@ use crate::host::HEARTBEAT;
 use crate::protocol::{
     Activities, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult, ClientInfo,
     Decision, Defaults, Event, FollowerId, Lent, Logged, MACHINE_HEADER, Machine, ModelInfo,
-    Models, Revision, RunId, RunRequest, Snapshot, ThreadInfo, Tools, Undone,
+    Models, PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest, Snapshot, ThreadInfo,
+    Tools, Undone, speaks_protocol,
 };
 use crate::retry::{Attempts, Backoff};
 use crate::sessions::SessionId;
@@ -60,6 +61,7 @@ impl Client {
         let machine_name = header::HeaderValue::from_str(&lent.machine)
             .with_context(|| format!("machine name `{}` cannot be sent", lent.machine))?;
         headers.insert(MACHINE_HEADER, machine_name);
+        headers.insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             // Probe idle connections, so a path that died quietly (sleep, a
@@ -259,7 +261,8 @@ impl Client {
         }
         info.skills = crate::skills::find(&crate::agent::working_directory()).skills;
         info.project = crate::projects::detect(&crate::agent::working_directory());
-        info.theme = Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
+        info.theme =
+            Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
         let request = RunRequest {
             client: Some(info),
             ..request
@@ -476,7 +479,11 @@ impl Client {
         Ok(url)
     }
 
-    pub async fn change_project(&self, name: &str, change: &crate::projects::Change) -> Result<bool> {
+    pub async fn change_project(
+        &self,
+        name: &str,
+        change: &crate::projects::Change,
+    ) -> Result<bool> {
         self.done(
             self.http.put(self.project_url(name)?).json(change),
             StatusCode::NOT_FOUND,
@@ -485,8 +492,11 @@ impl Client {
     }
 
     pub async fn remove_project(&self, name: &str) -> Result<bool> {
-        self.done(self.http.delete(self.project_url(name)?), StatusCode::NOT_FOUND)
-            .await
+        self.done(
+            self.http.delete(self.project_url(name)?),
+            StatusCode::NOT_FOUND,
+        )
+        .await
     }
 
     fn url(&self, path: &str) -> Result<Url> {
@@ -542,6 +552,19 @@ impl Client {
 
     async fn check(&self, response: Response) -> Result<Response> {
         let status = response.status();
+        let announced = response
+            .headers()
+            .get(PROTOCOL_HEADER)
+            .map(|value| value.to_str().unwrap_or(""));
+        if status == StatusCode::UPGRADE_REQUIRED || !speaks_protocol(announced) {
+            bail!(
+                "remote `{}` speaks hey protocol {}, this hey ({}) speaks {PROTOCOL_VERSION}: \
+                 update the older of the two",
+                self.name,
+                announced.unwrap_or("?"),
+                env!("CARGO_PKG_VERSION"),
+            );
+        }
         if status.is_success() {
             return Ok(response);
         }
@@ -783,6 +806,34 @@ fn parse<T: DeserializeOwned + Send + 'static>(
         .boxed()
 }
 
+/// Whether `error` is a pooled connection found dead as the request was
+/// written to it (a proxy or tunnel dropped it while idle). The request is
+/// sent again on a new connection.
+fn stale(error: &reqwest::Error) -> bool {
+    use std::error::Error as _;
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && matches!(
+                io.kind(),
+                ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+            )
+        {
+            return true;
+        }
+        let text = cause.to_string();
+        if text.contains("connection reset")
+            || text.contains("connection closed before message completed")
+            || text.contains("connection was not ready")
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -901,32 +952,4 @@ mod tests {
             .collect();
         assert_eq!(told, ["began", "a", "began", "b", "end"]);
     }
-}
-
-/// Whether `error` is a pooled connection found dead as the request was
-/// written to it (a proxy or tunnel dropped it while idle). The request is
-/// sent again on a new connection.
-fn stale(error: &reqwest::Error) -> bool {
-    use std::error::Error as _;
-    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
-    let mut source = error.source();
-    while let Some(cause) = source {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>()
-            && matches!(
-                io.kind(),
-                ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
-            )
-        {
-            return true;
-        }
-        let text = cause.to_string();
-        if text.contains("connection reset")
-            || text.contains("connection closed before message completed")
-            || text.contains("connection was not ready")
-        {
-            return true;
-        }
-        source = cause.source();
-    }
-    false
 }

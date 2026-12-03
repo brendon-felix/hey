@@ -197,7 +197,11 @@ impl Manager {
                     self.selected = self.selected.checked_sub(1).unwrap_or(last);
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    self.selected = if self.selected == last { 0 } else { self.selected + 1 };
+                    self.selected = if self.selected == last {
+                        0
+                    } else {
+                        self.selected + 1
+                    };
                 }
                 KeyCode::Enter | KeyCode::Char('e') => self.editing = true,
                 KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('d' | 'x') => self.remove(),
@@ -273,7 +277,9 @@ impl Manager {
         }
         let keys = match self.editing {
             true => "type to edit · Enter done · Alt+Enter newline · Esc done",
-            false => "↑↓ select · Shift+↑↓ or J/K move · Enter edit · d remove · Esc apply · Ctrl+C cancel",
+            false => {
+                "↑↓ select · Shift+↑↓ or J/K move · Enter edit · d remove · Esc apply · Ctrl+C cancel"
+            }
         };
         lines.push(palette.muted.paint(keys).to_string());
         queue!(out, Print(lines.join("\r\n")))?;

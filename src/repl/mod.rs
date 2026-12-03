@@ -22,6 +22,7 @@ use yansi::Paint;
 use crate::backend::Backend;
 use crate::browser;
 use crate::clipboard::{Clipboard, Copied};
+use crate::config::WhileAnswering;
 use crate::config::{Config, Setting, Thinking};
 use crate::mention;
 use crate::permissions::Permission;
@@ -31,7 +32,6 @@ use crate::protocol::{
 use crate::render::{self, Reply, Style, Theme, palette, screen, snailprint};
 use crate::sessions::SessionId;
 use crate::skills::Invocation;
-use crate::config::WhileAnswering;
 use crate::steer::Steer;
 use crate::transcript;
 use crate::turn::{self, Follow, Outcome, Step, Turn};
@@ -491,12 +491,7 @@ impl Session {
     /// sent if it answered, or was stopped for that; else what waited goes
     /// back to the input.
     async fn ended(&mut self, outcome: Outcome) {
-        let Some(Current {
-            follow,
-            then,
-            mine,
-        }) = self.current.take()
-        else {
+        let Some(Current { follow, then, mine }) = self.current.take() else {
             return;
         };
         let mut turn = follow.end(&self.backend, &self.thread, outcome).await;
@@ -1108,10 +1103,10 @@ impl Session {
         std::fs::write(&file, text)
             .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", file.display()))?;
         println!("{}", format!("Wrote {}", file.display()).bold());
-        if path.is_none() {
-            if let Err(error) = editor::buffer_editor().arg(&file).status() {
-                render::notice(&editor::editor_error(&error));
-            }
+        if path.is_none()
+            && let Err(error) = editor::buffer_editor().arg(&file).status()
+        {
+            render::notice(&editor::editor_error(&error));
         }
         println!();
         Ok(())
@@ -1182,17 +1177,17 @@ impl Session {
     async fn switch_model(&mut self, reference: Option<String>) -> Result<()> {
         let reference = match reference {
             Some(reference) => reference,
-            None => match {
+            None => {
                 println!(
                     "{} {}",
                     "Using".bold(),
                     palette().name.paint(&self.options.model)
                 );
-                self.pick_model().await?
-            } {
-                Some(reference) => reference,
-                None => return Ok(()),
-            },
+                match self.pick_model().await? {
+                    Some(reference) => reference,
+                    None => return Ok(()),
+                }
+            }
         };
         self.use_model(&reference, true).await
     }
@@ -1249,11 +1244,7 @@ impl Session {
         let name = match name {
             Some(name) => name,
             None => {
-                println!(
-                    "{} {}",
-                    "Host".bold(),
-                    palette().name.paint(&current)
-                );
+                println!("{} {}", "Host".bold(), palette().name.paint(&current));
                 let rows: Vec<String> = hosts
                     .iter()
                     .map(|host| match *host == current {
@@ -1273,10 +1264,7 @@ impl Session {
             return Ok(());
         }
         if !hosts.contains(&name) {
-            render::error(&format!(
-                "no host `{name}`; known: {}",
-                hosts.join(", ")
-            ));
+            render::error(&format!("no host `{name}`; known: {}", hosts.join(", ")));
             return Ok(());
         }
         if self.current.is_some() {

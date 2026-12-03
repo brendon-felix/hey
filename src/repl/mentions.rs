@@ -393,6 +393,21 @@ fn depth(path: &str) -> usize {
     path.trim_end_matches('/').matches('/').count()
 }
 
+struct Cache<T>(Option<(Instant, T)>);
+
+impl<T> Cache<T> {
+    fn get(&mut self, load: impl FnOnce() -> T) -> &T {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() > STALE_AFTER)
+        {
+            self.0 = None;
+        }
+        &self.0.get_or_insert_with(|| (Instant::now(), load())).1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,20 +436,5 @@ mod tests {
         assert_eq!(values(&format!("{base}."))[0], format!("@{base}.hidden"));
         assert_eq!(values("~"), ["@~/"]);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-struct Cache<T>(Option<(Instant, T)>);
-
-impl<T> Cache<T> {
-    fn get(&mut self, load: impl FnOnce() -> T) -> &T {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() > STALE_AFTER)
-        {
-            self.0 = None;
-        }
-        &self.0.get_or_insert_with(|| (Instant::now(), load())).1
     }
 }

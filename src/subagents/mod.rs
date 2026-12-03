@@ -188,8 +188,8 @@ impl Crew {
             .kind
             .and_then(|kind| kind.model.as_deref())
             .unwrap_or(turn.model);
-        let model =
-            Model::connect(model_name, &self.settings().providers).map_err(|error| format!("{error:#}"))?;
+        let model = Model::connect(model_name, &self.settings().providers)
+            .map_err(|error| format!("{error:#}"))?;
         let agent = self.agent(team, kit, &turn, &model, reporter);
         let runner = agent
             .prompt(turn.message.to_owned())
@@ -219,7 +219,7 @@ impl Crew {
         };
         let (mut tools, routes) = kit.tools(&team.seen(turn.agent), None, Some(tag));
         if let Some(kind) = turn.kind {
-            tools.retain(|tool| kind.allows(&tool.name()));
+            tools.retain(|tool| kind.allows(tool.name()));
         }
         let hooks = turn
             .hooks

@@ -197,7 +197,11 @@ impl Spawn {
             agent: agent.clone(),
             label: label.to_owned(),
         });
-        let chosen = self.notes.as_ref().map(|notes| notes.crew()).unwrap_or_default();
+        let chosen = self
+            .notes
+            .as_ref()
+            .map(|notes| notes.crew())
+            .unwrap_or_default();
         let model = chosen.model.unwrap_or_else(|| self.model.clone());
         let thinking = chosen.thinking.or(self.thinking);
         let mut message = message.to_owned();

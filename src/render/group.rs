@@ -5,8 +5,6 @@
 //! Hidden activity (reasoning and tool calls) gathered into one summary
 //! line, as `Thought twice, ran a command, read 2 files`.
 
-
-
 use super::{palette, screen};
 
 /// What a piece of hidden activity counts as.
@@ -161,14 +159,23 @@ mod tests {
     #[test]
     fn kinds_merge_where_they_first_happened() {
         use Kind::*;
-        assert_eq!(text(&[Thought, Command, Read]), "Thought, ran a command, read a file");
+        assert_eq!(
+            text(&[Thought, Command, Read]),
+            "Thought, ran a command, read a file"
+        );
         assert_eq!(
             text(&[Command, Thought, Command, Command, Thought]),
             "Ran 3 commands, thought twice"
         );
         assert_eq!(text(&[Thought; 3]), "Thought 3 times");
-        assert_eq!(text(&[WebSearch, Read, WebSearch]), "Searched the web twice, read a file");
+        assert_eq!(
+            text(&[WebSearch, Read, WebSearch]),
+            "Searched the web twice, read a file"
+        );
         assert_eq!(text(&[Mcp]), "Invoked an MCP call");
-        assert_eq!(text(&[Search, Read, Read, Thought]), "Ran a search, read 2 files, thought");
+        assert_eq!(
+            text(&[Search, Read, Read, Thought]),
+            "Ran a search, read 2 files, thought"
+        );
     }
 }

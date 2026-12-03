@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::host::{HEARTBEAT, Host, ThreadError};
 use crate::protocol::{
     AgentId, ApprovalId, Ask, CallId, CallResult, Decision, Event, FollowerId, MACHINE_HEADER,
-    Revision, RunId, RunRequest,
+    PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest, speaks_protocol,
 };
 use crate::sessions::SessionId;
 use crate::steer::Steer;
@@ -72,7 +72,10 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
             get(memories).post(remember).put(revise).delete(forget),
         )
         .route("/v1/projects", get(projects))
-        .route("/v1/projects/{name}", put(change_project).delete(remove_project))
+        .route(
+            "/v1/projects/{name}",
+            put(change_project).delete(remove_project),
+        )
         .layer(middleware::from_fn_with_state(token, authorize))
         .with_state(host);
     let listener = tokio::net::TcpListener::bind(config.listen)
@@ -91,7 +94,30 @@ async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) 
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     match presented {
-        Some(presented) if same(presented.as_bytes(), token.as_bytes()) => next.run(request).await,
+        Some(presented) if same(presented.as_bytes(), token.as_bytes()) => {
+            let announced = request
+                .headers()
+                .get(PROTOCOL_HEADER)
+                .map(|value| value.to_str().unwrap_or(""));
+            if !speaks_protocol(announced) {
+                return (
+                    StatusCode::UPGRADE_REQUIRED,
+                    [(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())],
+                    format!(
+                        "this host speaks hey protocol {PROTOCOL_VERSION}, hey {} \
+                         announced {}: update the older of the two",
+                        env!("CARGO_PKG_VERSION"),
+                        announced.unwrap_or("none"),
+                    ),
+                )
+                    .into_response();
+            }
+            let mut response = next.run(request).await;
+            response
+                .headers_mut()
+                .insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
+            response
+        }
         _ => (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -187,7 +213,7 @@ async fn sync_manifest(
     let store = host.sync().clone();
     let manifest = tokio::task::spawn_blocking(move || store.manifest(&machine, &name))
         .await
-        .map_err(|error| anyhow::Error::from(error))?
+        .map_err(anyhow::Error::from)?
         .map_err(refused)?;
     Ok(Json(manifest))
 }

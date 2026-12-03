@@ -105,10 +105,7 @@ impl ProjectTool {
             command.args(args);
             #[cfg(windows)]
             command.creation_flags(crate::sh::CREATE_NO_WINDOW);
-            let output = command
-                .output()
-                .await
-                .map_err(|error| error.to_string())?;
+            let output = command.output().await.map_err(|error| error.to_string())?;
             return Ok(Report::parse(&String::from_utf8_lossy(&output.stdout)));
         }
         let call = Call {
@@ -127,7 +124,10 @@ impl ProjectTool {
     }
 
     async fn status(&self, name: &str) -> Result<String, ToolExecutionError> {
-        let project = self.projects.get(name).ok_or_else(|| failed(format!("no project `{name}`")))?;
+        let project = self
+            .projects
+            .get(name)
+            .ok_or_else(|| failed(format!("no project `{name}`")))?;
         let mut out = format!("{name}:\n");
         let mut reports = Vec::new();
         for (machine, path) in &project.locations {
@@ -148,13 +148,18 @@ impl ProjectTool {
     }
 
     async fn adopt(&self, name: &str) -> Result<String, ToolExecutionError> {
-        let project = self.projects.get(name).ok_or_else(|| failed(format!("no project `{name}`")))?;
+        let project = self
+            .projects
+            .get(name)
+            .ok_or_else(|| failed(format!("no project `{name}`")))?;
         if let Some(path) = project.locations.get(&self.host) {
             return Ok(format!("the host already has `{name}` in {path}"));
         }
         match project.host_copy {
             Consent::Never => {
-                return Err(failed("the user refused a copy on this host; do not ask again"));
+                return Err(failed(
+                    "the user refused a copy on this host; do not ask again",
+                ));
             }
             Consent::Granted => {}
             Consent::Unasked => {
@@ -219,7 +224,11 @@ impl ProjectTool {
         Ok(format!("cloned `{name}` to {path} on {}", self.host))
     }
 
-    fn save(&self, name: &str, change: impl FnOnce(&mut projects::Project)) -> Result<(), ToolExecutionError> {
+    fn save(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut projects::Project),
+    ) -> Result<(), ToolExecutionError> {
         self.projects
             .update(name, change)
             .map_err(|error| failed(format!("{error:#}")))?
@@ -260,7 +269,11 @@ impl Tool for ProjectTool {
         ToolAnnotations::default().with_open_world(true)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         match args.action {
             Action::List => {
                 let all = self.projects.all();
@@ -287,7 +300,8 @@ impl Tool for ProjectTool {
                 let machine = args
                     .machine
                     .ok_or_else(|| failed("`forget_location` needs `machine`"))?;
-                self.sure(&format!("Forget where `{name}` lives on {machine}?")).await?;
+                self.sure(&format!("Forget where `{name}` lives on {machine}?"))
+                    .await?;
                 self.save(&name, |p| {
                     p.locations.remove(&machine);
                 })?;
@@ -299,7 +313,11 @@ impl Tool for ProjectTool {
                     Some("unasked") => Consent::Unasked,
                     Some("granted") => Consent::Granted,
                     Some("never") => Consent::Never,
-                    _ => return Err(failed("`host_copy` needs `consent`: unasked, granted or never")),
+                    _ => {
+                        return Err(failed(
+                            "`host_copy` needs `consent`: unasked, granted or never",
+                        ));
+                    }
                 };
                 self.sure(&format!(
                     "Set whether this host may keep a copy of `{name}` to {consent:?}?"
@@ -333,7 +351,10 @@ impl Tool for ProjectTool {
                         None => p.tools.remove(&tool),
                     };
                 })?;
-                Ok(format!("`{tool}` for `{name}`: {}", permission.map_or("cleared".to_owned(), |rule| format!("{rule:?}"))))
+                Ok(format!(
+                    "`{tool}` for `{name}`: {}",
+                    permission.map_or("cleared".to_owned(), |rule| format!("{rule:?}"))
+                ))
             }
             Action::Remove => {
                 let name = self.name(&args)?;
@@ -341,7 +362,11 @@ impl Tool for ProjectTool {
                     "Forget the project `{name}`? Its places and rules are dropped; no files are deleted."
                 ))
                 .await?;
-                match self.projects.remove(&name).map_err(|error| failed(format!("{error:#}")))? {
+                match self
+                    .projects
+                    .remove(&name)
+                    .map_err(|error| failed(format!("{error:#}")))?
+                {
                     true => Ok(format!("forgot `{name}`")),
                     false => Err(failed(format!("no project `{name}`"))),
                 }
@@ -360,7 +385,10 @@ impl Tool for ProjectTool {
             }
             Action::Where => {
                 let name = self.name(&args)?;
-                let project = self.projects.get(&name).ok_or_else(|| failed(format!("no project `{name}`")))?;
+                let project = self
+                    .projects
+                    .get(&name)
+                    .ok_or_else(|| failed(format!("no project `{name}`")))?;
                 let mut out = format!("{name} (host copy: {:?})\n", project.host_copy);
                 if let Some(remote) = &project.remote {
                     out.push_str(&format!("git remote: {remote}\n"));

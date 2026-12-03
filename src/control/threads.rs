@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
+use futures::StreamExt;
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
-use futures::StreamExt;
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{Tool, ToolContext, ToolExecutionError, args_schema};
 use schemars::JsonSchema;
@@ -115,7 +115,10 @@ pub fn find<'a>(threads: &'a [ThreadInfo], query: &str) -> Option<&'a ThreadInfo
             threads
                 .iter()
                 .filter_map(|thread| {
-                    Some((matcher.fuzzy_match(&thread.summary.to_string(), query)?, thread))
+                    Some((
+                        matcher.fuzzy_match(&thread.summary.to_string(), query)?,
+                        thread,
+                    ))
                 })
                 .max_by_key(|(score, _)| *score)
                 .map(|(_, thread)| thread)
@@ -155,7 +158,11 @@ impl Threads {
         let threads = self.all(host)?;
         find(&threads, query)
             .map(|thread| thread.summary.id.clone())
-            .ok_or_else(|| invalid(format!("no conversation matches {query:?}; `list` shows them")))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "no conversation matches {query:?}; `list` shows them"
+                ))
+            })
     }
 
     fn list(&self, host: &Host, args: &Args) -> Result<String, ToolExecutionError> {
@@ -200,7 +207,9 @@ impl Threads {
         self.ctx.terminal(ClientAction::Open {
             thread: thread.clone(),
         })?;
-        Ok(format!("{told} {thread}; the terminal switches once this answer ends."))
+        Ok(format!(
+            "{told} {thread}; the terminal switches once this answer ends."
+        ))
     }
 }
 
@@ -222,7 +231,11 @@ impl Tool for Threads {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         let host = self.ctx.host()?;
         match args.action {
             Action::List => self.list(&host, &args),
@@ -237,8 +250,11 @@ impl Tool for Threads {
                 self.show(id, "Resuming")
             }
             Action::Fork => {
-                let id = self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
-                let copy = host.fork(&id).map_err(|error| failed(format!("{error:#}")))?;
+                let id =
+                    self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
+                let copy = host
+                    .fork(&id)
+                    .map_err(|error| failed(format!("{error:#}")))?;
                 match self.show(copy.clone(), &format!("Forked {id} as")) {
                     Ok(told) => Ok(told),
                     Err(_) => Ok(format!(
@@ -249,7 +265,8 @@ impl Tool for Threads {
             }
             Action::New => self.show(SessionId::new(), "Starting a new conversation,"),
             Action::Export => {
-                let id = self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
+                let id =
+                    self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
                 let path = host
                     .export_markdown(&id, args.detail)
                     .map_err(|error| failed(format!("{error:#}")))?;
@@ -312,7 +329,9 @@ impl ThreadMessage {
                 }
             };
             let Some(logged) = logged else {
-                return Err(failed(format!("the run in {target} ended without saying how")));
+                return Err(failed(format!(
+                    "the run in {target} ended without saying how"
+                )));
             };
             match logged.event {
                 Event::Approval { id, ask } => {
@@ -375,8 +394,13 @@ impl Tool for ThreadMessage {
         args: MessageArgs,
     ) -> Result<String, ToolExecutionError> {
         let host = self.ctx.host()?;
-        let threads = host.threads().map_err(|error| failed(format!("{error:#}")))?;
-        let (target, existing) = match args.thread.as_deref().filter(|query| !query.trim().is_empty())
+        let threads = host
+            .threads()
+            .map_err(|error| failed(format!("{error:#}")))?;
+        let (target, existing) = match args
+            .thread
+            .as_deref()
+            .filter(|query| !query.trim().is_empty())
         {
             None => (SessionId::new(), false),
             Some(query) => match find(&threads, query) {
@@ -389,7 +413,9 @@ impl Tool for ThreadMessage {
             },
         };
         if target == self.ctx.thread {
-            return Err(invalid("that is this conversation; write to the user instead"));
+            return Err(invalid(
+                "that is this conversation; write to the user instead",
+            ));
         }
         let wait = args.wait && self.ctx.surface != Surface::Thread;
         let prompt = self.prompt(&args.message);
@@ -397,10 +423,14 @@ impl Tool for ThreadMessage {
             prompt: prompt.clone(),
             attachments: Vec::new(),
             options: self.ctx.options.clone(),
-            client: self.ctx.client.clone().map(|client| crate::protocol::ClientInfo {
-                lent: None,
-                ..client
-            }),
+            client: self
+                .ctx
+                .client
+                .clone()
+                .map(|client| crate::protocol::ClientInfo {
+                    lent: None,
+                    ..client
+                }),
             task: Task::Answer,
             goal: None,
             surface: Surface::Thread,
@@ -470,8 +500,14 @@ mod tests {
             find(&threads, "20260101-000000000").unwrap().summary.title,
             "Deploy the website"
         );
-        assert_eq!(find(&threads, "website").unwrap().summary.title, "Deploy the website");
-        assert_eq!(find(&threads, "parser").unwrap().summary.title, "Fix the parser");
+        assert_eq!(
+            find(&threads, "website").unwrap().summary.title,
+            "Deploy the website"
+        );
+        assert_eq!(
+            find(&threads, "parser").unwrap().summary.title,
+            "Fix the parser"
+        );
         assert!(find(&threads, "zzzz").is_none());
     }
 }

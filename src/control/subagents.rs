@@ -88,12 +88,18 @@ impl Tool for Subagents {
             .with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         let host = self.ctx.host()?;
         let roster = host.subagents(&self.ctx.thread);
         match args.action {
             Action::List => match roster.is_empty() {
-                true => Ok("No subagents have worked in this conversation since the host started.".into()),
+                true => Ok(
+                    "No subagents have worked in this conversation since the host started.".into(),
+                ),
                 false => Ok(roster
                     .iter()
                     .map(|info| {
@@ -170,7 +176,10 @@ mod tests {
 
     #[test]
     fn a_subagent_is_found_by_id_or_by_words_of_its_label() {
-        let roster = [info("a1b2c3", "Finding the config loader"), info("d4e5f6", "Running tests")];
+        let roster = [
+            info("a1b2c3", "Finding the config loader"),
+            info("d4e5f6", "Running tests"),
+        ];
         assert_eq!(find(&roster, "d4e5f6").unwrap().label, "Running tests");
         assert_eq!(find(&roster, "CONFIG").unwrap().agent.as_str(), "a1b2c3");
         assert!(find(&roster, "deploy").is_none());

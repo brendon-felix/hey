@@ -7,7 +7,9 @@
 //! what went wrong, so that it goes on, tries another way or asks the user.
 
 use rig_agent::agent::{AgentHook, HookContext};
-use rig_agent::run::policy::{InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason};
+use rig_agent::run::policy::{
+    InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason,
+};
 
 pub struct Recovery;
 
@@ -29,7 +31,10 @@ fn feedback(call: &InvalidToolCallContext) -> String {
     let usable = if call.allowed_tools.is_empty() {
         "You cannot use any tools in this reply.".to_owned()
     } else {
-        format!("The tools you can use are: {}.", call.allowed_tools.join(", "))
+        format!(
+            "The tools you can use are: {}.",
+            call.allowed_tools.join(", ")
+        )
     };
     format!(
         "The call failed and nothing ran: {problem}. {usable} Go on with another way, or if \

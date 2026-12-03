@@ -126,7 +126,11 @@ fn framed(id: &str, started: Option<&str>, messages: &[Message], body: String) -
 /// `result_chars`.
 pub fn detailed(messages: &[Message], result_chars: usize) -> String {
     let cut = |text: &str| match text.char_indices().nth(result_chars) {
-        Some((at, _)) => format!("{}\n… ({} more characters)", &text[..at], text[at..].chars().count()),
+        Some((at, _)) => format!(
+            "{}\n… ({} more characters)",
+            &text[..at],
+            text[at..].chars().count()
+        ),
         None => text.to_owned(),
     };
     let fence = |label: &str, body: &str| {

@@ -82,18 +82,38 @@ pub fn thinking_levels() -> Vec<(&'static str, &'static str)> {
 
 /// The user's commands and what does the same for the agent.
 const COMMANDS: &[(&str, &str, &str)] = &[
-    ("/threads, /resume [thread]", "threads: list, read, resume, export", "thread_message starts or messages another"),
+    (
+        "/threads, /resume [thread]",
+        "threads: list, read, resume, export",
+        "thread_message starts or messages another",
+    ),
     ("/new", "threads: new", ""),
     ("/fork", "threads: fork", ""),
     ("/copy, /copy-all", "terminal: copy", ""),
-    ("/open [path]", "threads: export (a file the agent can read); terminal: open_markdown (the user's editor)", ""),
+    (
+        "/open [path]",
+        "threads: export (a file the agent can read); terminal: open_markdown (the user's editor)",
+        "",
+    ),
     ("/compact [focus]", "compact", ""),
     ("/undo", "undo_changes", ""),
-    ("/plan", "enter_plan (to leave, exit_plan with the plan)", ""),
+    (
+        "/plan",
+        "enter_plan (to leave, exit_plan with the plan)",
+        "",
+    ),
     ("/goal [condition]", "goal", ""),
-    ("/model, /think, /theme", "settings (and catalog to see the values)", ""),
+    (
+        "/model, /think, /theme",
+        "settings (and catalog to see the values)",
+        "",
+    ),
     ("/host", "catalog: host", ""),
-    ("/tools, /skills, /agents", "catalog: tools, mcp, skills, agents", ""),
+    (
+        "/tools, /skills, /agents",
+        "catalog: tools, mcp, skills, agents",
+        "",
+    ),
     ("/memories", "the memory tools (recall_memory)", ""),
     ("/projects", "project, catalog: projects", ""),
     ("/init", "init_agents_md", ""),
@@ -123,7 +143,11 @@ impl Catalog {
                 .unwrap_or_else(|| "the same as you".into()),
         );
         for model in &listing.models {
-            let mark = if model.reference == self.ctx.options.model { "*" } else { " " };
+            let mark = if model.reference == self.ctx.options.model {
+                "*"
+            } else {
+                " "
+            };
             let mut line = format!("{mark} {}", model.reference);
             if let Some(name) = &model.name {
                 write!(line, " ({name})").ok();
@@ -135,13 +159,20 @@ impl Catalog {
                 line.push_str(", thinks");
             }
             if let Some(price) = model.price {
-                write!(line, ", ${}/${} per million tokens in/out", price.input, price.output).ok();
+                write!(
+                    line,
+                    ", ${}/${} per million tokens in/out",
+                    price.input, price.output
+                )
+                .ok();
             }
             out.push_str(&line);
             out.push('\n');
         }
         if listing.models.is_empty() {
-            out.push_str("No models are listed: no vendor has an API key set, signed in or running.\n");
+            out.push_str(
+                "No models are listed: no vendor has an API key set, signed in or running.\n",
+            );
         }
         for problem in &listing.problems {
             writeln!(out, "not listed: {problem}").ok();
@@ -150,7 +181,11 @@ impl Catalog {
     }
 
     fn thinking(&self) -> String {
-        let current = self.ctx.options.thinking.map_or("default", Thinking::as_str);
+        let current = self
+            .ctx
+            .options
+            .thinking
+            .map_or("default", Thinking::as_str);
         let mut out = format!("In use: {current}\n\n");
         for (level, about) in thinking_levels() {
             let mark = if level == current { "*" } else { " " };
@@ -207,7 +242,11 @@ impl Catalog {
                 (_, true) => "connecting".to_owned(),
                 (Ok(count), _) => format!(
                     "{count} tools{}",
-                    if server.deferred { ", deferred (found with tool_search)" } else { "" }
+                    if server.deferred {
+                        ", deferred (found with tool_search)"
+                    } else {
+                        ""
+                    }
                 ),
                 (Err(error), _) => format!("failed: {error}"),
             };
@@ -226,7 +265,10 @@ impl Catalog {
                         true => String::new(),
                         false => format!(" ({})", prompt.arguments.join(", ")),
                     },
-                    prompt.description.map(|about| format!(": {about}")).unwrap_or_default()
+                    prompt
+                        .description
+                        .map(|about| format!(": {about}"))
+                        .unwrap_or_default()
                 )
                 .ok();
             }
@@ -269,7 +311,14 @@ impl Catalog {
         let kinds = host.agents();
         let mut out = String::from("Kinds of subagent (`type` of a `spawn_agents` task):\n");
         for kind in &kinds.kinds {
-            write!(out, "- {} ({}): {}", kind.name, kind.source.as_str(), kind.description).ok();
+            write!(
+                out,
+                "- {} ({}): {}",
+                kind.name,
+                kind.source.as_str(),
+                kind.description
+            )
+            .ok();
             if let Some(tools) = &kind.tools {
                 write!(out, " [tools: {}]", tools.join(" ")).ok();
             }
@@ -291,7 +340,8 @@ impl Catalog {
         writeln!(
             out,
             "\nSubagent model here: {}; thinking: {}",
-            host.subagent_model_for(&self.ctx.notes).unwrap_or_else(|| "the same as yours".into()),
+            host.subagent_model_for(&self.ctx.notes)
+                .unwrap_or_else(|| "the same as yours".into()),
             crew.thinking
                 .or(self.ctx.options.thinking)
                 .map_or("default", Thinking::as_str)
@@ -299,7 +349,9 @@ impl Catalog {
         .ok();
         let roster = host.subagents(&self.ctx.thread);
         if roster.is_empty() {
-            out.push_str("\nNo subagents have worked in this conversation since the host started.\n");
+            out.push_str(
+                "\nNo subagents have worked in this conversation since the host started.\n",
+            );
         } else {
             out.push_str("\nSubagents of this conversation (follow up with their id):\n");
             for info in roster {
@@ -410,7 +462,11 @@ impl Tool for Catalog {
             .with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         match args.what {
             What::Models => self.models().await,
             What::Thinking => Ok(self.thinking()),
@@ -433,10 +489,15 @@ mod tests {
 
     #[test]
     fn the_thinking_levels_are_default_then_every_level() {
-        let levels: Vec<&str> = thinking_levels().into_iter().map(|(level, _)| level).collect();
+        let levels: Vec<&str> = thinking_levels()
+            .into_iter()
+            .map(|(level, _)| level)
+            .collect();
         assert_eq!(
             levels,
-            ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+            [
+                "default", "off", "minimal", "low", "medium", "high", "xhigh", "max"
+            ]
         );
     }
 }

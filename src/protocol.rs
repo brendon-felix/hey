@@ -269,6 +269,37 @@ impl fmt::Display for AgentId {
 /// it follows can call its tools.
 pub const MACHINE_HEADER: &str = "x-hey-machine";
 
+/// The header both sides carry their protocol version in. The version is a
+/// whole number that changes only when the requests, answers or events of
+/// one side stop being understood by the other: a host refuses a client
+/// whose version differs, and a client refuses a host's. A peer that sends
+/// none predates versioning (0.4 and before) and is tolerated.
+pub const PROTOCOL_HEADER: &str = "x-hey-protocol";
+
+/// The protocol this build speaks; see [`PROTOCOL_HEADER`].
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Whether a peer announcing `header` speaks this build's protocol. A
+/// missing header is accepted; an unreadable or different one is not.
+pub fn speaks_protocol(header: Option<&str>) -> bool {
+    header.is_none_or(|value| value.trim().parse() == Ok(PROTOCOL_VERSION))
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    #[test]
+    fn versions_must_match_unless_unannounced() {
+        assert!(speaks_protocol(None));
+        assert!(speaks_protocol(Some("1")));
+        assert!(speaks_protocol(Some(" 1 ")));
+        assert!(!speaks_protocol(Some("2")));
+        assert!(!speaks_protocol(Some("one")));
+        assert!(!speaks_protocol(Some("")));
+    }
+}
+
 /// A tool call a remote client runs on its own machine for the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

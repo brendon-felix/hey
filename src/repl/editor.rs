@@ -540,7 +540,12 @@ fn editor_words() -> Vec<String> {
     let set = ["VISUAL", "EDITOR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
-        .map(|editor| editor.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        .map(|editor| {
+            editor
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
     let usual = ["zed", "code", "nvim", "hx", "vim", "vi", "nano", "notepad"]
         .into_iter()
         .map(|name| vec![name.to_owned()]);
@@ -803,7 +808,8 @@ fn message(
         match mention.resolve(|reference| index.describe(reference)) {
             Some((_, span)) => marks.push((span, fg(palette.name).bold())),
             None => {
-                let typing = base + mention.span.start < cursor && cursor <= base + mention.span.end;
+                let typing =
+                    base + mention.span.start < cursor && cursor <= base + mention.span.end;
                 if !typing {
                     marks.push((mention.span.clone(), Color::Yellow.normal()));
                 }
@@ -924,11 +930,7 @@ enum HeyPrompt {
 }
 
 /// The editing status, in the muted colour.
-fn status_line(
-    status: &SharedStatus,
-    colors: bool,
-    summary: fn(&Status) -> String,
-) -> String {
+fn status_line(status: &SharedStatus, colors: bool, summary: fn(&Status) -> String) -> String {
     let summary = summary(&status.lock().unwrap_or_else(PoisonError::into_inner));
     match colors {
         true => palette().muted.paint(&summary).to_string(),

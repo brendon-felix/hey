@@ -5,7 +5,6 @@ authors = ["Brendon Felix"]
 edition = "2024"
 license = "MIT"
 description = "A minimal command-line agent with streaming, syntax highlighting and MCP support"
-homepage = "https://github.com/brendon-felix/hey"
 repository = "https://github.com/brendon-felix/hey"
 readme = "README.md"
 keywords = ["agent", "llm", "mcp", "copilot", "cli"]

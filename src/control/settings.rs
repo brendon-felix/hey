@@ -86,7 +86,8 @@ impl Settings {
                 .unwrap_or_else(|| "unknown".into()),
             host.subagent_model_for(&self.ctx.notes)
                 .unwrap_or_else(|| "the same as model".into()),
-            crew.thinking.map_or("the same as thinking", Thinking::as_str),
+            crew.thinking
+                .map_or("the same as thinking", Thinking::as_str),
         ))
     }
 }
@@ -109,7 +110,11 @@ impl Tool for Settings {
         ToolAnnotations::default().with_open_world(false)
     }
 
-    async fn call(&self, _context: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: Args,
+    ) -> Result<String, ToolExecutionError> {
         let nothing = args.model.is_none()
             && args.thinking.is_none()
             && args.theme.is_none()
@@ -140,11 +145,9 @@ impl Tool for Settings {
         };
         let subagent_model = match args.subagent_model.as_deref().map(str::trim) {
             Some(DEFAULT) => Some(None),
-            Some(model) => Some(Some(
-                host.model(model)
-                    .map(|info| info.reference)
-                    .map_err(|error| invalid(format!("{error:#}; `catalog` lists the models")))?,
-            )),
+            Some(model) => Some(Some(host.model(model).map(|info| info.reference).map_err(
+                |error| invalid(format!("{error:#}; `catalog` lists the models")),
+            )?)),
             None => None,
         };
         let subagent_thinking = args.subagent_thinking.as_deref().map(level).transpose()?;
@@ -226,7 +229,11 @@ mod tests {
         assert_eq!(level("default").unwrap(), None);
         assert_eq!(level(" High ").unwrap(), Some(Thinking::High));
         let error = level("loud").unwrap_err();
-        assert!(error.message().contains("use one of"), "{}", error.message());
+        assert!(
+            error.message().contains("use one of"),
+            "{}",
+            error.message()
+        );
         for (name, _) in super::super::catalog::thinking_levels() {
             assert!(level(name).is_ok(), "{name}");
         }

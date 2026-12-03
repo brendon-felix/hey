@@ -266,12 +266,11 @@ impl Host {
             *read = stamp;
         }
         let previous = self.conf();
-        let loaded = Config::load(Some(file))
-            .and_then(|config| {
-                let conf = Conf::build(&config, Some(&previous))?;
-                self.crew.configure(&config);
-                Ok(conf)
-            });
+        let loaded = Config::load(Some(file)).and_then(|config| {
+            let conf = Conf::build(&config, Some(&previous))?;
+            self.crew.configure(&config);
+            Ok(conf)
+        });
         match loaded {
             Ok(conf) => {
                 tracing::info!(file = %file.display(), "config reloaded");
@@ -279,8 +278,9 @@ impl Host {
             }
             Err(error) => {
                 tracing::warn!(error = format!("{error:#}"), "config not reloaded");
-                *self.lock_memory_failure() =
-                    Some(format!("config not reloaded, using the last good one: {error:#}"));
+                *self.lock_memory_failure() = Some(format!(
+                    "config not reloaded, using the last good one: {error:#}"
+                ));
             }
         }
     }
@@ -395,7 +395,11 @@ impl Host {
             };
             match self.start(id.clone(), request, None).await {
                 Ok(events) => {
-                    tracing::info!(thread = id.as_str(), machine, "continuing as the machine is back");
+                    tracing::info!(
+                        thread = id.as_str(),
+                        machine,
+                        "continuing as the machine is back"
+                    );
                     if let Some(run) = self.run(&id) {
                         run.be_patient(WAKE_PATIENCE);
                     }
@@ -680,14 +684,20 @@ impl Host {
 
     /// The memories file, when memory is on.
     pub fn memories_file(&self) -> Option<PathBuf> {
-        self.conf().memory.as_ref().map(|memory| memory.file().to_owned())
+        self.conf()
+            .memory
+            .as_ref()
+            .map(|memory| memory.file().to_owned())
     }
 
     /// The model subagents of a conversation with `notes` use: the one the
     /// agent chose for them, else the config's; none when they use their
     /// parent's.
     pub fn subagent_model_for(&self, notes: &Notes) -> Option<String> {
-        notes.crew().model.or_else(|| self.conf().subagent_model.clone())
+        notes
+            .crew()
+            .model
+            .or_else(|| self.conf().subagent_model.clone())
     }
 
     /// What conversation `id` held, for the agent to read: as the model reads
@@ -718,7 +728,9 @@ impl Host {
             .started()
             .map(|started| started.format("%Y-%m-%dT%H:%M:%S").to_string());
         let text = match whole {
-            true => transcript::detailed_document(id.as_str(), started.as_deref(), &messages, 4_000),
+            true => {
+                transcript::detailed_document(id.as_str(), started.as_deref(), &messages, 4_000)
+            }
             false => transcript::document(id.as_str(), started.as_deref(), &messages),
         }
         .context("nothing was said in it yet")?;
@@ -753,7 +765,9 @@ impl Host {
     ) -> Result<Option<Undone>, ThreadError> {
         let conf = self.conf();
         let checkpoints = conf.checkpoints.as_ref().ok_or_else(checkpoints_off)?;
-        checkpoints.undo_except(id, current).map_err(ThreadError::Other)
+        checkpoints
+            .undo_except(id, current)
+            .map_err(ThreadError::Other)
     }
 
     /// Puts the files the latest answer in thread `id` that changed any
@@ -896,7 +910,8 @@ impl Host {
 
     /// False when there is no project `name`.
     pub fn change_project(&self, name: &str, change: &crate::projects::Change) -> Result<bool> {
-        self.projects.update(name, |project| project.apply(change.clone()))
+        self.projects
+            .update(name, |project| project.apply(change.clone()))
     }
 
     /// False when there is no project `name`.
@@ -1045,12 +1060,10 @@ impl Host {
         .preamble(system_prompt)
         .append_preamble(&setting.render());
         let builder = match &current {
-            Some((name, machine)) => {
-                match self.projects.note(name, &self.name, machine) {
-                    Some(note) => builder.append_preamble(&note),
-                    None => builder,
-                }
-            }
+            Some((name, machine)) => match self.projects.note(name, &self.name, machine) {
+                Some(note) => builder.append_preamble(&note),
+                None => builder,
+            },
             None => builder,
         };
         let skills_here = skills;
@@ -1084,7 +1097,10 @@ impl Host {
             .add_hook(run.record().clone())
             .add_hook(Delivery(run.clone()))
             .add_hook(compaction::Hook(compaction.clone()))
-            .add_hook(crate::budget::Budget::new(conf.max_turns, Some(run.clone())))
+            .add_hook(crate::budget::Budget::new(
+                conf.max_turns,
+                Some(run.clone()),
+            ))
             .add_hook(crate::recovery::Recovery)
             .tool(compaction::Compact { run: run.clone() })
             .tool(tools::Todos {
@@ -1106,15 +1122,33 @@ impl Host {
             turn: kit_turn,
         });
         builder = builder
-            .tool(control::Threads { ctx: context.clone() })
-            .tool(control::ThreadMessage { ctx: context.clone() })
-            .tool(control::Terminal { ctx: context.clone() })
-            .tool(control::Undo { ctx: context.clone() })
-            .tool(control::EnterPlan { ctx: context.clone() })
-            .tool(control::Goal { ctx: context.clone() })
-            .tool(control::Settings { ctx: context.clone() })
-            .tool(control::Catalog { ctx: context.clone() })
-            .tool(control::Subagents { ctx: context.clone() })
+            .tool(control::Threads {
+                ctx: context.clone(),
+            })
+            .tool(control::ThreadMessage {
+                ctx: context.clone(),
+            })
+            .tool(control::Terminal {
+                ctx: context.clone(),
+            })
+            .tool(control::Undo {
+                ctx: context.clone(),
+            })
+            .tool(control::EnterPlan {
+                ctx: context.clone(),
+            })
+            .tool(control::Goal {
+                ctx: context.clone(),
+            })
+            .tool(control::Settings {
+                ctx: context.clone(),
+            })
+            .tool(control::Catalog {
+                ctx: context.clone(),
+            })
+            .tool(control::Subagents {
+                ctx: context.clone(),
+            })
             .tool(control::Init { ctx: context });
         let (current_name, client_machine) = match current {
             Some((name, machine)) => (Some(name), Some(machine)),
@@ -1137,7 +1171,11 @@ impl Host {
                 thread: id.clone(),
                 run: run.clone(),
                 client: client.clone(),
-                machine: client.lent.as_ref().map(|lent| lent.machine.clone()).unwrap_or_default(),
+                machine: client
+                    .lent
+                    .as_ref()
+                    .map(|lent| lent.machine.clone())
+                    .unwrap_or_default(),
                 options: request.options.clone(),
                 surface: request.surface,
             });
@@ -1206,7 +1244,10 @@ impl Host {
             notes: Some(thread.notes.clone()),
             kinds: subagents::kinds(&agent::working_directory()),
             hooks: Some(self.scope(id)),
-            instructions: thread.instructions.as_ref().and_then(Instructions::preamble),
+            instructions: thread
+                .instructions
+                .as_ref()
+                .and_then(Instructions::preamble),
         }
     }
 
@@ -1236,9 +1277,10 @@ impl Host {
             live,
         } = answering;
         let notes = self.lock().get(&id).map(|thread| thread.notes.clone());
-        let restart = request.client.clone().map(|client| {
-            Wake::restart(request.options.clone(), client, request.surface)
-        });
+        let restart = request
+            .client
+            .clone()
+            .map(|client| Wake::restart(request.options.clone(), client, request.surface));
         let conversing = self.converse(&id, &run, &agent, &model, request, &skills, notes);
         let ending = until_stopped(&run, conversing)
             .await
@@ -1497,6 +1539,7 @@ impl Host {
 
     /// Answers `request`, then what the user sent meanwhile that the model
     /// was not yet handed, until an answer leaves nothing waiting.
+    #[allow(clippy::too_many_arguments)]
     async fn converse(
         &self,
         id: &SessionId,
@@ -1873,5 +1916,7 @@ impl Host {
 
 /// When the config file last changed, if it exists.
 fn config_stamp(file: Option<&std::path::Path>) -> Option<SystemTime> {
-    std::fs::metadata(file?).and_then(|meta| meta.modified()).ok()
+    std::fs::metadata(file?)
+        .and_then(|meta| meta.modified())
+        .ok()
 }

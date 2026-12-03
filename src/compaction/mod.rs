@@ -353,6 +353,10 @@ mod nearing_tests {
         assert!(length_note(790, 1000, true).is_none());
         let note = length_note(800, 1000, true).unwrap();
         assert!(note.contains("80%") && note.contains("compacted on its own"));
-        assert!(length_note(950, 1000, false).unwrap().contains("not compacted"));
+        assert!(
+            length_note(950, 1000, false)
+                .unwrap()
+                .contains("not compacted")
+        );
     }
 }
