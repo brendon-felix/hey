@@ -52,14 +52,14 @@ fn tint(style: Style, color: render::Color) -> Style {
 
 /// Asks `ask`. Esc declines; Ctrl+C stops the run. Dropped unanswered, as
 /// when another client decides first, it takes the question off the screen.
-pub async fn confirm(ask: &Ask, style: &render::Style) -> Decision {
+pub async fn confirm(ask: &Ask) -> Decision {
     if !std::io::stdin().is_terminal() {
         return Decision::Stop;
     }
     let decisions = [Decision::Once, Decision::Always, Decision::Decline];
     let (question, labels) = match ask {
         Ask::Question { question, choices } => return answer(question, choices).await,
-        Ask::Plan { plan } => return approve_plan(plan, style).await,
+        Ask::Plan { .. } => return approve_plan().await,
         Ask::Tool {
             name,
             agent,
@@ -324,13 +324,8 @@ async fn answer(question: &str, choices: &[String]) -> Decision {
     }
 }
 
-/// Shows the agent's `plan` and asks whether to carry it out: yes, no, or
-/// what to change.
-async fn approve_plan(plan: &str, style: &render::Style) -> Decision {
-    println!();
-    let mut reply = render::Reply::new(style);
-    reply.text(plan);
-    reply.finish();
+/// Asks whether to carry out the plan already shown above the prompt.
+async fn approve_plan() -> Decision {
     let options = [
         "Yes, carry it out".to_owned(),
         "No, keep planning".to_owned(),

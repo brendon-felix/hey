@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
   releases attach binaries.
 - Fixed every clippy warning; `cargo clippy -- -D warnings` is clean.
 - Added SECURITY.md, CONTRIBUTING.md and STABILITY.md.
+- Show the full, wrapped plan before asking for approval in the terminal.
 
 ## 0.4.0
 

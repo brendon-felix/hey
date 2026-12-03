@@ -351,7 +351,7 @@ impl Follow {
         ask: &Ask,
     ) {
         self.stream.settle();
-        let held = approve(backend, thread, &mut self.events, id, ask, &self.style).await;
+        let held = approve(backend, thread, &mut self.events, id, ask).await;
         self.held.extend(held);
     }
 
@@ -447,6 +447,12 @@ impl Follow {
             }
             Event::Approval { id, ask } => {
                 stream.settle();
+                // Print above the REPL prompt before waking the editor for the menu.
+                if let Ask::Plan { plan } = &ask {
+                    let mut reply = render::Reply::new(&self.style);
+                    reply.text(plan);
+                    reply.finish();
+                }
                 notify::notify(&waiting(&ask));
                 return Step::Ask { id, ask };
             }
@@ -544,10 +550,9 @@ async fn approve(
     events: &mut Events,
     id: ApprovalId,
     ask: &Ask,
-    style: &Style,
 ) -> Vec<Received> {
     let mut held = Vec::new();
-    let question = ui::confirm(ask, style);
+    let question = ui::confirm(ask);
     tokio::pin!(question);
     let decision = loop {
         tokio::select! {
