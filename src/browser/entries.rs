@@ -748,9 +748,16 @@ impl Entry {
         }
     }
 
-    /// Whether it is something the user said.
+    /// What the user said, including live or steered messages.
+    pub fn user_text(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::User(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn is_user(&self) -> bool {
-        matches!(self.kind, Kind::User(_))
+        self.user_text().is_some()
     }
 
     /// Whether it has more to show unfolded than folded.

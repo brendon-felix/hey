@@ -121,10 +121,14 @@ impl Viewer<'_> {
                 let item = find(selected);
                 (item, self.fit(item, top))
             }
+            Place::Opened { selected, top } => {
+                let item = find(selected);
+                (item, self.fit_rows(self.layout.extent(item), top))
+            }
             Place::Anchor { selected, row } => {
                 let item = find(selected);
                 let top = (self.layout.spans[item].start as isize - row).max(0) as usize;
-                (item, self.fit(item, top.min(self.layout.bottom())))
+                (item, self.layout.keep_visible(item, top))
             }
             Place::Reveal(selected) => {
                 let item = find(selected);
@@ -145,7 +149,10 @@ impl Viewer<'_> {
     /// The view's first row nearest `top` that shows item `item`, or its
     /// first rows when it is taller than the view.
     fn fit(&self, item: usize, top: usize) -> usize {
-        let span = &self.layout.spans[item];
+        self.fit_rows(self.layout.spans[item].clone(), top)
+    }
+
+    fn fit_rows(&self, span: Range<usize>, top: usize) -> usize {
         let height = self.layout.height;
         let top = match span.len() > height {
             true => span.start,
@@ -172,16 +179,16 @@ impl Viewer<'_> {
         };
         let height = self.layout.height;
         let span = self.layout.spans[item].clone();
-        if by > 0 && span.end > top + height {
-            top = (top + height / 2).min(span.end - height);
+        if by > 0 && span.len() > height && span.end > top + height {
+            top = (top + (height / 2).max(1)).min(span.end - height);
             self.page().place = Place::At {
                 selected: self.layout.items[item].node,
                 top,
             };
             return;
         }
-        if by < 0 && span.start < top {
-            top = top.saturating_sub(height / 2).max(span.start);
+        if by < 0 && span.len() > height && span.start < top {
+            top = top.saturating_sub((height / 2).max(1)).max(span.start);
             self.page().place = Place::At {
                 selected: self.layout.items[item].node,
                 top,
@@ -191,14 +198,16 @@ impl Viewer<'_> {
         let last = self.layout.items.len() - 1;
         let next = item.saturating_add_signed(by).min(last);
         if by < 0 && item == 0 && self.page().start > 0 {
+            self.anchor(self.layout.items[item].node, item, top);
             self.page().load_earlier(Some(WINDOW));
             return;
         }
         let node = self.layout.items[next].node;
-        let at_end = next == last && self.fit(next, top) >= self.layout.bottom() && by > 0;
+        let top = self.layout.keep_visible(next, top);
+        let at_end = next == last && top == self.layout.bottom() && by > 0;
         self.page().place = match at_end {
             true => Place::Latest,
-            false => Place::Fit {
+            false => Place::At {
                 selected: node,
                 top,
             },
@@ -275,7 +284,7 @@ impl Viewer<'_> {
             }
         }
         // Opened in place, then brought into view from its top.
-        self.page().place = Place::Fit {
+        self.page().place = Place::Opened {
             selected: node,
             top,
         };
@@ -393,13 +402,7 @@ impl Viewer<'_> {
 
     fn first(&mut self) {
         self.page().load_earlier(None);
-        if let Some(item) = self.layout.items.first() {
-            let node = item.node;
-            self.page().place = Place::At {
-                selected: node,
-                top: 0,
-            };
-        }
+        self.page().place = Place::Reveal(Node::Entry(0));
     }
 
     fn latest(&mut self) {
@@ -473,7 +476,8 @@ impl Viewer<'_> {
                 }
             }
             None if !forward && page.start > 0 => {
-                page.load_earlier(Some(WINDOW));
+                self.anchor(self.layout.items[item].node, item, top);
+                self.page().load_earlier(Some(WINDOW));
                 self.note = Some(Note::said("loaded earlier messages; press again"));
             }
             None => {
@@ -615,6 +619,9 @@ impl Viewer<'_> {
     /// Moves the view `by` rows, keeping the selection while any of it
     /// shows, else selecting the nearest item that does.
     pub(super) fn scroll(&mut self, by: isize) {
+        if by == 0 {
+            return;
+        }
         let Some((item, top)) = self.position() else {
             return;
         };
@@ -646,15 +653,21 @@ impl Viewer<'_> {
         let (width, height) = screen::size()?;
         let spinner = SPINNER[self.frame % SPINNER.len()];
         let style = self.style.clone();
-        // Where the selection's first row was on screen, to keep it there
-        // when the width lays the rows out anew.
-        let resized = self.layout.width != width.saturating_sub(2);
-        if resized
+        // Read the old viewport before changing history or wrapping. Keep
+        // the page and its layout in sync even if another key arrives next.
+        if matches!(self.page().place, Place::At { .. })
             && let Some((item, top)) = self.position()
-            && !matches!(self.page().place, Place::Latest)
         {
             let node = self.layout.items[item].node;
             self.anchor(node, item, top);
+            let page = self.page();
+            if !page.messages.is_empty() {
+                if node.entry() < KEEP_NEAR {
+                    page.load_earlier(Some(WINDOW));
+                } else {
+                    page.unload_far(node.entry());
+                }
+            }
         }
         let page = self.page();
         let mut layout = layout(
@@ -684,18 +697,6 @@ impl Viewer<'_> {
         {
             page.place = Place::At { selected, top };
         }
-        // Load earlier messages as the view nears the top, drop the oldest
-        // once it is far from them; the next frame shows the change.
-        if let Some(selected) = selected
-            && page.place != Place::Latest
-            && !page.messages.is_empty()
-        {
-            if selected.entry() < KEEP_NEAR {
-                page.load_earlier(Some(WINDOW));
-            } else {
-                page.unload_far(selected.entry());
-            }
-        }
 
         let (item, top) = position.map_or((None, 0), |(item, top)| (Some(item), top));
         let marked = item.map_or(0..0, |item| self.layout.spans[item].clone());
@@ -703,7 +704,9 @@ impl Viewer<'_> {
         let within = item
             .and_then(|item| self.layout.items[item].parent)
             .map_or(0..0, |parent| self.layout.extent(parent));
-        let mut lines = vec![self.header(width)];
+        // Chrome may contain wide characters and long titles. Never let a
+        // row wrap onto the next line (especially from the bottom row).
+        let mut lines = vec![clipped(&self.header(width), width.saturating_sub(1))];
         lines.extend(
             self.layout
                 .rows
@@ -723,7 +726,7 @@ impl Viewer<'_> {
         if self.layout.items.is_empty() {
             lines.push(format!("  {}", palette().muted.paint("Nothing said yet.")));
         }
-        let footer = self.footer(width);
+        let footer = clipped(&self.footer(width), width.saturating_sub(1));
         let mut frame = lines.clone();
         frame.push(footer.clone());
         if frame != self.painted {

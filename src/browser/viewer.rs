@@ -192,6 +192,8 @@ enum Place {
     /// On a node, with the view moved from `top` only as far as needed to
     /// show it, or its first rows when it is taller than the view.
     Fit { selected: Node, top: usize },
+    /// After unfolding, fit the visible subtree, not just its header.
+    Opened { selected: Node, top: usize },
     /// On a node kept at the same row of the screen, `row` below the view's
     /// top, as far as it then shows; as what is around it opens, closes or
     /// wraps anew.
@@ -216,13 +218,24 @@ struct Layout {
     items: Vec<Item>,
     /// Rows the view has room for.
     height: usize,
-    /// Columns the rows were laid out in.
-    width: usize,
 }
 
 impl Layout {
     fn bottom(&self) -> usize {
         self.rows.len().saturating_sub(self.height)
+    }
+
+    /// Keep a visible selection in view without scrolling its other rows in.
+    fn keep_visible(&self, item: usize, top: usize) -> usize {
+        let span = &self.spans[item];
+        let top = if span.end <= top {
+            span.end.saturating_sub(1)
+        } else if span.start >= top.saturating_add(self.height) {
+            (span.start + 1).saturating_sub(self.height)
+        } else {
+            top
+        };
+        top.min(self.bottom())
     }
 
     /// The item the row `row` is in, or the first after it.
@@ -312,12 +325,19 @@ impl<'a> Viewer<'a> {
 
     async fn run(&mut self, input: &mut EventStream) -> Result<Closed> {
         let _mouse = Mouse::capture();
+        let mut wheel = 0isize;
         let mut frames = interval(FRAME);
         frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut scrolling = interval(Duration::from_millis(16));
+        scrolling.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             // What a run streams shows with the next frame, so a reply is
             // not laid out again for every token.
             let redraw = tokio::select! {
+                _ = scrolling.tick(), if wheel != 0 => {
+                    self.scroll(std::mem::take(&mut wheel));
+                    true
+                }
                 _ = frames.tick() => {
                     self.frame = self.frame.wrapping_add(1);
                     self.refresh_due().await;
@@ -333,6 +353,7 @@ impl<'a> Viewer<'a> {
                 }
                 input = input.next() => match input {
                     Some(Ok(Input::Key(key))) if key.kind != KeyEventKind::Release => {
+                        self.scroll(std::mem::take(&mut wheel));
                         if let Some(closed) = self.key(key).await {
                             return Ok(closed);
                         }
@@ -340,12 +361,12 @@ impl<'a> Viewer<'a> {
                     }
                     Some(Ok(Input::Mouse(mouse))) => match mouse.kind {
                         MouseEventKind::ScrollDown => {
-                            self.scroll(WHEEL_ROWS);
-                            true
+                            wheel = wheel.saturating_add(WHEEL_ROWS);
+                            false
                         }
                         MouseEventKind::ScrollUp => {
-                            self.scroll(-WHEEL_ROWS);
-                            true
+                            wheel = wheel.saturating_sub(WHEEL_ROWS);
+                            false
                         }
                         _ => false,
                     },
@@ -588,9 +609,13 @@ impl Page {
     fn shift(&mut self, by: isize) {
         self.place = match self.place {
             Place::Latest => Place::Latest,
+            Place::Anchor { selected, row } => Place::Anchor {
+                selected: selected.shifted(by),
+                row,
+            },
             Place::At { selected, .. }
             | Place::Fit { selected, .. }
-            | Place::Anchor { selected, .. }
+            | Place::Opened { selected, .. }
             | Place::Reveal(selected) => Place::Reveal(selected.shifted(by)),
         };
     }
@@ -623,10 +648,10 @@ const PREVIEW_ROWS: usize = 6;
 /// reply (closed) or each of its parts (open). A blank row comes between
 /// what the user said and the responses, and around tall parts.
 fn layout(transcript: &mut Transcript, width: usize, style: &Style, spinner: &str) -> Layout {
-    let mut layout = Layout {
-        width,
-        ..Layout::default()
-    };
+    let mut layout = Layout::default();
+    // Leave room on the right so replies read like a conversation, not a
+    // report filling the whole screen. Expanded details keep the full width.
+    let reply_width = (width * 4 / 5).clamp(width.min(32), 100);
     let responses = transcript.responses();
     let mut next = responses.iter().peekable();
     let mut at = 0;
@@ -640,7 +665,10 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style, spinner: &st
             }
             let start = layout.rows.len();
             if let Some(entry) = transcript.entry(at) {
-                layout.rows.extend(entry.rows(width, style, spinner));
+                match entry.user_text() {
+                    Some(text) if width >= 12 => layout.rows.extend(user_card(text, width)),
+                    _ => layout.rows.extend(entry.rows(width, style, spinner)),
+                }
             }
             layout.push(Node::Entry(at), None, None, start);
             at += 1;
@@ -661,13 +689,16 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style, spinner: &st
             open,
             busy,
             spinner,
-            width,
+            if open { width } else { reply_width },
         ));
         if !open
             && let Some(reply) = transcript.last_reply(range.clone())
             && let Some(entry) = transcript.entry(reply)
         {
-            let rows = entry.rows(width.saturating_sub(2), style, spinner);
+            let mut rows = entry.rows(reply_width.saturating_sub(2), style, spinner);
+            while rows.last().is_some_and(|row| row.trim().is_empty()) {
+                rows.pop();
+            }
             let hidden = rows.len().saturating_sub(PREVIEW_ROWS);
             if hidden > 0 {
                 layout.rows.push(format!(
@@ -713,6 +744,34 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style, spinner: &st
         at = range.end;
     }
     layout
+}
+
+/// A right-aligned chat card, only as wide as its text needs to be.
+fn user_card(text: &str, width: usize) -> Vec<String> {
+    let limit = (width * 7 / 10).clamp(8, 76);
+    let rows = crate::render::wrapped(text.trim(), limit - 4);
+    let content = rows
+        .iter()
+        .map(|row| display_width(row))
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let indent = " ".repeat(width.saturating_sub(content + 4));
+    let palette = palette();
+    let top = format!("╭─ You {}╮", "─".repeat(content - 4));
+    let mut card = vec![format!("{indent}{}", palette.accent.paint(&top))];
+    for row in rows {
+        let padding = " ".repeat(content.saturating_sub(display_width(&row)));
+        card.push(format!(
+            "{indent}{} {}{padding} {}",
+            palette.muted.paint("│"),
+            palette.input.paint(&row),
+            palette.muted.paint("│"),
+        ));
+    }
+    let bottom = format!("╰{}╯", "─".repeat(content + 2));
+    card.push(format!("{indent}{}", palette.muted.paint(&bottom)));
+    card
 }
 
 /// The line a response shows over its reply or parts: open or closed, what
@@ -771,6 +830,13 @@ struct Mouse;
 
 impl Mouse {
     fn capture() -> Self {
+        // Suspend alternate-scroll (wheel-to-arrow translation) while we
+        // consume wheel reports. Save/restore the terminal's prior mode.
+        #[cfg(not(windows))]
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::style::Print("\x1b[?1007s\x1b[?1007l")
+        );
         _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
         Self
     }
@@ -779,6 +845,8 @@ impl Mouse {
 impl Drop for Mouse {
     fn drop(&mut self) {
         _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        #[cfg(not(windows))]
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::style::Print("\x1b[?1007r"));
     }
 }
 
@@ -868,6 +936,11 @@ mod tests {
                 Node::Response(6)
             ]
         );
+        let prompt_rows = &layout.rows[layout.spans[0].clone()];
+        assert!(prompt_rows[0].starts_with(&" ".repeat(51)));
+        assert!(prompt_rows[1].ends_with("│ first │"));
+        assert_eq!(display_width(&prompt_rows[1]), 60);
+        assert!(layout.rows[layout.spans[1].start].starts_with('▸'));
         let text = layout.rows.join("\n");
         assert!(
             text.contains("▸ edited 1 file · read 1 file · 4 parts"),
@@ -898,6 +971,46 @@ mod tests {
         let text = layout.rows.join("\n");
         assert!(text.contains("▾ edited 1 file"), "{text}");
         assert!(text.contains("  ◇ Thought"), "parts are indented: {text}");
+    }
+
+    #[test]
+    fn selection_does_not_scroll_a_partly_visible_block_into_full_view() {
+        let layout = Layout {
+            height: 8,
+            rows: vec![String::new(); 24],
+            spans: vec![0..3, 4..12, 14..24],
+            ..Layout::default()
+        };
+        assert_eq!(layout.keep_visible(1, 0), 0, "its first rows already show");
+        assert_eq!(layout.keep_visible(2, 0), 7, "reveal just the first row");
+        assert_eq!(layout.keep_visible(1, 14), 11, "reveal just the last row");
+        assert_eq!(layout.keep_visible(2, 16), 16);
+    }
+
+    #[test]
+    fn cards_align_to_the_right_in_terminal_columns() {
+        yansi::disable();
+        let rows = user_card("日本語\nshort", 60);
+        assert!(rows[0].starts_with(&" ".repeat(50)), "{rows:?}");
+        assert!(rows.iter().all(|row| display_width(row) == 60), "{rows:?}");
+        assert!(rows[1].contains("日本語"));
+    }
+
+    #[test]
+    fn shift_keeps_the_anchored_screen_row() {
+        let mut page = Page::new(Subject::Thread);
+        page.place = Place::Anchor {
+            selected: Node::Response(6),
+            row: 3,
+        };
+        page.shift(20);
+        assert_eq!(
+            page.place,
+            Place::Anchor {
+                selected: Node::Response(26),
+                row: 3
+            }
+        );
     }
 
     #[test]
