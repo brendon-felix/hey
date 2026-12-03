@@ -180,6 +180,21 @@ impl Client {
         self.json(self.http.post(self.url(&path)?)).await
     }
 
+    pub async fn fork_at(&self, id: &SessionId, keep: usize) -> Result<SessionId> {
+        let path = format!("v1/threads/{}/fork-at", id.as_str());
+        self.json(self.http.post(self.url(&path)?).json(&keep))
+            .await
+            .context("the host may be older than this hey; update it to fork from a message")
+    }
+
+    pub async fn rewind(&self, id: &SessionId, keep: usize) -> Result<()> {
+        let path = format!("v1/threads/{}/rewind", id.as_str());
+        self.ok(self.http.post(self.url(&path)?).json(&keep))
+            .await
+            .map(drop)
+            .context("the host may be older than this hey; update it to edit a message")
+    }
+
     pub async fn delete(&self, id: &SessionId) -> Result<()> {
         let path = format!("v1/threads/{}", id.as_str());
         self.ok(self.http.delete(self.url(&path)?)).await.map(drop)
@@ -785,7 +800,9 @@ async fn reconnect(
                 return Ok(lines);
             }
             Ok(None) => {
-                bail!("{lost:#}; the run is no longer on the host, so `/view` shows what it said")
+                bail!(
+                    "{lost:#}; the run is no longer on the host, so the outline (Ctrl+X) shows what it said"
+                )
             }
             Err(failure) => failure,
         };

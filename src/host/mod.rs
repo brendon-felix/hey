@@ -430,11 +430,24 @@ impl Host {
         Ok(())
     }
 
-    /// Starts a new thread as a copy of what `id` saved, returning its id.
-    pub fn fork(&self, id: &SessionId) -> Result<SessionId> {
-        let copy = self.sessions.fork(id)?;
+    /// Starts a new thread as a copy of what `id` saved, all of it or only
+    /// its first `keep` messages, returning its id.
+    pub fn fork(&self, id: &SessionId, keep: Option<usize>) -> Result<SessionId> {
+        let copy = self.sessions.fork(id, keep)?;
         _ = std::fs::copy(self.notes_file(id), self.notes_file(&copy));
         Ok(copy)
+    }
+
+    /// Takes thread `id` back to its first `keep` messages, unless it is
+    /// answering. Files the dropped turns changed stay as they are.
+    pub fn rewind(&self, id: &SessionId, keep: usize) -> Result<(), ThreadError> {
+        let threads = self.lock();
+        if threads.get(id).is_some_and(|thread| thread.run.is_some()) {
+            return Err(ThreadError::Busy);
+        }
+        self.sessions.rewind(id, keep).map_err(ThreadError::Other)?;
+        self.publish(&threads);
+        Ok(())
     }
 
     /// Puts thread `id` in plan mode or takes it out, telling the run

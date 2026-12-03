@@ -253,7 +253,7 @@ impl Tool for Threads {
                 let id =
                     self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
                 let copy = host
-                    .fork(&id)
+                    .fork(&id, None)
                     .map_err(|error| failed(format!("{error:#}")))?;
                 match self.show(copy.clone(), &format!("Forked {id} as")) {
                     Ok(told) => Ok(told),

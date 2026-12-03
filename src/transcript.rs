@@ -51,6 +51,23 @@ pub fn earlier(messages: &[Message], at: usize, keep: usize) -> usize {
     after.unwrap_or(before)
 }
 
+/// How many of `messages` a copy forked from message `at` keeps: through
+/// `at` and the results of any tools it called, so no call is left without
+/// its answer.
+pub fn fork_point(messages: &[Message], at: usize) -> usize {
+    let mut keep = (at + 1).min(messages.len());
+    while let Some(Message::User { content }) = messages.get(keep) {
+        let results = content
+            .iter()
+            .any(|content| matches!(content, UserContent::ToolResult(_)));
+        if !results || starts_turn(&messages[keep]) {
+            break;
+        }
+        keep += 1;
+    }
+    keep
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Speaker {
     User,
@@ -291,6 +308,26 @@ mod tests {
         assert_eq!(at, 80);
         assert!(starts_turn(&messages[at]));
         assert_eq!(earlier(&messages, at - 20, 20), 60);
+    }
+
+    #[test]
+    fn a_fork_keeps_the_results_of_the_calls_it_keeps() {
+        let read = ToolName::new("read").unwrap();
+        let messages = [
+            Message::user("first"),
+            assistant(vec![AssistantContent::tool_call(
+                "1",
+                read.clone(),
+                serde_json::json!({}),
+            )]),
+            Message::tool_result(CallId::from_wire("1"), read, "contents"),
+            Message::assistant("done"),
+            Message::user("second"),
+        ];
+        assert_eq!(fork_point(&messages, 1), 3, "the call's result comes along");
+        assert_eq!(fork_point(&messages, 3), 4);
+        assert_eq!(fork_point(&messages, 0), 1);
+        assert_eq!(fork_point(&messages, 4), 5);
     }
 
     #[test]

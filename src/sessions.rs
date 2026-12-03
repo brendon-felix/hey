@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDateTime};
-use rig_core::conversation::Conversation;
+use rig_core::conversation::{Author, Conversation};
 use rig_core::message::{Message, UserContent};
 use rig_memory::{DirStore, Store, SummaryState};
 
@@ -254,6 +254,19 @@ impl Sessions {
         Ok(true)
     }
 
+    /// Takes the conversation `id` back to its first `keep` messages; what
+    /// followed stays in its log, as a compaction's originals do.
+    pub fn rewind(&self, id: &SessionId, keep: usize) -> Result<()> {
+        let mut conversation = self.conversation(id)?;
+        let held = conversation.messages().len();
+        anyhow::ensure!(keep <= held, "the conversation holds only {held} messages");
+        if keep == held {
+            return Ok(());
+        }
+        conversation.splice(keep.., [], Author::user());
+        self.save(id, &mut conversation)
+    }
+
     fn conversation(&self, id: &SessionId) -> Result<Conversation> {
         rig_memory::load(&self.store, id.as_str())
             .with_context(|| format!("cannot read session {id}"))
@@ -355,9 +368,18 @@ impl Sessions {
     }
 
     /// Starts a new conversation as a copy of what `id` saved, with a
-    /// lineage of its own so the two go on apart.
-    pub fn fork(&self, id: &SessionId) -> Result<SessionId> {
-        let messages = self.messages(id)?;
+    /// lineage of its own so the two go on apart: all of it, or only its
+    /// first `keep` messages.
+    pub fn fork(&self, id: &SessionId, keep: Option<usize>) -> Result<SessionId> {
+        let mut messages = self.messages(id)?;
+        if let Some(keep) = keep {
+            anyhow::ensure!(
+                keep <= messages.len(),
+                "the conversation holds only {} messages",
+                messages.len()
+            );
+            messages.truncate(keep);
+        }
         anyhow::ensure!(
             !messages.is_empty(),
             "nothing is saved in this conversation yet"
@@ -491,7 +513,7 @@ mod tests {
         let mut conversation = Conversation::from_messages([Message::user("first question")]);
         rig_memory::save(&sessions.store, original.as_str(), &mut conversation).unwrap();
 
-        let copy = sessions.fork(&original).unwrap();
+        let copy = sessions.fork(&original, None).unwrap();
         let mut copied = rig_memory::load(&sessions.store, copy.as_str()).unwrap();
         copied.push(Message::user("only in the copy"));
         rig_memory::save(&sessions.store, copy.as_str(), &mut copied).unwrap();
@@ -507,6 +529,36 @@ mod tests {
         assert!(sessions.messages(&original).unwrap().is_empty());
         assert!(!sessions.delete(&original).unwrap(), "already gone");
         assert_eq!(sessions.list().unwrap().len(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forks_and_rewinds_keep_the_first_messages() {
+        let dir = std::env::temp_dir().join(format!("hey-rewind-test-{}", std::process::id()));
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        let id: SessionId = "20260101-000000000".parse().unwrap();
+        let mut conversation = Conversation::from_messages([
+            Message::user("one"),
+            Message::assistant("two"),
+            Message::user("three"),
+            Message::assistant("four"),
+        ]);
+        rig_memory::save(&sessions.store, id.as_str(), &mut conversation).unwrap();
+
+        let copy = sessions.fork(&id, Some(2)).unwrap();
+        assert_eq!(sessions.messages(&copy).unwrap().len(), 2);
+        assert!(sessions.fork(&id, Some(9)).is_err());
+        assert!(sessions.fork(&id, Some(0)).is_err(), "nothing to copy");
+
+        sessions.rewind(&id, 2).unwrap();
+        assert_eq!(sessions.messages(&id).unwrap().len(), 2);
+        assert_eq!(
+            sessions.full_messages(&id).unwrap().len(),
+            4,
+            "what was cut stays in the log"
+        );
+        sessions.rewind(&id, 0).unwrap();
+        assert!(sessions.messages(&id).unwrap().is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

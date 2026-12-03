@@ -99,8 +99,25 @@ impl Backend {
     /// A new thread holding a copy of what `id` saved.
     pub async fn fork(&self, id: &SessionId) -> Result<SessionId> {
         match self {
-            Backend::Local(host) => host.fork(id),
+            Backend::Local(host) => host.fork(id, None),
             Backend::Remote(client, _) => client.fork(id).await,
+        }
+    }
+
+    /// A new thread holding a copy of the first `keep` messages `id` saved.
+    pub async fn fork_at(&self, id: &SessionId, keep: usize) -> Result<SessionId> {
+        match self {
+            Backend::Local(host) => host.fork(id, Some(keep)),
+            Backend::Remote(client, _) => client.fork_at(id, keep).await,
+        }
+    }
+
+    /// Takes thread `id` back to its first `keep` messages, leaving files
+    /// as they are.
+    pub async fn rewind(&self, id: &SessionId, keep: usize) -> Result<()> {
+        match self {
+            Backend::Local(host) => Ok(host.rewind(id, keep)?),
+            Backend::Remote(client, _) => client.rewind(id, keep).await,
         }
     }
 

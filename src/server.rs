@@ -58,6 +58,8 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .route("/v1/threads/{id}/viewed", post(viewed))
         .route("/v1/threads/{id}/archived", put(archive))
         .route("/v1/threads/{id}/fork", post(fork))
+        .route("/v1/threads/{id}/fork-at", post(fork_at))
+        .route("/v1/threads/{id}/rewind", post(rewind))
         .route("/v1/threads/{id}/plan", put(plan))
         .route("/v1/threads/{id}/approvals/{approval}", post(answer))
         .route("/v1/threads/{id}/calls/{call}", post(finish))
@@ -413,9 +415,34 @@ async fn fork(
     Path(id): Path<SessionId>,
 ) -> Reply<impl IntoResponse> {
     let copy = host
-        .fork(&id)
+        .fork(&id, None)
         .map_err(|error| Failure(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
     Ok(Json(copy))
+}
+
+/// A copy of the thread's first messages, as many as the body says.
+async fn fork_at(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(keep): Json<usize>,
+) -> Reply<impl IntoResponse> {
+    let copy = host
+        .fork(&id, Some(keep))
+        .map_err(|error| Failure(StatusCode::BAD_REQUEST, format!("{error:#}")))?;
+    Ok(Json(copy))
+}
+
+/// Takes the thread back to its first messages, as many as the body says.
+async fn rewind(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(keep): Json<usize>,
+) -> Reply<StatusCode> {
+    host.rewind(&id, keep).map_err(|error| match error {
+        ThreadError::Busy => Failure(StatusCode::CONFLICT, error.to_string()),
+        ThreadError::Other(_) => Failure(StatusCode::BAD_REQUEST, error.to_string()),
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn delete(State(host): State<Arc<Host>>, Path(id): Path<SessionId>) -> Reply<StatusCode> {
