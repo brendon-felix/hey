@@ -143,6 +143,20 @@ impl Run {
         self.id
     }
 
+    /// Whether a client on `machine` follows the run, so it can run calls
+    /// there, however late it joined.
+    pub fn followed_on(&self, machine: &str) -> bool {
+        lock(&self.calls).followed_on(machine)
+    }
+
+    /// The machines of the clients following the run now, sorted.
+    pub fn followed_machines(&self) -> Vec<String> {
+        let mut machines: Vec<String> = lock(&self.calls).followers.values().cloned().collect();
+        machines.sort();
+        machines.dedup();
+        machines
+    }
+
     pub fn running(&self) -> Running {
         Running {
             prompt: self.prompt.clone(),

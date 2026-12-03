@@ -71,7 +71,7 @@ impl Kit {
         let Some(lent) = &self.lent else {
             return (own, Arc::new(Routes::default()));
         };
-        let routes = Arc::new(Routes::new(&self.host, lent, &own));
+        let routes = Arc::new(Routes::new(&self.host, lent, &own).with_run(self.run.clone()));
         let mut tools: Vec<DynamicTool> = own
             .into_iter()
             .map(|tool| match routes.on.get(tool.name().as_str()) {
@@ -97,6 +97,11 @@ impl Kit {
             definition.description
         );
         let parameters = with_machine(definition.parameters, host, client);
+        // Later clients may join the conversation, so the machines are not
+        // fixed here: a call names one that follows it now.
+        let description = format!(
+            "{description} A machine of the user's that opens this conversation while it runs can be named too; a call naming one that is not following it fails and lists those that are."
+        );
         let (run, routes) = (self.run.clone(), routes.clone());
         let name = definition.name.clone();
         DynamicTool::new_with_context(
@@ -193,11 +198,23 @@ enum On {
 
 /// Which of an agent's tools run on the client, alone or as the call says.
 /// Every other runs on the host.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Routes {
     host: String,
     client: Option<String>,
     on: HashMap<String, On>,
+    /// The run, whose followers include clients that joined after it began.
+    run: Option<Arc<Run>>,
+}
+
+impl std::fmt::Debug for Routes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Routes")
+            .field("host", &self.host)
+            .field("client", &self.client)
+            .field("on", &self.on)
+            .finish()
+    }
 }
 
 impl Routes {
@@ -222,7 +239,27 @@ impl Routes {
             host: host.to_owned(),
             client: Some(lent.machine.clone()),
             on,
+            run: None,
         }
+    }
+
+    /// Has calls also reach clients that follow `run` from now on.
+    pub fn with_run(mut self, run: Arc<Run>) -> Self {
+        self.run = Some(run);
+        self
+    }
+
+    /// Every machine a call can name: the host, the client that began the
+    /// run, and those following it.
+    fn machines(&self) -> Vec<String> {
+        let mut machines = vec![self.host.clone()];
+        machines.extend(self.client.clone());
+        if let Some(run) = &self.run {
+            machines.extend(run.followed_machines());
+        }
+        let mut seen = std::collections::HashSet::new();
+        machines.retain(|machine| seen.insert(machine.clone()));
+        machines
     }
 
     /// Where a call to `tool` with `args` runs.
@@ -242,12 +279,21 @@ impl Routes {
             (Some(On::Either), Some(machine)) if Some(machine) == self.client.as_deref() => {
                 Ok(Target::Client(client()))
             }
+            // A client that joined after the run began.
+            (Some(On::Either), Some(machine))
+                if self.run.as_ref().is_some_and(|run| run.followed_on(machine)) =>
+            {
+                Ok(Target::Client(machine.to_owned()))
+            }
             // A call that leaves it out runs where the model runs.
             (Some(On::Either), None) => Ok(Target::Host),
             (Some(On::Either), Some(machine)) => Err(format!(
-                "no machine `{machine}`; `{ARG}` is `{}` or `{}`",
-                self.host,
-                client()
+                "no machine `{machine}` is following this conversation; `{ARG}` is one of: {}",
+                self.machines()
+                    .iter()
+                    .map(|machine| format!("`{machine}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
         }
     }
@@ -258,9 +304,8 @@ impl Routes {
 fn with_machine(mut parameters: Value, host: &str, client: &str) -> Value {
     let argument = json!({
         "type": "string",
-        "enum": [host, client],
         "description": format!(
-            "The machine it runs on: `{host}`, where you run (the default), or `{client}`, the user's machine."
+            "The machine it runs on: `{host}`, where you run (the default), or the name of a user's machine following this conversation, such as `{client}`."
         ),
     });
     if let Some(schema) = parameters.as_object_mut() {
@@ -360,10 +405,7 @@ mod tests {
             "fermi",
             "laptop",
         );
-        assert_eq!(
-            parameters["properties"]["machine"]["enum"],
-            json!(["fermi", "laptop"])
-        );
+        assert_eq!(parameters["properties"]["machine"]["type"], "string");
         assert_eq!(parameters["required"], json!(["path"]));
 
         let mut args = json!({ "path": "a", "machine": "laptop" });
