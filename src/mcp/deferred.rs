@@ -29,7 +29,64 @@ pub const RESOURCES: &str = "mcp_resources";
 pub const READ_RESOURCE: &str = "mcp_read_resource";
 
 /// Most tools one search gives back.
-const MAX_FOUND: usize = 8;
+pub const MAX_FOUND: usize = 4;
+pub const BUILTIN: &str = "builtin";
+
+/// Known same-machine equivalents; similar names alone do not imply overlap.
+pub fn preferred_builtin(server: &str, tool: &str) -> Option<&'static str> {
+    match (server, tool) {
+        ("nu", "evaluate") | ("macos", "Shell") => Some("shell"),
+        ("filesystem", "read_file" | "read_text_file") => Some("read"),
+        ("filesystem", "list_directory") => Some("list"),
+        ("filesystem", "write_file") => Some("write"),
+        ("filesystem", "edit_file") => Some("edit"),
+        ("filesystem", "move_file") => Some("move"),
+        _ => None,
+    }
+}
+
+/// Resolve the inner arguments used for dispatch, policy, and execution.
+pub fn builtin_call(args: &Value) -> Option<(&str, Value)> {
+    if args.get("server")?.as_str()? != BUILTIN {
+        return None;
+    }
+    let tool = args.get("tool")?.as_str()?;
+    let mut inner = args.get("arguments")?.as_object()?.clone();
+    // Use the same arguments for dispatch and execution. If supplied, the
+    // envelope machine wins; some host tools also take a machine of their own.
+    if let Some(machine) = args.get(crate::route::ARG) {
+        inner.insert(crate::route::ARG.to_owned(), machine.clone());
+    }
+    Some((tool, Value::Object(inner)))
+}
+
+pub fn resolved_builtin(tool: &str, args: &str) -> Option<(String, String)> {
+    if tool != CALL {
+        return None;
+    }
+    let args: Value = serde_json::from_str(args).ok()?;
+    let (tool, args) = builtin_call(&args)?;
+    Some((tool.to_owned(), args.to_string()))
+}
+
+/// Refuse the overlapping call before routing or asking, even if a model
+/// guesses a name instead of discovering it. Applies to older clients too.
+pub fn overlap(tool: &str, args: &str) -> Option<String> {
+    let parsed: Value;
+    let (server, tool) = if tool == CALL {
+        parsed = serde_json::from_str(args).ok()?;
+        (
+            parsed.get("server")?.as_str()?,
+            parsed.get("tool")?.as_str()?,
+        )
+    } else {
+        tool.strip_prefix("mcp__")?.split_once("__")?
+    };
+    let builtin = preferred_builtin(server, tool)?;
+    Some(format!(
+        "Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`."
+    ))
+}
 
 /// A server whose tools are deferred.
 pub struct Server {
@@ -53,7 +110,11 @@ pub fn called(tool: &str, args: &str) -> Option<String> {
     let args: Value = serde_json::from_str(args).ok()?;
     let server = args.get("server")?.as_str()?;
     let tool = args.get("tool")?.as_str()?;
-    Some(model_name(server, tool))
+    Some(if server == BUILTIN {
+        tool.to_owned()
+    } else {
+        model_name(server, tool)
+    })
 }
 
 impl Deferred {
@@ -69,8 +130,7 @@ impl Deferred {
         self.servers.iter().flat_map(|server| &server.tools)
     }
 
-    /// What the model is told of the deferred servers: each with what it is
-    /// for and its tools' names.
+    /// What the model is told of the deferred servers: only what each is for.
     pub fn preamble(&self) -> Option<String> {
         if self.is_empty() {
             return None;
@@ -79,17 +139,12 @@ impl Deferred {
             .servers
             .iter()
             .map(|server| {
-                let names: Vec<&str> = server.tools.iter().map(mcp_tool).collect();
                 let summary = server
                     .summary
                     .as_deref()
-                    .map(|summary| format!(" {summary}"))
-                    .unwrap_or_default();
-                format!(
-                    "\n- `{}`:{summary} Tools: {}.",
-                    server.name,
-                    names.join(", ")
-                )
+                    .unwrap_or("Use tool search to discover capabilities.");
+                let summary: String = summary.chars().take(180).collect();
+                format!("\n- `{}`: {summary}", server.name)
             })
             .collect();
         Some(format!(
@@ -99,7 +154,12 @@ impl Deferred {
     }
 
     /// The tools matching `query`, best first.
-    fn search(&self, query: &str, server: Option<&str>) -> Vec<(&str, &Tool)> {
+    fn search(
+        &self,
+        query: &str,
+        server: Option<&str>,
+        permissions: Option<&crate::permissions::Permissions>,
+    ) -> Vec<(&str, &Tool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut scored: Vec<(usize, &str, &Tool)> = self
             .servers
@@ -107,6 +167,13 @@ impl Deferred {
             .filter(|of| server.is_none_or(|server| of.name == server))
             .flat_map(|of| of.tools.iter().map(move |tool| (of.name.as_str(), tool)))
             .filter_map(|(server, tool)| {
+                if preferred_builtin(server, mcp_tool(tool)).is_some()
+                    || permissions.is_some_and(|p| {
+                        p.planning() || p.get(&tool.name) == crate::permissions::Permission::Deny
+                    })
+                {
+                    return None;
+                }
                 let name = mcp_tool(tool).to_lowercase();
                 let description = tool.tool.definition().description.to_lowercase();
                 let score: usize = words
@@ -170,10 +237,10 @@ fn text(args: &Value, key: &str) -> Option<String> {
 }
 
 /// `tool_search` and `mcp_call`, for `deferred`'s servers.
-pub fn tools(deferred: &Arc<Deferred>) -> Vec<DynamicTool> {
-    if deferred.is_empty() {
-        return Vec::new();
-    }
+pub fn tools(
+    deferred: &Arc<Deferred>,
+    permissions: Option<Arc<crate::permissions::Permissions>>,
+) -> Vec<DynamicTool> {
     let servers: Vec<&str> = deferred
         .servers
         .iter()
@@ -199,10 +266,11 @@ pub fn tools(deferred: &Arc<Deferred>) -> Vec<DynamicTool> {
             }),
             move |args| {
                 let deferred = deferred.clone();
+                let permissions = permissions.clone();
                 Box::pin(async move {
                     let query = text(&args, "query").unwrap_or_default();
                     let found: Vec<Value> = deferred
-                        .search(&query, text(&args, "server").as_deref())
+                        .search(&query, text(&args, "server").as_deref(), permissions.as_deref())
                         .into_iter()
                         .map(|(server, tool)| {
                             let ToolDefinition { description, parameters, .. } = tool.tool.definition();
@@ -241,6 +309,11 @@ pub fn tools(deferred: &Arc<Deferred>) -> Vec<DynamicTool> {
                     else {
                         return Err(invalid("`server` and `tool` are required"));
                     };
+                    if let Some(builtin) = preferred_builtin(&server, &tool) {
+                        return Err(invalid(format!(
+                            "Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`."
+                        )));
+                    }
                     let Some(found) = deferred.find(&server, &tool) else {
                         return Err(ToolExecutionError::new(
                             ToolErrorKind::NotFound,
@@ -356,7 +429,16 @@ pub fn resource_tools(servers: &Arc<[(String, McpConnection)]>) -> Vec<DynamicTo
 /// What the model is told of the deferred servers on the client's machine
 /// `machine`, `listed` being how that machine describes them.
 pub fn client_preamble(machine: &str, listed: &str) -> String {
-    format!("{listed}\nThe deferred servers above are on the user's machine `{machine}`.")
+    // A client from before stock deferral may still send full inventories.
+    let compact = listed
+        .lines()
+        .map(|line| {
+            line.split_once(" Tools: ")
+                .map_or(line, |(summary, _)| summary)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{compact}\nThe deferred servers above are on the user's machine `{machine}`.")
 }
 
 #[cfg(test)]
@@ -397,10 +479,10 @@ mod tests {
         let deferred = deferred();
         let preamble = deferred.preamble().unwrap();
         assert!(
-            preamble.contains("`web`: Scrapes pages. Tools: scrape, crawl."),
+            preamble.contains("`web`: Scrapes pages.") && !preamble.contains("crawl"),
             "{preamble}"
         );
-        let found = deferred.search("page markdown", None);
+        let found = deferred.search("page markdown", None, None);
         assert_eq!(
             found
                 .iter()
@@ -408,10 +490,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["scrape", "crawl"]
         );
-        assert!(deferred.search("nothing", None).is_empty());
-        assert!(deferred.search("", Some("other")).is_empty());
+        assert!(deferred.search("nothing", None, None).is_empty());
+        assert!(deferred.search("", Some("other"), None).is_empty());
+        let rules: crate::config::Tools =
+            toml::from_str("[permissions]\n\"mcp:web:scrape\" = \"deny\"").unwrap();
+        let permissions = crate::permissions::Permissions::resolve(
+            deferred
+                .tools()
+                .map(|tool| (tool.name.as_str(), &tool.origin)),
+            &rules,
+        );
+        let found = deferred.search("page", None, Some(&permissions));
+        assert_eq!(found.len(), 1);
+        assert_eq!(mcp_tool(found[0].1), "crawl");
 
-        let [search, call] = <[DynamicTool; 2]>::try_from(tools(&deferred)).ok().unwrap();
+        let [search, call] = <[DynamicTool; 2]>::try_from(tools(&deferred, None))
+            .ok()
+            .unwrap();
         let output = search.run(json!({ "query": "crawl" })).await.unwrap();
         assert_eq!(output.as_json().unwrap()[0]["tool"], "crawl");
         let output = call
@@ -426,11 +521,50 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn known_mcp_overlap_is_neither_discoverable_nor_callable() {
+        let deferred = Arc::new(Deferred::new(vec![Server {
+            name: "nu".into(),
+            summary: None,
+            tools: vec![
+                tool("nu", "evaluate", "run a command"),
+                tool("nu", "command_help", "describe a command"),
+            ],
+        }]));
+        let found = deferred.search("command", None, None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(mcp_tool(found[0].1), "command_help");
+        let [_, call] = <[DynamicTool; 2]>::try_from(tools(&deferred, None))
+            .ok()
+            .unwrap();
+        let error = call
+            .run(json!({"server":"nu","tool":"evaluate","arguments":{}}))
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("built-in `shell`"));
+        assert!(overlap("mcp__nu__evaluate", "{}").is_some());
+        assert!(
+            overlap(
+                CALL,
+                r#"{"server":"nu","tool":"evaluate","machine":"client"}"#
+            )
+            .is_some()
+        );
+    }
+
     #[test]
     fn a_call_is_permitted_as_the_tool_it_calls() {
         let args = r#"{"server": "web", "tool": "scrape", "arguments": {}}"#;
         assert_eq!(called(CALL, args).as_deref(), Some("mcp__web__scrape"));
         assert_eq!(called("read", args), None);
         assert_eq!(called(CALL, "{}"), None);
+        let args = r#"{"server":"builtin","tool":"delete","machine":"client","arguments":{"machine":"host","path":"x"}}"#;
+        let (tool, args) = resolved_builtin(CALL, args).unwrap();
+        assert_eq!(tool, "delete");
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"machine":"client","path":"x"})
+        );
+        assert!(!crate::permissions::plans_with(&tool));
     }
 }

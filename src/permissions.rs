@@ -314,11 +314,15 @@ impl<R: Reporter> AgentHook for Approval<R> {
         let Some(name) = event.tool_name() else {
             return DispatchAction::proceed();
         };
+        let args = event.tool_args().unwrap_or_default();
+        let resolved = crate::mcp::deferred::resolved_builtin(name, args);
+        let (name, args) = resolved
+            .as_ref()
+            .map_or((name, args), |(tool, args)| (tool.as_str(), args.as_str()));
         let admission = self.gate.admit(name).await;
         let action = {
             let _deciding = self.deciding.lock().await;
-            self.decide(name, event.tool_args().unwrap_or_default(), event.call_id)
-                .await
+            self.decide(name, args, event.call_id).await
         };
         // Only a call that runs keeps its admission: rig reports no outcome
         // for one stopped here, whose admission would keep the calls behind
@@ -363,6 +367,9 @@ impl<R: Reporter> Approval<R> {
             };
             self.reporter.emit(notice).await;
             return DispatchAction::skip(planning_refusal(name));
+        }
+        if let Some(message) = crate::mcp::deferred::overlap(name, args) {
+            return DispatchAction::skip(message);
         }
         match target {
             Ok(Target::Host) => {}

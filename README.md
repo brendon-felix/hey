@@ -690,19 +690,14 @@ headers = { Authorization = "Bearer ${FIRECRAWL_API_KEY}" }
 tools = ["firecrawl_search", "firecrawl_scrape"]
 ```
 
-Every tool a server offers is described to the model on every call; Firecrawl's 36 come to about
-21,000 tokens. `tools` offers only those named, and `deferred = true` none: the model is told the
-server's name, what it is for and its tools' names, looks up those it needs with `tool_search`,
-which gives their parameters, and calls them with `mcp_call`. A call through `mcp_call` asks as
-the tool it calls does, under `mcp:<server>:<tool>`. `[tools] defer_mcp_above = 40` defers every
-server once they offer more than 40 tools in all.
+Stock hey loads its common built-ins directly and discovers other built-ins and all MCP tools
+on demand. The model sees each MCP server's name and a short summary, not its inventory.
+`tool_search` returns a few relevant schemas, with built-ins first. `mcp_call` uses the called
+tool's own rules, including `mcp:<server>:<tool>` for MCP. Known MCP equivalents of built-ins
+(such as `nu:evaluate` for `shell`) cannot be used in place of the built-in.
 
-```toml
-[mcp_servers.firecrawl]
-url = "https://mcp.firecrawl.dev/v2/mcp"
-headers = { Authorization = "Bearer ${FIRECRAWL_API_KEY}" }
-deferred = true
-```
+A server's `tools` setting still limits which of its tools hey can discover. The legacy
+`deferred` and `[tools] defer_mcp_above` settings are accepted but no longer affect exposure.
 
 A server's prompts are commands: `/mcp:<server>:<prompt>`, or `/<server>:<prompt>`, followed by
 `key=value` arguments or text taken as the first, sends the prompt's text with what you typed.

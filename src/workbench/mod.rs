@@ -48,7 +48,7 @@ pub struct Workbench {
 
 /// What a conversation's calls here are allowed, and what they have seen.
 struct Lending {
-    permissions: Permissions,
+    permissions: Arc<Permissions>,
     /// Directories the user allowed for this conversation.
     granted: Mutex<Vec<PathBuf>>,
     /// Held while a directory is admitted, so calls that want the same one
@@ -143,9 +143,19 @@ impl Workbench {
                 _ = output.send(text.to_owned())
             })),
         );
-        let tool = self
+        let tools = self
             .toolbox
-            .tools(&lending.seen, place)
+            .tools(&lending.seen, place, Some(lending.permissions.clone()));
+        let tools = if call.tool == crate::mcp::deferred::SEARCH {
+            crate::stock::tools(
+                tools,
+                lending.permissions.clone(),
+                Arc::new(crate::route::Routes::default()),
+            )
+        } else {
+            tools
+        };
+        let tool = tools
             .into_iter()
             .find(|tool| tool.name().as_str() == call.tool)
             .ok_or_else(|| format!("`{}` has no tool `{}`", self.machine(), call.tool))?;
@@ -164,6 +174,9 @@ impl Workbench {
         reporter: &impl Reporter,
     ) -> Result<(), String> {
         let machine = self.machine();
+        if let Some(message) = crate::mcp::deferred::overlap(&call.tool, &call.args) {
+            return Err(message);
+        }
         let called = crate::mcp::deferred::called(&call.tool, &call.args);
         // `bash` is `shell`: one permission, one "always allow".
         let tool = crate::toolbox::canonical(called.as_deref().unwrap_or(&call.tool));
@@ -254,7 +267,7 @@ impl Workbench {
         let mut conversations = lock(&self.conversations);
         let lending = conversations.entry(thread.clone()).or_insert_with(|| {
             Arc::new(Lending {
-                permissions: self.permissions.fork(),
+                permissions: Arc::new(self.permissions.fork()),
                 granted: Mutex::default(),
                 admitting: tokio::sync::Mutex::default(),
                 seen: Seen::default(),

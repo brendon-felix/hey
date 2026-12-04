@@ -1043,7 +1043,8 @@ impl Host {
             turn: self.turn(id),
         };
         let kit_turn = kit.turn.clone();
-        let (tools, routes) = kit.tools(&thread.seen, Some(live), None);
+        let (mut tools, routes) =
+            kit.tools(&thread.seen, Some(live), None, thread.permissions.clone());
         let current = request
             .client
             .as_ref()
@@ -1060,6 +1061,91 @@ impl Host {
             thread.permissions.overlay(&project.tools);
         }
         let notes = &thread.notes;
+        use crate::toolbox::dynamic;
+        let context = Arc::new(control::Context {
+            host: this,
+            run: run.clone(),
+            thread: id.clone(),
+            notes: notes.clone(),
+            options: request.options.clone(),
+            surface: request.surface,
+            client: request.client.clone(),
+            turn: kit_turn,
+        });
+        tools.extend([
+            dynamic(compaction::Compact { run: run.clone() }),
+            dynamic(tools::Todos {
+                notes: notes.clone(),
+            }),
+            dynamic(tools::AskUser { run: run.clone() }),
+            dynamic(tools::ExitPlan {
+                run: run.clone(),
+                notes: notes.clone(),
+            }),
+            dynamic(control::Threads {
+                ctx: context.clone(),
+            }),
+            dynamic(control::ThreadMessage {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Undo {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Terminal {
+                ctx: context.clone(),
+            }),
+            dynamic(control::EnterPlan {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Goal {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Settings {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Catalog {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Subagents {
+                ctx: context.clone(),
+            }),
+            dynamic(control::Init { ctx: context }),
+            dynamic(crate::projects_tool::ProjectTool {
+                projects: self.projects.clone(),
+                run: run.clone(),
+                host: self.name.clone(),
+                client: current.as_ref().map(|(_, machine)| machine.clone()),
+                current: current.as_ref().map(|(name, _)| name.clone()),
+            }),
+        ]);
+        if let Some(client) = request
+            .client
+            .as_ref()
+            .filter(|client| client.lent.is_some())
+        {
+            tools.push(dynamic(wake::Resume {
+                wakes: self.wakes.clone(),
+                thread: id.clone(),
+                run: run.clone(),
+                client: client.clone(),
+                machine: client
+                    .lent
+                    .as_ref()
+                    .map(|lent| lent.machine.clone())
+                    .unwrap_or_default(),
+                options: request.options.clone(),
+                surface: request.surface,
+            }));
+        }
+        if conf.subagents {
+            tools.push(dynamic(self.spawn(&self.crew, id, thread, request, kit)));
+        }
+        if let Some(memory) = &conf.memory {
+            tools.push(dynamic(memory::Recall {
+                memory: memory.clone(),
+            }));
+        }
+        let tools = crate::stock::tools(tools, thread.permissions.clone(), routes.clone());
         let hooks = ToolHooks::new(self.scope(id), run.clone());
         let builder = agent::builder(
             model,
@@ -1071,6 +1157,7 @@ impl Host {
         )
         .name("hey")
         .preamble(system_prompt)
+        .append_preamble(crate::stock::GUIDANCE)
         .append_preamble(&setting.render());
         let builder = match &current {
             Some((name, machine)) => match self.projects.note(name, &self.name, machine) {
@@ -1114,95 +1201,9 @@ impl Host {
                 conf.max_turns,
                 Some(run.clone()),
             ))
-            .add_hook(crate::recovery::Recovery)
-            .tool(compaction::Compact { run: run.clone() })
-            .tool(tools::Todos {
-                notes: notes.clone(),
-            })
-            .tool(tools::AskUser { run: run.clone() })
-            .tool(tools::ExitPlan {
-                run: run.clone(),
-                notes: notes.clone(),
-            });
-        let context = Arc::new(control::Context {
-            host: this,
-            run: run.clone(),
-            thread: id.clone(),
-            notes: notes.clone(),
-            options: request.options.clone(),
-            surface: request.surface,
-            client: request.client.clone(),
-            turn: kit_turn,
-        });
-        builder = builder
-            .tool(control::Threads {
-                ctx: context.clone(),
-            })
-            .tool(control::ThreadMessage {
-                ctx: context.clone(),
-            })
-            .tool(control::Terminal {
-                ctx: context.clone(),
-            })
-            .tool(control::Undo {
-                ctx: context.clone(),
-            })
-            .tool(control::EnterPlan {
-                ctx: context.clone(),
-            })
-            .tool(control::Goal {
-                ctx: context.clone(),
-            })
-            .tool(control::Settings {
-                ctx: context.clone(),
-            })
-            .tool(control::Catalog {
-                ctx: context.clone(),
-            })
-            .tool(control::Subagents {
-                ctx: context.clone(),
-            })
-            .tool(control::Init { ctx: context });
-        let (current_name, client_machine) = match current {
-            Some((name, machine)) => (Some(name), Some(machine)),
-            None => (None, None),
-        };
-        builder = builder.tool(crate::projects_tool::ProjectTool {
-            projects: self.projects.clone(),
-            run: run.clone(),
-            host: self.name.clone(),
-            client: client_machine,
-            current: current_name,
-        });
-        if let Some(client) = request
-            .client
-            .as_ref()
-            .filter(|client| client.lent.is_some())
-        {
-            builder = builder.tool(wake::Resume {
-                wakes: self.wakes.clone(),
-                thread: id.clone(),
-                run: run.clone(),
-                client: client.clone(),
-                machine: client
-                    .lent
-                    .as_ref()
-                    .map(|lent| lent.machine.clone())
-                    .unwrap_or_default(),
-                options: request.options.clone(),
-                surface: request.surface,
-            });
-        }
-        if conf.subagents {
-            builder = builder.tool(self.spawn(&self.crew, id, thread, request, kit));
-        }
+            .add_hook(crate::recovery::Recovery);
         if let Some(deferred) = conf.toolbox.preamble() {
             builder = builder.append_preamble(&deferred);
-        }
-        if let Some(memory) = &conf.memory {
-            builder = builder.tool(memory::Recall {
-                memory: memory.clone(),
-            });
         }
         if let Some(instructions) = thread
             .instructions

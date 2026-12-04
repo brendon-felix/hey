@@ -239,10 +239,8 @@ default = "confirm"
 # which still works.
 result_bytes = 16384
 
-# Defer every MCP server's tools, as `deferred = true` does one's, once the
-# servers offer more than this many tools in all. Unset defers only the
-# servers that say so.
-# defer_mcp_above = 40
+# Stock hey discovers all MCP tools and less common built-ins on demand.
+# The old defer_mcp_above option is accepted but no longer has an effect.
 
 # Rules by tool. Built-in tools: read, list, search, write, edit, move, delete,
 # shell, spawn_process, process_output, process_list, process_kill, skill,
@@ -315,13 +313,10 @@ enabled = true
 # Servers that only offer an OAuth sign-in are not supported yet; give them an
 # API key through `headers`.
 #
-# Every tool a server offers is described to the model on every call, whether
-# or not it is used; `tools` offers only those named, by the server's names
-# for them. A name the server does not offer is reported as an error.
-#
-# `deferred = true` describes none of a server's tools: the model is told the
-# server's name, what it says it is for and its tools' names, looks up the
-# ones it needs with `tool_search`, and calls them with `mcp_call`.
+# The model sees the server's name and a short summary. It looks up the tools
+# it needs with `tool_search` and invokes them with `mcp_call`. `tools` limits
+# discovery to the named tools; names the server doesn't offer are errors.
+# The legacy `deferred` setting is accepted but no longer has an effect.
 #
 # A server's prompts are slash commands, `/mcp:<server>:<prompt>` or
 # `/<server>:<prompt>`, followed by `key=value` arguments, or text taken as
@@ -337,7 +332,6 @@ enabled = true
 # url = "https://example.com/mcp"
 # headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
 # tools = ["search", "fetch"]
-# deferred = true
 
 # Remote hosts, keyed by name: machines running `hey --serve`. With a remote,
 # the agent runs there, with that machine's model keys, tools, MCP servers,

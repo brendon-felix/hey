@@ -49,8 +49,6 @@ pub struct Connected {
     pub prompts: Vec<Prompt>,
     /// Whether it lists resources the model may read.
     pub resources: bool,
-    /// Whether its tools are left out of what the model is told.
-    pub deferred: bool,
     pub connection: McpConnection,
 }
 
@@ -161,7 +159,6 @@ async fn finish(server: &str, config: &McpServer, connection: McpConnection) -> 
         summary: summary.as_deref().and_then(first_line),
         prompts,
         resources: capabilities.is_some_and(|capabilities| capabilities.resources.is_some()),
-        deferred: config.deferred,
         connection,
     })
 }

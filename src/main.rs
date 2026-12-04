@@ -50,6 +50,7 @@ mod sh;
 mod shell_guard;
 mod skills;
 mod steer;
+mod stock;
 mod subagents;
 mod sync;
 mod table;

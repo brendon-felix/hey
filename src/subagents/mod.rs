@@ -217,7 +217,12 @@ impl Crew {
             agent: turn.agent.clone(),
             label: turn.label.to_owned(),
         };
-        let (mut tools, routes) = kit.tools(&team.seen(turn.agent), None, Some(tag));
+        let (mut tools, routes) = kit.tools(
+            &team.seen(turn.agent),
+            None,
+            Some(tag),
+            team.permissions.clone(),
+        );
         if let Some(kind) = turn.kind {
             tools.retain(|tool| kind.allows(tool.name()));
         }
@@ -229,7 +234,7 @@ impl Crew {
         let prompt = turn.kind.map_or(PROMPT, |kind| kind.prompt.as_str());
         let builder = agent::builder(
             model,
-            tools,
+            crate::stock::tools(tools, team.permissions.clone(), routes.clone()),
             routes,
             team.permissions.clone(),
             Arc::new(reporter),

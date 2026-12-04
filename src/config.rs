@@ -654,7 +654,7 @@ pub struct Tools {
     /// model reads.
     #[serde(alias = "mcp_result_bytes")]
     pub result_bytes: usize,
-    /// Defer every MCP server's tools once they number more than this.
+    /// Legacy setting, accepted for compatibility. Stock hey always defers MCP.
     pub defer_mcp_above: Option<usize>,
 }
 

@@ -94,7 +94,6 @@ struct Mcp {
 /// What the MCP servers that connected offer.
 #[derive(Default)]
 struct Connected {
-    tools: Vec<mcp::Tool>,
     deferred: Arc<Deferred>,
     /// The servers that list resources, by name.
     resources: Arc<[(String, McpConnection)]>,
@@ -149,19 +148,9 @@ impl Mcp {
         self.pending.send_replace(self.names.len() - outcomes.len());
     }
 
-    /// What `outcomes` offer: a server's tools are deferred when its config
-    /// says so, or all are once they number more than `defer_mcp_above`.
+    /// Stock hey discovers MCP tools on demand, even on small servers.
     fn offer(&self, outcomes: &BTreeMap<String, Result<mcp::Connected, String>>) -> Connected {
         let mut connected = Connected::default();
-        let total: usize = outcomes
-            .values()
-            .filter_map(|outcome| outcome.as_ref().ok())
-            .map(|server| server.tools.len())
-            .sum();
-        let defer_all = self
-            .tools
-            .defer_mcp_above
-            .is_some_and(|above| total > above);
         let mut deferred_servers = Vec::new();
         let mut resources = Vec::new();
         for name in &self.names {
@@ -179,15 +168,12 @@ impl Mcp {
                     pending: false,
                 },
                 Some(Ok(offered)) => {
-                    let deferred = defer_all || offered.deferred;
-                    if deferred {
+                    if !offered.tools.is_empty() {
                         deferred_servers.push(deferred::Server {
                             name: name.clone(),
                             summary: offered.summary.clone(),
                             tools: offered.tools.clone(),
                         });
-                    } else {
-                        connected.tools.extend(offered.tools.iter().cloned());
                     }
                     if offered.resources {
                         resources.push((name.clone(), offered.connection.clone()));
@@ -198,7 +184,7 @@ impl Mcp {
                         .push((name.clone(), offered.connection.clone()));
                     ServerReport {
                         name: name.clone(),
-                        deferred,
+                        deferred: true,
                         tools: Ok(offered.tools.len()),
                         pending: false,
                     }
@@ -224,14 +210,13 @@ fn origins(web: &Web, connected: &Connected) -> Vec<(String, Origin)> {
     let builtin = builtin.map(|name| (name.to_owned(), Origin::Builtin));
     let stand_ins = [deferred::SEARCH, deferred::CALL]
         .into_iter()
-        .filter(|_| !connected.deferred.is_empty())
         .chain(
             [deferred::RESOURCES, deferred::READ_RESOURCE]
                 .into_iter()
                 .filter(|_| !connected.resources.is_empty()),
         )
         .map(|name| (name.to_owned(), Origin::Builtin));
-    let mcp = connected.tools.iter().chain(connected.deferred.tools());
+    let mcp = connected.deferred.tools();
     let mcp = mcp.map(|tool| (tool.name.clone(), tool.origin.clone()));
     builtin.chain(stand_ins).chain(mcp).collect()
 }
@@ -281,9 +266,21 @@ impl Toolbox {
         });
         mcp.publish(&BTreeMap::new());
         for (name, server) in &config.mcp_servers {
+            if server.deferred {
+                tracing::debug!(
+                    server = name,
+                    "ignoring legacy MCP deferred setting; stock hey always defers MCP tools"
+                );
+            }
             let (mcp, name, server) = (mcp.clone(), name.clone(), server.clone());
             tokio::spawn(async move {
-                let outcome = mcp::connect_one(&name, &server).await;
+                let outcome = if name == deferred::BUILTIN {
+                    Err(anyhow::anyhow!(
+                        "`{name}` is reserved for hey's built-in tools"
+                    ))
+                } else {
+                    mcp::connect_one(&name, &server).await
+                };
                 mcp.done(&name, outcome);
             });
         }
@@ -337,7 +334,12 @@ impl Toolbox {
     /// The tools of one agent working in `place`. `edit` and `write` refuse
     /// to clobber a file changed since `read` saw it, which takes all three
     /// sharing what was `seen`.
-    pub fn tools(&self, seen: &Seen, place: Place) -> Vec<DynamicTool> {
+    pub fn tools(
+        &self,
+        seen: &Seen,
+        place: Place,
+        permissions: Option<Arc<Permissions>>,
+    ) -> Vec<DynamicTool> {
         let Place {
             workspace,
             base,
@@ -415,21 +417,15 @@ impl Toolbox {
         ];
         let search = self.web.search().map(dynamic);
         let connected = self.mcp.snapshot();
-        let mcp = connected.tools.iter().map(|tool| tool.tool.clone());
-        let stand_ins = deferred::tools(&connected.deferred)
+        let stand_ins = deferred::tools(&connected.deferred, permissions)
             .into_iter()
             .chain(deferred::resource_tools(&connected.resources));
-        builtin
-            .into_iter()
-            .chain(search)
-            .chain(mcp)
-            .chain(stand_ins)
-            .collect()
+        builtin.into_iter().chain(search).chain(stand_ins).collect()
     }
 
     /// What each tool is, as an agent elsewhere is told of it.
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        self.tools(&Seen::default(), Place::here(None))
+        self.tools(&Seen::default(), Place::here(None), None)
             .iter()
             .map(DynamicTool::definition)
             .collect()

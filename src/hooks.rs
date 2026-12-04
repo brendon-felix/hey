@@ -306,7 +306,14 @@ impl AgentHook for ToolHooks {
         else {
             return DispatchAction::proceed();
         };
-        let fields = json!({ "tool_name": name, "tool_input": args(event.tool_args()) });
+        let resolved =
+            crate::mcp::deferred::resolved_builtin(name, event.tool_args().unwrap_or_default());
+        let (name, input) = resolved
+            .as_ref()
+            .map_or((name, event.tool_args()), |(name, input)| {
+                (name.as_str(), Some(input.as_str()))
+            });
+        let fields = json!({ "tool_name": name, "tool_input": args(input) });
         let verdict = self
             .scope
             .fire(HookEvent::PreToolUse, Some(name), fields)
@@ -344,9 +351,16 @@ impl AgentHook for ToolHooks {
             .iter()
             .filter_map(ToolResultContent::as_text)
             .collect();
+        let resolved =
+            crate::mcp::deferred::resolved_builtin(name, event.tool_args().unwrap_or_default());
+        let (name, input) = resolved
+            .as_ref()
+            .map_or((name, event.tool_args()), |(name, input)| {
+                (name.as_str(), Some(input.as_str()))
+            });
         let fields = json!({
             "tool_name": name,
-            "tool_input": args(event.tool_args()),
+            "tool_input": args(input),
             "tool_response": response.join("\n"),
             "is_error": result.error().is_some(),
         });

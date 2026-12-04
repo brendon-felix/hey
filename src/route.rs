@@ -53,8 +53,11 @@ impl Kit {
         seen: &Seen,
         live: Option<Live>,
         tag: Option<Tag>,
+        permissions: Arc<crate::permissions::Permissions>,
     ) -> (Vec<DynamicTool>, Arc<Routes>) {
-        let own = self.toolbox.tools(seen, Place::here(live));
+        let own = self
+            .toolbox
+            .tools(seen, Place::here(live), Some(permissions));
         let own: Vec<DynamicTool> = match &self.turn {
             None => own,
             Some(turn) => own
@@ -260,6 +263,10 @@ impl Routes {
         let mut seen = std::collections::HashSet::new();
         machines.retain(|machine| seen.insert(machine.clone()));
         machines
+    }
+
+    pub fn routable(&self, tool: &str) -> bool {
+        self.on.contains_key(tool)
     }
 
     /// Where a call to `tool` with `args` runs.
