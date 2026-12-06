@@ -23,8 +23,9 @@ copies match, keeps a copy on this host, and manages the host's project registry
 `/projects` does. `list` gives every project the host knows; `where` lists one's places; `status` \
 reports each copy's branch, HEAD and uncommitted changes and whether they match (it does not \
 fetch); `adopt` asks the user whether this host may keep a copy of a project that has none, and \
-clones it from its git remote if they agree; `record` notes a copy you made in `path` on \
-`machine`, as the `project-sync` skill describes for a project with no remote; `forget_location` \
+clones it from its git remote, or seeds native Git sync from the connected client if there is \
+no origin; `start_task` makes a separate `hey/<topic>` worktree from the latest native sync base; \
+`record` notes a copy you made in `path` on `machine`; `forget_location` \
 drops a recorded place (`machine`); `merge` folds the duplicate `project` into `into`; `host_copy` sets whether this host may keep a copy \
 (`consent`: `unasked`, `granted` or `never`), which the user decides, so use it only when they \
 asked; `set_tool` sets the permission (`allow`, `confirm` or `deny`) of a `tool` while working on \
@@ -37,8 +38,8 @@ pub struct ProjectTool {
     pub run: Arc<Run>,
     pub host: String,
     /// The remote client's machine, when it lends tools.
-    #[allow(dead_code)]
     pub client: Option<String>,
+    pub client_project: Option<projects::ProjectInfo>,
     /// The project the run's client works in, as the registry names it.
     pub current: Option<String>,
 }
@@ -50,6 +51,7 @@ pub enum Action {
     Where,
     Status,
     Adopt,
+    StartTask,
     Record,
     ForgetLocation,
     HostCopy,
@@ -65,6 +67,9 @@ pub struct Args {
     /// The project's name; the one the user works in when left out.
     #[serde(default)]
     pub project: Option<String>,
+    /// For `start_task`: a unique short task topic, without the `hey/` prefix.
+    #[serde(default)]
+    pub topic: Option<String>,
     /// For `record`, `forget_location`: the machine the copy is on.
     #[serde(default)]
     pub machine: Option<String>,
@@ -144,6 +149,15 @@ impl ProjectTool {
             [_] if project.locations.len() == 1 => out.push_str("only one copy exists\n"),
             _ => {}
         }
+        if let (Some(source), Some(path)) = (project.native, project.locations.get(&self.host)) {
+            let path = std::path::PathBuf::from(path);
+            let warnings = tokio::task::spawn_blocking(move || crate::project_sync::overlap(&path, &source)).await;
+            match warnings {
+                Ok(Ok(warnings)) => for warning in warnings { out.push_str(&format!("- possible conflict: {warning}\n")); },
+                Ok(Err(error)) => out.push_str(&format!("- could not check for overlap: {error:#}\n")),
+                Err(error) => out.push_str(&format!("- could not check for overlap: {error}\n")),
+            }
+        }
         Ok(out)
     }
 
@@ -164,15 +178,20 @@ impl ProjectTool {
             Consent::Granted => {}
             Consent::Unasked => {
                 let target = self.projects.clone_dir(name);
+                let details = if project.remote.is_none() {
+                    "This shares the current branch's committed history, including files deleted in later commits. Uncommitted files stay on your machine."
+                } else {
+                    "Changes will be synced back through git."
+                };
                 let ask = Ask::Question {
                     question: format!(
                         "May I keep a copy of `{name}` on {} ({}), so I can work on it while \
-                         your machine is away? Changes will be synced back through git.",
+                         your machine is away? {details}",
                         self.host,
                         target.display()
                     ),
                     choices: vec![
-                        "Yes, clone it".into(),
+                        "Yes, make a host copy".into(),
                         "Not now".into(),
                         "Never for this project".into(),
                     ],
@@ -191,11 +210,26 @@ impl ProjectTool {
             }
         }
         let Some(remote) = project.remote.clone() else {
-            return Ok(format!(
-                "The user agreed to a host copy of `{name}`, but it has no git remote. Follow \
-                 the no-remote section of the `{}` skill, then `record` the copy.",
-                projects::SKILL
-            ));
+            let client = self.client.as_deref().ok_or_else(|| failed(
+                "Connect a hey client from this repository to seed it without a git remote",
+            ))?;
+            let info = self.client_project.as_ref().ok_or_else(|| failed(
+                "Open hey in the repository to approve native adoption",
+            ))?;
+            self.projects.begin_native(name, client, info).map_err(|error| failed(format!("{error:#}")))?;
+            // The client loop notices the newly approved source without a shell call.
+            let seeded = async {
+                loop {
+                    if let Some(path) = self.projects.get(name).and_then(|p| p.locations.get(&self.host).cloned()) {
+                        return path;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            };
+            return Ok(match tokio::time::timeout(crate::project_sync::INTERVAL * 2, seeded).await {
+                Ok(path) => format!("seeded `{name}` at {path} on {}; start `hey/<task>` from its `hey-source` tracking ref", self.host),
+                Err(_) => format!("Native Git adoption for `{name}` is pending. Keep the updated client open in that repository until the first bundle imports; check `project status` before using the host copy."),
+            });
         };
         let target = self.projects.clone_dir(name);
         let mut command = tokio::process::Command::new("git");
@@ -400,6 +434,20 @@ impl Tool for ProjectTool {
             }
             Action::Status => self.status(&self.name(&args)?).await,
             Action::Adopt => self.adopt(&self.name(&args)?).await,
+            Action::StartTask => {
+                let name = self.name(&args)?;
+                let topic = args.topic.ok_or_else(|| failed("name a unique `topic`"))?;
+                let projects = self.projects.clone();
+                let host = self.host.clone();
+                tokio::task::spawn_blocking(move || {
+                    let source = projects.get(&name).and_then(|p| p.native)
+                        .ok_or_else(|| failed("this project does not use native Git sync"))?;
+                    let server = crate::project_sync::Server { projects: &projects, machine: &host };
+                    let (path, base) = server.start_task(&name, &source.machine, &topic)
+                        .map_err(|error| failed(format!("{error:#}")))?;
+                    Ok(format!("Started `hey/{topic}` at {} from synced base {base}. Work and commit there; the client sees commits automatically.", path.display()))
+                }).await.map_err(|error| failed(error.to_string()))?
+            }
             Action::Record => {
                 let name = self.name(&args)?;
                 let (Some(machine), Some(path)) = (args.machine, args.path) else {

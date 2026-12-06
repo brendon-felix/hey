@@ -36,6 +36,7 @@ mod permissions;
 mod preamble;
 mod processes;
 mod program_status;
+mod project_sync;
 mod projects;
 mod projects_tool;
 mod protocol;
@@ -444,6 +445,7 @@ async fn connect(remote: Option<&str>, config: &Config) -> Result<Backend> {
             let workbench = Workbench::new(config)?;
             let machine = Machine::here(config.file.as_deref());
             let client = Client::connect(name, remote, machine, workbench.lent()).await?;
+            client.spawn_project_sync();
             if !config.sync.paths.is_empty() {
                 let entries = sync::entries(&config.sync.paths)?;
                 sync::spawn(client.clone(), entries, config.sync.interval());

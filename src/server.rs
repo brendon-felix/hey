@@ -75,6 +75,12 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         )
         .route("/v1/projects", get(projects))
         .route(
+            "/v1/projects/{name}/git",
+            get(project_git_tips).post(project_git_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(crate::project_sync::MAX_BUNDLE)),
+        )
+        .route("/v1/projects/{name}/git/task", get(project_git_download))
+        .route(
             "/v1/projects/{name}",
             put(change_project).delete(remove_project),
         )
@@ -554,6 +560,50 @@ async fn revise(
 ) -> Reply<StatusCode> {
     host.revise(&revision)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn project_git_tips(
+    State(host): State<Arc<Host>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Reply<Json<crate::project_sync::Tips>> {
+    let source = syncing(&headers)?;
+    tokio::task::spawn_blocking(move || host.project_sync().tips(&name, &source))
+        .await.map_err(anyhow::Error::from)?.map(Json).map_err(refused)
+}
+
+async fn project_git_upload(
+    State(host): State<Arc<Host>>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    bytes: axum::body::Bytes,
+) -> Reply<StatusCode> {
+    let source = syncing(&headers)?;
+    tokio::task::spawn_blocking(move || host.project_sync().receive(&name, &source, &bytes))
+        .await.map_err(anyhow::Error::from)?.map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ProjectTask {
+    topic: String,
+    have: Option<String>,
+}
+
+async fn project_git_download(
+    State(host): State<Arc<Host>>,
+    Path(name): Path<String>,
+    Query(task): Query<ProjectTask>,
+    headers: HeaderMap,
+) -> Reply<Response> {
+    let source = syncing(&headers)?;
+    let bytes = tokio::task::spawn_blocking(move || {
+        host.project_sync().send(&name, &source, &task.topic, task.have.as_deref())
+    }).await.map_err(anyhow::Error::from)?.map_err(refused)?;
+    Ok(match bytes {
+        Some(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
 }
 
 async fn projects(State(host): State<Arc<Host>>) -> impl IntoResponse {

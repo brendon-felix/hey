@@ -9,7 +9,24 @@ The agent normally works on the host's copy of a project. The user's machine
 holds another. Git is how they are kept alike. This skill is the policy; edit
 it to change how hey behaves. Start with `project` `status`.
 
-## Decide first
+## Projects using native Git sync
+
+For a no-origin Git repository, start hey in the client repo and use `project`
+`adopt` with the user's approval. Wait for the seed bundle to import. If the
+project already uses native sync, use this workflow **instead of** the remote
+and folder-copy instructions below:
+
+1. Call `project` `start_task` with a unique `topic`. Work in the returned
+   worktree on `hey/<topic>`, based on the latest client commit the host has.
+2. Commit finished, tested checkpoints (subject to the review and secrets rules
+   below). Do not push: hey delivers them as `refs/remotes/hey/<topic>` when the
+   client is online. Don't amend or rebase a published task branch.
+3. Check `project` `status` before reporting a task ready. Overlapping paths
+   are a warning, not proof of a conflict. Never automatically merge into the
+   client's base branch or modify its working tree. Have the user integrate the
+   task branch once it is ready.
+
+## Decide first (shared remotes and manually managed copies)
 
 1. **Is the client connected?** `status` shows `unreachable` for a copy on a
    machine that is away. If so, do not sync now: commit locally if the rules
@@ -49,9 +66,8 @@ Never use `--force`, `reset --hard` or `clean` on a copy you did not create.
 
 ## A project with no git remote
 
-`project` `status` shows no `git remote`. The host copy was made, or must be
-made, without a shared remote. Decide in this order, and tell the user which
-you chose:
+Use native adoption first. If it is unavailable (for example the client has
+an older hey), these are manual alternatives. Tell the user which you chose:
 
 1. **Ask for a remote.** Often best: suggest the user create one, then
    `git remote add origin <url>` on the client and `record` the project again.

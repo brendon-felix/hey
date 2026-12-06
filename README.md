@@ -748,6 +748,30 @@ whose `SKILL.md` breaks the spec, such as a `name` that is not lowercase-hyphena
 from its folder's, is not loaded; `/skills` lists the skills and why any did not load. With a
 remote, skills are the host's, from where `hey --serve` runs, and subagents have the same.
 
+## Working on Git projects without a remote
+
+Open an updated hey client from the repository, on the branch that hey should
+use as its base, and ask hey to adopt the project. After you approve the host
+copy, the client sends the committed base branch over the existing authenticated
+hey connection. No GitHub account, SSH setup, or `[sync]` entry is needed. The
+client and server both need a version with native Git sync.
+
+The host can keep working when the client goes offline. New tasks use a separate
+`hey/<topic>` worktree from the latest base the host has received. While a
+client is open in the original repo, it exchanges commits on connection and
+then periodically (normally every five seconds), retrying after interruptions.
+Your original branch remains yours to edit; host commits appear as `hey/<topic>`
+remote-tracking refs. For example, inspect a task with
+`git log HEAD..hey/<topic>` and integrate it when you're ready.
+
+Sync never copies uncommitted changes, merges branches, propagates branch
+deletions, or overwrites a non-fast-forward tracking ref. `project status` can
+flag paths changed by both sides; a shared path isn't necessarily a merge
+conflict. Native sync uses one pinned client repository and base branch, and
+individual transfers are capped at 64 MiB. Adoption shares the base branch's
+reachable history, including files deleted in later commits. Repositories with
+an `origin` still use their Git remote, and `[sync]` remains one-way file sync.
+
 ## Project instructions
 
 `hey` gives the model the [AGENTS.md](https://agents.md) files other agents share, which tell it

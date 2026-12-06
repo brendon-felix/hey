@@ -916,6 +916,10 @@ impl Host {
         self.conf().toolbox.prompts()
     }
 
+    pub fn project_sync(&self) -> crate::project_sync::Server<'_> {
+        crate::project_sync::Server { projects: &self.projects, machine: self.name() }
+    }
+
     /// Every project the host knows, by name.
     pub fn projects(&self) -> std::collections::BTreeMap<String, crate::projects::Project> {
         self.projects.all()
@@ -1115,6 +1119,7 @@ impl Host {
                 run: run.clone(),
                 host: self.name.clone(),
                 client: current.as_ref().map(|(_, machine)| machine.clone()),
+                client_project: request.client.as_ref().and_then(|client| client.project.clone()),
                 current: current.as_ref().map(|(name, _)| name.clone()),
             }),
         ]);

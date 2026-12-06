@@ -60,6 +60,9 @@ pub struct Project {
     pub branch: Option<String>,
     #[serde(default)]
     pub host_copy: Consent,
+    /// A consented source for native Git exchange, independent of [sync].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::project_sync::Source>,
     /// Where the project lives, by machine name.
     #[serde(default)]
     pub locations: BTreeMap<String, String>,
@@ -280,7 +283,8 @@ impl Projects {
             let base = remote
                 .as_deref()
                 .and_then(|remote| remote.rsplit('/').next())
-                .or_else(|| Path::new(&info.root).file_name()?.to_str())
+                // A Windows client can register a path with a Unix host.
+                .or_else(|| info.root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
                 .filter(|base| !base.is_empty())
                 .unwrap_or("project")
                 .to_owned();
@@ -346,6 +350,45 @@ impl Projects {
         Ok(true)
     }
 
+    /// Pin native sync to the registered client path and its selected base branch.
+    pub fn begin_native(&self, name: &str, machine: &str, info: &ProjectInfo) -> Result<()> {
+        crate::project_sync::check_name(name)?;
+        let mut registry = self.lock();
+        let project = registry.projects.get_mut(name).context("unknown project")?;
+        anyhow::ensure!(project.remote.is_none() && info.remote.is_none() && project.host_copy == Consent::Granted, "native sync requires a no-origin project and host-copy consent");
+        anyhow::ensure!(project.locations.get(machine) == Some(&info.root), "adopt from the registered client repository");
+        if let Some(existing) = &project.native {
+            anyhow::ensure!(existing.machine == machine && existing.root == info.root, "native sync is already pinned to another source");
+            return Ok(());
+        }
+        let branch = info.branch.as_ref().context("project needs a checked-out base branch with a commit")?;
+        project.native = Some(crate::project_sync::Source { machine: machine.into(), root: info.root.clone(), branch: branch.clone() });
+        if let Err(error) = self.save(&registry) {
+            registry.projects.get_mut(name).expect("project locked").native = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Publish a fully seeded checkout, provided the original authorization still holds.
+    pub fn finish_native(&self, name: &str, host: &str, source: &crate::project_sync::Source, staged: &Path) -> Result<()> {
+        let mut registry = self.lock();
+        let project = registry.projects.get_mut(name).context("unknown project")?;
+        anyhow::ensure!(project.host_copy == Consent::Granted && project.native.as_ref() == Some(source)
+            && project.remote.is_none() && project.locations.get(&source.machine) == Some(&source.root)
+            && !project.locations.contains_key(host), "native project adoption changed while seeding");
+        let target = self.clone_dir(name);
+        anyhow::ensure!(matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == ErrorKind::NotFound), "project directory already exists: {}", target.display());
+        fs::rename(staged, &target).context("cannot publish the seeded checkout")?;
+        project.locations.insert(host.to_owned(), target.display().to_string());
+        if let Err(error) = self.save(&registry) {
+            registry.projects.get_mut(name).expect("project locked").locations.remove(host);
+            let _ = fs::rename(&target, staged);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Notes for the model on the project a client works in, as of now.
     pub fn note(&self, name: &str, host: &str, client: &str) -> Option<String> {
         let project = self.get(name)?;
@@ -377,6 +420,25 @@ impl Projects {
                  host any other way without that. If they decline for now, go on with the \
                  request and do not ask again in this conversation.\n"
             )),
+        }
+        if let Some(source) = &project.native
+            && project.host_copy == Consent::Granted
+            && project.remote.is_none()
+            && project.locations.get(&source.machine) == Some(&source.root)
+        {
+            if at(host).is_some() {
+                text.push_str(&format!(
+                    "Native Git sync exchanges commits, not working files. Before new work, use the latest \
+                     `{}` tracking ref by calling `{TOOL}` with `start_task` and a unique `topic`. Work in \
+                     the returned worktree, not the shared checkout. Commit coherent checkpoints on \
+                     that branch for automatic delivery to the client; do not push, rewrite a published \
+                     task branch, or merge into the client's branch. Check `{TOOL}` `status` for overlapping \
+                     client changes before reporting a task ready.\n",
+                    format_args!("{}{}", crate::project_sync::SOURCE_REFS, source.branch),
+                ));
+            } else {
+                text.push_str("Native adoption is pending. The client must stay connected from this repository until the first Git bundle imports; do not use the host checkout until it is registered.\n");
+            }
         }
         Some(text)
     }

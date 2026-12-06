@@ -494,6 +494,66 @@ impl Client {
         Ok(url)
     }
 
+    pub fn spawn_project_sync(&self) {
+        if let (Some(info), Some(lent)) = (&self.info.project, &self.info.lent)
+            && info.remote.is_none()
+        {
+            crate::project_sync::spawn(self.clone(), lent.machine.clone(), info.clone());
+        }
+    }
+
+    fn project_git_url(&self, name: &str, task: bool) -> Result<Url> {
+        let mut url = self.project_url(name)?;
+        let mut path = url
+            .path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("the host's address cannot hold a path"))?;
+        path.push("git");
+        if task {
+            path.push("task");
+        }
+        drop(path);
+        Ok(url)
+    }
+
+    pub async fn project_sync_tips(&self, name: &str) -> Result<crate::project_sync::Tips> {
+        self.json(self.http.get(self.project_git_url(name, false)?))
+            .await
+    }
+
+    pub async fn project_sync_upload(&self, name: &str, bundle: Vec<u8>) -> Result<()> {
+        self.ok(self.http.post(self.project_git_url(name, false)?).body(bundle))
+            .await
+            .map(drop)
+    }
+
+    pub async fn project_sync_download(
+        &self,
+        name: &str,
+        topic: &str,
+        have: Option<&str>,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut request = self
+            .http
+            .get(self.project_git_url(name, true)?)
+            .query(&[("topic", topic)]);
+        if let Some(have) = have {
+            request = request.query(&[("have", have)]);
+        }
+        let mut response = self.ok(request).await?;
+        if response.status() == StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            anyhow::ensure!(
+                bytes.len() + chunk.len() <= crate::project_sync::MAX_BUNDLE,
+                "Git bundle exceeds the download limit"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Some(bytes))
+    }
+
     pub async fn change_project(
         &self,
         name: &str,
