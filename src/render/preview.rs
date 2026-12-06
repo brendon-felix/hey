@@ -23,8 +23,8 @@ pub enum Source {
     Command,
     /// The model's reasoning, wrapped: its latest rows.
     Reasoning,
-    /// What subagents do: their latest steps.
-    Agents,
+    /// What one subagent does: its latest steps.
+    Agent,
     /// The lines a call to `write` or `edit` removes and adds, marked `-`
     /// and `+`: the first of them.
     Changes,
@@ -126,7 +126,7 @@ impl Preview {
     fn left_out(&self) -> String {
         let more = match self.source {
             Source::Command | Source::Changes | Source::Returned => self.total - self.lines.len(),
-            Source::Reasoning | Source::Agents => 0,
+            Source::Reasoning | Source::Agent => 0,
         };
         match more {
             0 => String::new(),
@@ -155,11 +155,10 @@ impl Preview {
                     _ => change(&line, width),
                 })
                 .collect(),
-            Source::Command | Source::Returned => lines
+            Source::Command | Source::Returned | Source::Agent => lines
                 .map(|line| Row::new(&[(&clip(&line, width), Style::new())]))
                 .collect(),
             Source::Changes => lines.map(|line| change(&line, width)).collect(),
-            Source::Agents => lines.map(|line| step(&line, width)).collect(),
             Source::Reasoning => lines
                 .filter(|line| !blank(line))
                 .flat_map(|line| reasoning(&line, width))
@@ -181,16 +180,6 @@ fn change(line: &str, width: usize) -> Row {
         _ => Style::new(),
     };
     Row::new(&[(&clip(line, width), style)])
-}
-
-/// A subagent's step, its label muted, as [`super::agent_step`] puts it.
-fn step(line: &str, width: usize) -> Row {
-    let line = clip(line, width);
-    let muted = Style::new().fg(palette().muted.into());
-    match line.split_once(" › ") {
-        Some((label, step)) => Row::new(&[(label, muted), (" › ", muted), (step, Style::new())]),
-        None => Row::new(&[(&line, Style::new())]),
-    }
 }
 
 fn reasoning(line: &str, width: usize) -> Vec<Row> {

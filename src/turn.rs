@@ -2,7 +2,7 @@
 /*                                  turn.rs                                   */
 /* -------------------------------------------------------------------------- */
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossterm::cursor;
@@ -15,8 +15,8 @@ use crate::mention;
 use crate::notify;
 use crate::program_status::Reporter;
 use crate::protocol::{
-    AgentId, ApprovalId, Ask, Attachment, ClientAction, Ending, Event, FollowerId, RunId,
-    RunOptions, RunRequest, Task,
+    ApprovalId, Ask, Attachment, ClientAction, Ending, Event, FollowerId, RunId, RunOptions,
+    RunRequest, Task,
 };
 use crate::render::{self, Stream, Style, screen};
 use crate::sessions::SessionId;
@@ -254,22 +254,12 @@ struct Seen {
     /// How many messages the thread held as the run ended, once its end
     /// arrived rather than its events stopping.
     saved: Option<usize>,
-    /// The labels of the run's subagents, which their events are shown under.
-    agents: HashMap<AgentId, String>,
     /// This terminal's view of the run, when it runs tool calls for the host.
     follower: Option<FollowerId>,
     /// Plan mode, as the run last changed it.
     plan: Option<bool>,
     /// What the agent asked this terminal to do, once the run ends.
     actions: Vec<ClientAction>,
-}
-
-impl Seen {
-    fn label<'a>(&'a self, agent: &'a AgentId) -> &'a str {
-        self.agents
-            .get(agent)
-            .map_or(agent.as_str(), String::as_str)
-    }
 }
 
 /// What the run's events gave next: an event, a failure, or their end.
@@ -376,7 +366,7 @@ impl Follow {
         if self.stopping {
             return;
         }
-        self.stream.settle();
+        self.stream.finish();
         self.stopping = true;
         if let Err(error) = backend.stop(thread).await {
             render::error(&format!("{error:#}"));
@@ -386,7 +376,7 @@ impl Follow {
     /// What following the run learned, once it ended with `outcome`. A run
     /// seen to its end is no longer new to the host.
     pub async fn end(mut self, backend: &Backend, thread: &SessionId, outcome: Outcome) -> Turn {
-        self.stream.settle();
+        self.stream.finish();
         if let Outcome::Interrupted = outcome {
             render::notice("interrupted");
         }
@@ -416,12 +406,12 @@ impl Follow {
         let event = match received {
             Some(Ok(event)) => event,
             Some(Err(error)) => {
-                self.stream.settle();
+                self.stream.finish();
                 render::error(&format!("{error:#}"));
                 return Step::Ended(Outcome::Failed);
             }
             None => {
-                self.stream.settle();
+                self.stream.finish();
                 render::error(&format!(
                     "the run's events stopped before it ended; `/resume {}` follows it again",
                     thread.as_str()
@@ -493,16 +483,8 @@ impl Follow {
                     self.lent_calls.spawn(call);
                 }
             }
-            Event::AgentStarted { agent, label } => {
-                stream.settle();
-                render::agent_started(&label);
-                self.seen.agents.insert(agent, label);
-            }
-            Event::Agent { agent, step } => {
-                if let Some(step) = render::agent_step(self.seen.label(&agent), &step) {
-                    stream.agent_step(step);
-                }
-            }
+            Event::AgentStarted { agent, label } => stream.agent_started(agent, label),
+            Event::Agent { agent, step } => stream.agent_step(agent, &step),
             Event::ToolCall {
                 name,
                 args,
@@ -510,14 +492,13 @@ impl Follow {
                 call,
             } => stream.call(&name, &args, machine.as_deref(), call),
             Event::ToolResult { result } => stream.result(&result),
-            Event::AgentEnded { agent, error } => {
-                stream.settle();
-                render::agent_ended(self.seen.label(&agent), error.as_deref());
-            }
+            Event::AgentEnded { agent, error } => stream.agent_ended(&agent, error.as_deref()),
             event => {
-                stream.settle();
                 if let Event::End { saved, .. } = &event {
                     self.seen.saved = Some(*saved);
+                    stream.finish();
+                } else {
+                    stream.settle();
                 }
                 if let Some(outcome) = report(event) {
                     if outcome != Outcome::Interrupted && long(self.began, self.notify_after) {

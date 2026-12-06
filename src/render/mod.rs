@@ -167,7 +167,7 @@ fn machine_arg(args: &str) -> Option<String> {
 }
 
 /// A subagent began its task, `label`.
-pub fn agent_started(label: &str) {
+fn agent_started(label: &str) {
     screen::line(format_args!(
         "\n{} {}",
         palette().name.paint("◇"),
@@ -175,8 +175,8 @@ pub fn agent_started(label: &str) {
     ));
 }
 
-/// What the subagent `label` did, as a line: a tool call or a notice.
-pub fn agent_step(label: &str, event: &Event) -> Option<String> {
+/// What a subagent did, as a line: a tool call or a notice.
+fn agent_step(event: &Event) -> Option<String> {
     let step = match event {
         Event::ToolCall {
             name,
@@ -193,10 +193,10 @@ pub fn agent_step(label: &str, event: &Event) -> Option<String> {
         Event::Notice { text } => text.clone(),
         _ => return None,
     };
-    Some(format!("{label} › {}", step.replace('\n', " ")))
+    Some(step.trim_end().replace('\n', " "))
 }
 
-pub fn agent_ended(label: &str, error: Option<&str>) {
+fn agent_ended(label: &str, error: Option<&str>) {
     let palette = palette();
     let room = terminal_width().saturating_sub(label.chars().count() + 6);
     match error {

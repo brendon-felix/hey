@@ -17,6 +17,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   give built-ins priority over equivalent MCP tools.
 - Preserve deferred tool arguments under strict tool schemas and keep machine
   routing out of host-only calls such as `spawn_agents`.
+- Give each working subagent its own terminal preview, with its label in the
+  header instead of on every activity line.
 
 ## 0.4.0
 

@@ -72,7 +72,7 @@ thinking_output = "hidden"
 # content, an edit's removed and added lines, a command's output, a page
 # fetched, search results.
 tool_output = "hidden"
-# The tool calls of subagents, under the line each starts with.
+# Subagent activity, with a separate preview for each subagent.
 subagent_output = "preview"
 # Once an answer took longer than this many seconds, or whenever a tool call
 # waits for approval, ring the terminal's bell and ask it for a desktop

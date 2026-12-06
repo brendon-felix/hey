@@ -21,6 +21,7 @@ use super::{
     thought_text,
 };
 use crate::config::Output;
+use crate::protocol::{AgentId, Event};
 
 /// How often a [`Stream`] wants [`Stream::tick`] called.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -236,6 +237,21 @@ impl fmt::Display for Activity {
     }
 }
 
+/// One working subagent, with its own latest steps.
+struct AgentPreview {
+    id: AgentId,
+    label: String,
+    preview: Preview,
+}
+
+impl AgentPreview {
+    fn new(id: AgentId, label: String) -> Self {
+        let mut preview = Preview::new(Source::Agent);
+        preview.label(label.clone());
+        Self { id, label, preview }
+    }
+}
+
 /// A run's reply on the terminal, advanced a frame at a time, with a status
 /// while the agent works without saying anything.
 pub struct Stream {
@@ -246,6 +262,8 @@ pub struct Stream {
     /// The latest of what the agent does besides answering, while it goes
     /// on. Output that is not a terminal gets it once it ends.
     preview: Option<Preview>,
+    /// Subagent previews stay live independently of the parent's output.
+    agents: Vec<AgentPreview>,
     calls: Calls,
     /// Hidden activity so far, which one summary line stands for.
     group: Group,
@@ -285,6 +303,7 @@ impl Stream {
             style: style.clone(),
             activity: Activity::Waiting,
             preview: None,
+            agents: Vec::new(),
             calls: Calls::default(),
             group: Group::default(),
             writing: Vec::new(),
@@ -598,21 +617,67 @@ impl Stream {
         }
     }
 
-    /// A step a subagent took, as [`super::agent_step`] puts it.
-    pub fn agent_step(&mut self, step: String) {
-        if self.style.subagent_output != Output::Hidden {
-            self.calls.print_latest(terminal_width(), &mut self.group);
-        }
+    pub fn agent_started(&mut self, id: AgentId, label: String) {
+        self.settle();
+        super::agent_started(&label);
+        self.agents.push(AgentPreview::new(id, label));
+    }
+
+    pub fn agent_step(&mut self, id: AgentId, event: &Event) {
+        let Some(step) = super::agent_step(event) else {
+            return;
+        };
+        let at = self.agents.iter().position(|agent| agent.id == id);
         match self.style.subagent_output {
             Output::Full => {
                 self.settle();
+                let label = at.map_or(id.as_str(), |at| self.agents[at].label.as_str());
+                let step = format!("{label} › {step}");
                 let muted = palette().muted;
                 screen::line(format_args!(
                     "  {}",
                     muted.paint(&clip(&step, terminal_width().saturating_sub(2)))
                 ));
             }
-            Output::Preview | Output::Hidden => self.preview(Source::Agents, &format!("{step}\n")),
+            Output::Preview | Output::Hidden => {
+                let at = at.unwrap_or_else(|| {
+                    let label = id.as_str().to_owned();
+                    self.agents.push(AgentPreview::new(id, label));
+                    self.agents.len() - 1
+                });
+                self.agents[at].preview.push(&format!("{step}\n"));
+            }
+        }
+    }
+
+    pub fn agent_ended(&mut self, id: &AgentId, error: Option<&str>) {
+        self.settle();
+        let agent = self
+            .agents
+            .iter()
+            .position(|agent| agent.id == *id)
+            .map(|at| self.agents.remove(at));
+        if let Some(agent) = &agent {
+            self.keep_agent_preview(agent);
+        }
+        let label = agent.as_ref().map_or(id.as_str(), |agent| &agent.label);
+        super::agent_ended(label, error);
+    }
+
+    fn keep_agent_preview(&self, agent: &AgentPreview) {
+        if self.style.subagent_output == Output::Preview {
+            let rows = agent.preview.framed(self.preview_width(), "");
+            if rows.len() > 2 {
+                rows.into_iter().for_each(screen::line);
+            }
+        }
+    }
+
+    /// Shows what remains of a run that has stopped or ended.
+    pub fn finish(&mut self) {
+        self.settle();
+        for agent in std::mem::take(&mut self.agents) {
+            self.keep_agent_preview(&agent);
         }
     }
 
@@ -685,7 +750,6 @@ impl Stream {
         // Hidden output shows only while it goes on.
         let hidden = match preview.source() {
             Source::Reasoning => self.style.thinking_output,
-            Source::Agents => self.style.subagent_output,
             _ => self.style.tool_output,
         } == Output::Hidden;
         if hidden {
@@ -799,11 +863,9 @@ impl Stream {
         }
     }
 
-    /// The status: the calls of the current batch still waiting in the live
-    /// region, the preview, if there is one, then the calls the model has
-    /// written that have yet to run, then, once the agent has been quiet a
-    /// while, the spinner, below `above` rows. Each row is narrower than
-    /// the terminal, so none wraps.
+    /// The status below `above` rows: the parent's calls and preview, the
+    /// subagents' previews, and the spinner once the agent has been quiet.
+    /// Each row is narrower than the terminal, so none wraps.
     fn status(&self, above: usize) -> Vec<String> {
         let room = terminal_height().saturating_sub(above + 2);
         let mut rows = match self.group.is_empty() {
@@ -817,10 +879,35 @@ impl Stream {
             rows.extend(preview.framed(self.preview_width(), ""));
         }
         rows.extend(self.written(room.saturating_sub(rows.len())));
-        if self.quiet_since.elapsed() >= SPINNER_DELAY {
+        let spinning = self.quiet_since.elapsed() >= SPINNER_DELAY;
+        let spare = room.saturating_sub(rows.len() + usize::from(spinning));
+        rows.extend(self.agent_rows(self.preview_width(), spare));
+        if spinning {
             rows.push(self.spinner());
         }
         rows
+    }
+
+    /// Fits whole boxes in start order; when space is tight, share it and
+    /// trim older steps before dropping any box that can still fit.
+    fn agent_rows(&self, width: usize, height: usize) -> Vec<String> {
+        if self.style.subagent_output == Output::Full {
+            return Vec::new();
+        }
+        let mut boxes: Vec<_> = self
+            .agents
+            .iter()
+            .take(height / 2)
+            .map(|agent| agent.preview.framed(width, ""))
+            .collect();
+        let total: usize = boxes.iter().map(Vec::len).sum();
+        for _ in height..total {
+            // The borders fit already, so the tallest box has a step to drop.
+            if let Some(tallest) = boxes.iter_mut().max_by_key(|rows| rows.len()) {
+                tallest.remove(1);
+            }
+        }
+        boxes.into_iter().flatten().collect()
     }
 
     /// The calls the model has written that have yet to run, in at most
@@ -885,6 +972,70 @@ mod tests {
             content: vec![ToolResultContent::text(text)],
             is_error,
         }
+    }
+
+    #[test]
+    fn interleaved_subagents_keep_separate_previews_until_they_end() {
+        yansi::disable();
+        let style = Style {
+            subagent_output: Output::Preview,
+            ..test_style(Output::Hidden)
+        };
+        let mut stream = Stream::replaying(&style);
+        let first = AgentId("first".into());
+        let second = AgentId("second".into());
+        stream.agent_started(first.clone(), "Find the source".into());
+        let read = |path: &str| Event::ToolCall {
+            name: "read".into(),
+            args: serde_json::json!({"path": path}).to_string(),
+            machine: None,
+            call: None,
+        };
+        stream.agent_step(first.clone(), &read("/a.rs"));
+        stream.agent_started(second.clone(), "Find the tests".into());
+        stream.agent_step(second, &read("/b.rs"));
+        stream.agent_step(first.clone(), &read("/c.rs"));
+        stream.settle();
+
+        let rows = stream.agent_rows(80, 24);
+        assert_eq!(rows.len(), 7);
+        assert!(rows[0].contains("Find the source"));
+        assert!(rows[1].contains("│ read /a.rs"));
+        assert!(rows[2].contains("│ read /c.rs"));
+        assert!(rows[4].contains("Find the tests"));
+        assert!(rows[5].contains("│ read /b.rs"));
+
+        stream.agent_ended(&first, None);
+        let rows = stream.agent_rows(80, 24);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].contains("Find the tests"));
+        assert!(rows[1].contains("│ read /b.rs"));
+        stream.finish();
+        assert!(stream.agent_rows(80, 24).is_empty());
+    }
+
+    #[test]
+    fn short_terminals_trim_older_steps_without_merging_same_named_agents() {
+        let mut stream = Stream::replaying(&test_style(Output::Hidden));
+        for id in ["a", "b"] {
+            let agent = AgentId(id.into());
+            stream.agent_started(agent.clone(), "Review".into());
+            for step in ["old", "new"] {
+                stream.agent_step(
+                    agent.clone(),
+                    &Event::Notice {
+                        text: format!("{id} {step}"),
+                    },
+                );
+            }
+        }
+        let rows = stream.agent_rows(80, 6);
+        assert_eq!(rows.len(), 6);
+        assert!(rows[0].contains("Review"));
+        assert!(rows[1].contains("a new"));
+        assert!(rows[3].contains("Review"));
+        assert!(rows[4].contains("b new"));
+        assert!(stream.agent_rows(80, 1).is_empty());
     }
 
     #[test]
