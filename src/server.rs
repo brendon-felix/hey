@@ -76,8 +76,9 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .route("/v1/projects", get(projects))
         .route(
             "/v1/projects/{name}/git",
-            get(project_git_tips).post(project_git_upload)
-                .layer(axum::extract::DefaultBodyLimit::max(crate::project_sync::MAX_BUNDLE)),
+            get(project_git_tips).post(project_git_upload).layer(
+                axum::extract::DefaultBodyLimit::max(crate::project_sync::MAX_BUNDLE),
+            ),
         )
         .route("/v1/projects/{name}/git/task", get(project_git_download))
         .route(
@@ -569,7 +570,10 @@ async fn project_git_tips(
 ) -> Reply<Json<crate::project_sync::Tips>> {
     let source = syncing(&headers)?;
     tokio::task::spawn_blocking(move || host.project_sync().tips(&name, &source))
-        .await.map_err(anyhow::Error::from)?.map(Json).map_err(refused)
+        .await
+        .map_err(anyhow::Error::from)?
+        .map(Json)
+        .map_err(refused)
 }
 
 async fn project_git_upload(
@@ -580,7 +584,9 @@ async fn project_git_upload(
 ) -> Reply<StatusCode> {
     let source = syncing(&headers)?;
     tokio::task::spawn_blocking(move || host.project_sync().receive(&name, &source, &bytes))
-        .await.map_err(anyhow::Error::from)?.map_err(refused)?;
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(refused)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -598,10 +604,16 @@ async fn project_git_download(
 ) -> Reply<Response> {
     let source = syncing(&headers)?;
     let bytes = tokio::task::spawn_blocking(move || {
-        host.project_sync().send(&name, &source, &task.topic, task.have.as_deref())
-    }).await.map_err(anyhow::Error::from)?.map_err(refused)?;
+        host.project_sync()
+            .send(&name, &source, &task.topic, task.have.as_deref())
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(refused)?;
     Ok(match bytes {
-        Some(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        Some(bytes) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response()
+        }
         None => StatusCode::NO_CONTENT.into_response(),
     })
 }

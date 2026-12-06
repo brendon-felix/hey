@@ -219,9 +219,18 @@ impl Projects {
     pub fn merge(&self, from: &str, into: &str) -> Result<()> {
         anyhow::ensure!(from != into, "cannot merge `{from}` into itself");
         let mut registry = self.lock();
-        let target = registry.projects.get(into).with_context(|| format!("no project `{into}`"))?;
-        let source = registry.projects.get(from).with_context(|| format!("no project `{from}`"))?;
-        anyhow::ensure!(target.native.is_none() && source.native.is_none(), "cannot merge native-sync projects");
+        let target = registry
+            .projects
+            .get(into)
+            .with_context(|| format!("no project `{into}`"))?;
+        let source = registry
+            .projects
+            .get(from)
+            .with_context(|| format!("no project `{from}`"))?;
+        anyhow::ensure!(
+            target.native.is_none() && source.native.is_none(),
+            "cannot merge native-sync projects"
+        );
         let source = registry.projects.remove(from).expect("project locked");
         registry.fold(into, source);
         self.save(&registry)
@@ -289,7 +298,12 @@ impl Projects {
                 .as_deref()
                 .and_then(|remote| remote.rsplit('/').next())
                 // A Windows client can register a path with a Unix host.
-                .or_else(|| info.root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next())
+                .or_else(|| {
+                    info.root
+                        .trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                })
                 .filter(|base| !base.is_empty())
                 .unwrap_or("project")
                 .to_owned();
@@ -367,14 +381,29 @@ impl Projects {
         crate::project_sync::check_name(name)?;
         let mut registry = self.lock();
         let project = registry.projects.get_mut(name).context("unknown project")?;
-        anyhow::ensure!(project.remote.is_none() && info.remote.is_none(), "native sync requires a repository without a Git remote");
-        anyhow::ensure!(project.locations.get(machine) == Some(&info.root), "adopt from the registered client repository");
-        anyhow::ensure!(project.native.as_ref() == expected, "native source changed; request adoption again");
-        anyhow::ensure!(project.host_copy != Consent::Never && (confirmed || project.host_copy == Consent::Granted),
-            "native sync requires host-copy consent");
+        anyhow::ensure!(
+            project.remote.is_none() && info.remote.is_none(),
+            "native sync requires a repository without a Git remote"
+        );
+        anyhow::ensure!(
+            project.locations.get(machine) == Some(&info.root),
+            "adopt from the registered client repository"
+        );
+        anyhow::ensure!(
+            project.native.as_ref() == expected,
+            "native source changed; request adoption again"
+        );
+        anyhow::ensure!(
+            project.host_copy != Consent::Never
+                && (confirmed || project.host_copy == Consent::Granted),
+            "native sync requires host-copy consent"
+        );
         let previous_consent = project.host_copy;
         if let Some(existing) = expected {
-            anyhow::ensure!(existing.machine == machine && existing.root == info.root, "native sync is already pinned to another source");
+            anyhow::ensure!(
+                existing.machine == machine && existing.root == info.root,
+                "native sync is already pinned to another source"
+            );
             crate::project_sync::oid(&existing.seed).context("native sync has no approved seed")?;
             if previous_consent == Consent::Granted {
                 return Ok(());
@@ -410,25 +439,50 @@ impl Projects {
         let registry = self.lock();
         let project = registry.projects.get(name).context("unknown project")?;
         let target = self.clone_dir(name);
-        anyhow::ensure!(source.matches(project) && project.native.as_ref() == Some(source)
-            && project.locations.get(host).map(Path::new) == Some(&target),
-            "native project authorization changed while receiving history");
+        anyhow::ensure!(
+            source.matches(project)
+                && project.native.as_ref() == Some(source)
+                && project.locations.get(host).map(Path::new) == Some(&target),
+            "native project authorization changed while receiving history"
+        );
         update(&target)
     }
 
     /// Publish a fully seeded checkout, provided the original authorization still holds.
-    pub fn finish_native(&self, name: &str, host: &str, source: &crate::project_sync::Source, staged: &Path) -> Result<()> {
+    pub fn finish_native(
+        &self,
+        name: &str,
+        host: &str,
+        source: &crate::project_sync::Source,
+        staged: &Path,
+    ) -> Result<()> {
         let mut registry = self.lock();
         let project = registry.projects.get_mut(name).context("unknown project")?;
-        anyhow::ensure!(project.host_copy == Consent::Granted && project.native.as_ref() == Some(source)
-            && project.remote.is_none() && project.locations.get(&source.machine) == Some(&source.root)
-            && !project.locations.contains_key(host), "native project adoption changed while seeding");
+        anyhow::ensure!(
+            project.host_copy == Consent::Granted
+                && project.native.as_ref() == Some(source)
+                && project.remote.is_none()
+                && project.locations.get(&source.machine) == Some(&source.root)
+                && !project.locations.contains_key(host),
+            "native project adoption changed while seeding"
+        );
         let target = self.clone_dir(name);
-        anyhow::ensure!(matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == ErrorKind::NotFound), "project directory already exists: {}", target.display());
+        anyhow::ensure!(
+            matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == ErrorKind::NotFound),
+            "project directory already exists: {}",
+            target.display()
+        );
         fs::rename(staged, &target).context("cannot publish the seeded checkout")?;
-        project.locations.insert(host.to_owned(), target.display().to_string());
+        project
+            .locations
+            .insert(host.to_owned(), target.display().to_string());
         if let Err(error) = self.save(&registry) {
-            registry.projects.get_mut(name).expect("project locked").locations.remove(host);
+            registry
+                .projects
+                .get_mut(name)
+                .expect("project locked")
+                .locations
+                .remove(host);
             let _ = fs::rename(&target, staged);
             return Err(error);
         }
@@ -528,15 +582,33 @@ pub fn detect(dir: &Path) -> Option<ProjectInfo> {
     let branch = git(dir, &["symbolic-ref", "--quiet", "HEAD"])
         .and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
     let head = branch.as_ref().and_then(|name| {
-        git(dir, &["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")])
+        git(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{name}^{{commit}}"),
+            ],
+        )
     });
-    Some(ProjectInfo { remote: remote_url(dir), branch, root, head })
+    Some(ProjectInfo {
+        remote: remote_url(dir),
+        branch,
+        root,
+        head,
+    })
 }
 
 impl ProjectInfo {
     pub fn native_base(&self) -> Result<(&str, &str)> {
-        let branch = self.branch.as_deref().context("project needs a checked-out base branch")?;
-        let head = self.head.as_deref().context("project needs a base commit; reopen an updated client in the repository")?;
+        let branch = self
+            .branch
+            .as_deref()
+            .context("project needs a checked-out base branch")?;
+        let head = self
+            .head
+            .as_deref()
+            .context("project needs a base commit; reopen an updated client in the repository")?;
         Ok((branch, crate::project_sync::oid(head)?))
     }
 }

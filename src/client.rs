@@ -521,7 +521,10 @@ impl Client {
     }
 
     pub async fn project_sync_upload(&self, name: &str, bundle: Vec<u8>) -> Result<()> {
-        self.ok(self.http.post(self.project_git_url(name, false)?).body(bundle))
+        self.ok(self
+            .http
+            .post(self.project_git_url(name, false)?)
+            .body(bundle))
             .await
             .map(drop)
     }

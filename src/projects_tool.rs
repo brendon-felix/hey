@@ -144,7 +144,8 @@ impl ProjectTool {
                     {
                         let dir = std::path::PathBuf::from(path);
                         let source = source.clone();
-                        let branch = format!("{}{}", crate::project_sync::SOURCE_REFS, source.branch);
+                        let branch =
+                            format!("{}{}", crate::project_sync::SOURCE_REFS, source.branch);
                         let tracked = tokio::task::spawn_blocking(move || {
                             crate::project_sync::source_tip(&dir, &source)
                         })
@@ -153,17 +154,30 @@ impl ProjectTool {
                         .and_then(|result| result);
                         match tracked {
                             Ok(head) => {
-                                report = Report { branch, head, dirty: report.dirty, ..Report::default() };
+                                report = Report {
+                                    branch,
+                                    head,
+                                    dirty: report.dirty,
+                                    ..Report::default()
+                                };
                             }
                             Err(error) => {
-                                out.push_str(&format!("- {machine} {path}: {branch} unavailable ({error:#})\n"));
+                                out.push_str(&format!(
+                                    "- {machine} {path}: {branch} unavailable ({error:#})\n"
+                                ));
                                 continue;
                             }
                         }
                     }
                     out.push_str(&format!("- {machine} {path}: {}\n", report.describe()));
-                    if let Some(source) = &project.native && machine == &source.machine && report.branch != source.branch {
-                        out.push_str(&format!("  Not comparing against the synced base: `{}` is not checked out.\n", source.branch));
+                    if let Some(source) = &project.native
+                        && machine == &source.machine
+                        && report.branch != source.branch
+                    {
+                        out.push_str(&format!(
+                            "  Not comparing against the synced base: `{}` is not checked out.\n",
+                            source.branch
+                        ));
                     } else {
                         reports.push((machine.clone(), report));
                     }
@@ -172,7 +186,9 @@ impl ProjectTool {
             }
         }
         match reports.as_slice() {
-            [(_, a), (_, b)] if project.native.is_some() && !a.missing && !b.missing && a.head != b.head => {
+            [(_, a), (_, b)]
+                if project.native.is_some() && !a.missing && !b.missing && a.head != b.head =>
+            {
                 out.push_str("The source branch and host tracking ref differ; automatic sync requires a fast-forward.\n");
             }
             [(_, a), (_, b)] => out.push_str(&format!("{}\n", projects::compare(a, b))),
@@ -181,10 +197,18 @@ impl ProjectTool {
         }
         if let (Some(source), Some(path)) = (project.native, project.locations.get(&self.host)) {
             let path = std::path::PathBuf::from(path);
-            let warnings = tokio::task::spawn_blocking(move || crate::project_sync::overlap(&path, &source)).await;
+            let warnings =
+                tokio::task::spawn_blocking(move || crate::project_sync::overlap(&path, &source))
+                    .await;
             match warnings {
-                Ok(Ok(warnings)) => for warning in warnings { out.push_str(&format!("- possible conflict: {warning}\n")); },
-                Ok(Err(error)) => out.push_str(&format!("- could not check for overlap: {error:#}\n")),
+                Ok(Ok(warnings)) => {
+                    for warning in warnings {
+                        out.push_str(&format!("- possible conflict: {warning}\n"));
+                    }
+                }
+                Ok(Err(error)) => {
+                    out.push_str(&format!("- could not check for overlap: {error:#}\n"))
+                }
                 Err(error) => out.push_str(&format!("- could not check for overlap: {error}\n")),
             }
         }
@@ -200,17 +224,22 @@ impl ProjectTool {
             return Ok(format!("the host already has `{name}` in {path}"));
         }
         if project.host_copy == Consent::Never {
-            return Err(failed("the user refused a copy on this host; do not ask again"));
+            return Err(failed(
+                "the user refused a copy on this host; do not ask again",
+            ));
         }
         let native = if project.remote.is_none() {
-            let client = self.client.as_deref().ok_or_else(|| failed(
-                "Connect a hey client from this repository to seed it without a git remote",
-            ))?;
-            let info = self.client_project.as_ref().ok_or_else(|| failed(
-                "Open hey in the repository to approve native adoption",
-            ))?;
+            let client = self.client.as_deref().ok_or_else(|| {
+                failed("Connect a hey client from this repository to seed it without a git remote")
+            })?;
+            let info = self
+                .client_project
+                .as_ref()
+                .ok_or_else(|| failed("Open hey in the repository to approve native adoption"))?;
             if info.remote.is_some() || project.locations.get(client) != Some(&info.root) {
-                return Err(failed("adopt from the registered client repository without a git remote"));
+                return Err(failed(
+                    "adopt from the registered client repository without a git remote",
+                ));
             }
             let (branch, seed) = if let Some(source) = &project.native {
                 if source.machine != client || source.root != info.root {
@@ -220,7 +249,8 @@ impl ProjectTool {
                     .map_err(|_| failed("native sync has no approved seed"))?;
                 (source.branch.as_str(), seed)
             } else {
-                info.native_base().map_err(|error| failed(format!("{error:#}")))?
+                info.native_base()
+                    .map_err(|error| failed(format!("{error:#}")))?
             };
             Some((client, info, branch, seed))
         } else {
@@ -228,58 +258,74 @@ impl ProjectTool {
         };
         let mut confirmed = false;
         if project.host_copy == Consent::Unasked || (native.is_some() && project.native.is_none()) {
-                let target = self.projects.clone_dir(name);
-                let details = if let Some((_, _, branch, seed)) = native {
-                    format!("This shares the committed history of {branch} at {seed}, including files deleted in later commits, and syncs future fast-forward updates automatically. Hey can create separate task worktrees on the host without another adoption prompt; uncommitted files stay on your machine.")
-                } else {
-                    "Changes will be synced back through git.".to_owned()
-                };
-                let ask = Ask::Question {
-                    question: format!(
-                        "May I keep a copy of `{name}` on {} ({}), so I can work on it while \
+            let target = self.projects.clone_dir(name);
+            let details = if let Some((_, _, branch, seed)) = native {
+                format!(
+                    "This shares the committed history of {branch} at {seed}, including files deleted in later commits, and syncs future fast-forward updates automatically. Hey can create separate task worktrees on the host without another adoption prompt; uncommitted files stay on your machine."
+                )
+            } else {
+                "Changes will be synced back through git.".to_owned()
+            };
+            let ask = Ask::Question {
+                question: format!(
+                    "May I keep a copy of `{name}` on {} ({}), so I can work on it while \
                          your machine is away? {details}",
-                        self.host,
-                        target.display()
-                    ),
-                    choices: vec![
-                        "Yes, make a host copy".into(),
-                        "Not now".into(),
-                        "Never for this project".into(),
-                    ],
-                };
-                match self.run.ask(ask).await {
-                    Decision::Answer(answer) if answer.starts_with("Yes") => {
-                        confirmed = true;
-                        if native.is_none() {
-                            self.save(name, |p| p.host_copy = Consent::Granted)?;
-                        }
+                    self.host,
+                    target.display()
+                ),
+                choices: vec![
+                    "Yes, make a host copy".into(),
+                    "Not now".into(),
+                    "Never for this project".into(),
+                ],
+            };
+            match self.run.ask(ask).await {
+                Decision::Answer(answer) if answer.starts_with("Yes") => {
+                    confirmed = true;
+                    if native.is_none() {
+                        self.save(name, |p| p.host_copy = Consent::Granted)?;
                     }
-                    Decision::Answer(answer) if answer.starts_with("Never") => {
-                        self.save(name, |p| p.host_copy = Consent::Never)?;
-                        return Err(failed("the user said never; work on the client only"));
-                    }
-                    Decision::Stop => return Err(failed("stopped")),
-                    _ => return Err(failed("the user declined for now; do not clone")),
                 }
+                Decision::Answer(answer) if answer.starts_with("Never") => {
+                    self.save(name, |p| p.host_copy = Consent::Never)?;
+                    return Err(failed("the user said never; work on the client only"));
+                }
+                Decision::Stop => return Err(failed("stopped")),
+                _ => return Err(failed("the user declined for now; do not clone")),
+            }
         }
         if let Some((client, info, _, _)) = native {
-            self.projects.begin_native(name, client, info, project.native.as_ref(), confirmed)
+            self.projects
+                .begin_native(name, client, info, project.native.as_ref(), confirmed)
                 .map_err(|error| failed(format!("{error:#}")))?;
             // The client loop notices the newly approved source without a shell call.
             let seeded = async {
                 loop {
-                    if let Some(path) = self.projects.get(name).and_then(|p| p.locations.get(&self.host).cloned()) {
+                    if let Some(path) = self
+                        .projects
+                        .get(name)
+                        .and_then(|p| p.locations.get(&self.host).cloned())
+                    {
                         return path;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 }
             };
-            return Ok(match tokio::time::timeout(crate::project_sync::INTERVAL * 2, seeded).await {
-                Ok(path) => format!("seeded `{name}` at {path} on {}; start `hey/<task>` from its `hey-source` tracking ref", self.host),
-                Err(_) => format!("Native Git adoption for `{name}` is pending. Keep the updated client open in that repository until the first bundle imports; check `project status` before using the host copy."),
-            });
+            return Ok(
+                match tokio::time::timeout(crate::project_sync::INTERVAL * 2, seeded).await {
+                    Ok(path) => format!(
+                        "seeded `{name}` at {path} on {}; start `hey/<task>` from its `hey-source` tracking ref",
+                        self.host
+                    ),
+                    Err(_) => format!(
+                        "Native Git adoption for `{name}` is pending. Keep the updated client open in that repository until the first bundle imports; check `project status` before using the host copy."
+                    ),
+                },
+            );
         }
-        let remote = project.remote.ok_or_else(|| failed("missing project remote"))?;
+        let remote = project
+            .remote
+            .ok_or_else(|| failed("missing project remote"))?;
         let target = self.projects.clone_dir(name);
         let mut command = tokio::process::Command::new("git");
         command.arg("clone");
