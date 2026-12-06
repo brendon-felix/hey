@@ -36,6 +36,8 @@ pub struct Entry {
     expanded: bool,
     /// The rows below its header, as last drawn.
     body: Option<Body>,
+    /// The number of lines of folded reasoning at the last width.
+    thinking_lines: Option<(usize, usize)>,
     /// The saved message it came from, counted from the first given to
     /// [`Transcript::saved`]; none for what a run streams.
     at: Option<usize>,
@@ -172,6 +174,10 @@ impl Transcript {
     /// Forgets the first `count` entries.
     pub fn drop_front(&mut self, count: usize) {
         self.entries.drain(..count.min(self.entries.len()));
+    }
+
+    pub fn get(&self, index: usize) -> Option<&Entry> {
+        self.entries.get(index)
     }
 
     pub fn entry(&mut self, index: usize) -> Option<&mut Entry> {
@@ -408,6 +414,7 @@ impl Transcript {
                     written.push_str(text);
                 }
                 entry.body = None;
+                entry.thinking_lines = None;
             }
             _ => self.push(Kind::Thinking {
                 text: text.to_owned(),
@@ -719,6 +726,7 @@ impl Entry {
             kind,
             expanded: false,
             body: None,
+            thinking_lines: None,
             at: None,
             turn: false,
             group: false,
@@ -799,7 +807,17 @@ impl Entry {
             .collect()
     }
 
-    fn header(&self, width: usize, spinner: &str) -> Option<String> {
+    /// Whether its first row starts with the spinner rather than a fixed glyph.
+    pub fn animated_header(&self) -> bool {
+        match &self.kind {
+            Kind::Thinking { open, .. } => *open,
+            Kind::Tool(tool) => matches!(tool.state, ToolState::Writing | ToolState::Running),
+            Kind::Agent(agent) => matches!(agent.state, AgentState::Working),
+            _ => false,
+        }
+    }
+
+    fn header(&mut self, width: usize, spinner: &str) -> Option<String> {
         let palette = palette();
         let header = match &self.kind {
             Kind::User(_) | Kind::Reply { .. } | Kind::Notice(_) | Kind::Error(_) => return None,
@@ -811,9 +829,14 @@ impl Entry {
                 )
             }
             Kind::Thinking { took, text, .. } => {
-                let hidden = match self.expanded {
-                    true => 0,
-                    false => thinking_rows(text, inner(width)).len(),
+                let hidden = if self.expanded {
+                    0
+                } else if let Some((_, lines)) = self.thinking_lines.filter(|&(w, _)| w == width) {
+                    lines
+                } else {
+                    let lines = thinking_rows(text, inner(width)).len();
+                    self.thinking_lines = Some((width, lines));
+                    lines
                 };
                 let more = match hidden {
                     0 => String::new(),

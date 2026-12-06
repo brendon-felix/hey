@@ -226,12 +226,12 @@ impl Viewer<'_> {
             Some(Node::Response(at)) => self
                 .page()
                 .transcript
-                .entry(at)
+                .get(at)
                 .is_some_and(|entry| entry.group_open()),
             Some(Node::Entry(at)) => self
                 .page()
                 .transcript
-                .entry(at)
+                .get(at)
                 .is_some_and(|entry| entry.expanded()),
             None => false,
         }
@@ -249,17 +249,6 @@ impl Viewer<'_> {
         match node {
             Node::Response(at) => {
                 let range = self.layout.items[item].response.clone().unwrap_or(at..at);
-                let page = self.page();
-                if let Some(entry) = page.transcript.entry(at) {
-                    entry.set_group_open(true);
-                }
-                if all {
-                    for part in range {
-                        if let Some(entry) = page.transcript.entry(part) {
-                            entry.set_expanded(true);
-                        }
-                    }
-                }
                 if open && !all {
                     // Into its first part, as → steps into an open folder.
                     self.page().place = Place::Fit {
@@ -268,19 +257,33 @@ impl Viewer<'_> {
                     };
                     return;
                 }
+                let transcript = self.page().transcript_mut();
+                if let Some(entry) = transcript.entry(at) {
+                    entry.set_group_open(true);
+                }
+                if all {
+                    for part in range {
+                        if let Some(entry) = transcript.entry(part) {
+                            entry.set_expanded(true);
+                        }
+                    }
+                }
             }
             Node::Entry(at) => {
-                let Some(entry) = page.transcript.entry(at) else {
-                    return;
-                };
-                if !entry.expandable() {
+                if !page
+                    .transcript
+                    .get(at)
+                    .is_some_and(|entry| entry.expandable())
+                {
                     // As → on a file in Zed's project panel: nothing.
                     return;
                 }
                 if open && !all {
                     return self.step(1);
                 }
-                entry.set_expanded(true);
+                if let Some(entry) = page.transcript_mut().entry(at) {
+                    entry.set_expanded(true);
+                }
             }
         }
         // Opened in place, then brought into view from its top.
@@ -299,7 +302,7 @@ impl Viewer<'_> {
         let node = self.layout.items[item].node;
         if self.selected_open() {
             let page = self.page();
-            if let Some(entry) = page.transcript.entry(node.entry()) {
+            if let Some(entry) = page.transcript_mut().entry(node.entry()) {
                 match node {
                     Node::Response(_) => entry.set_group_open(false),
                     Node::Entry(_) => entry.set_expanded(false),
@@ -310,7 +313,7 @@ impl Viewer<'_> {
         if let Some(parent) = self.layout.items[item].parent {
             let parent_node = self.layout.items[parent].node;
             let page = self.page();
-            if let Some(entry) = page.transcript.entry(parent_node.entry()) {
+            if let Some(entry) = page.transcript_mut().entry(parent_node.entry()) {
                 entry.set_group_open(false);
             }
             // The response stays where it is on screen, or comes into view.
@@ -346,13 +349,13 @@ impl Viewer<'_> {
             return self.close_selected();
         };
         let response = self.layout.items[item].parent.unwrap_or(item);
-        let page = self.page();
+        let transcript = self.page().transcript_mut();
         for part in range.clone() {
-            if let Some(entry) = page.transcript.entry(part) {
+            if let Some(entry) = transcript.entry(part) {
                 entry.set_expanded(false);
             }
         }
-        if let Some(entry) = page.transcript.entry(range.start) {
+        if let Some(entry) = transcript.entry(range.start) {
             entry.set_group_open(false);
         }
         let node = Node::Response(range.start);
@@ -387,13 +390,13 @@ impl Viewer<'_> {
             Node::Response(_) => self.layout.items[item].parent.unwrap_or(item),
             Node::Entry(_) => item,
         };
-        let responses = self.page().transcript.responses();
-        let page = self.page();
-        page.transcript
+        let transcript = self.page().transcript_mut();
+        let responses = transcript.responses();
+        transcript
             .entries()
             .for_each(|entry| entry.set_expanded(open));
         for range in responses {
-            if let Some(entry) = page.transcript.entry(range.start) {
+            if let Some(entry) = transcript.entry(range.start) {
                 entry.set_group_open(open);
             }
         }
@@ -412,7 +415,7 @@ impl Viewer<'_> {
         if !page.messages.is_empty() {
             let at = transcript::horizon(&page.messages, WINDOW);
             if at > page.start {
-                page.transcript = page.saved(at..page.messages.len());
+                *page.transcript_mut() = page.saved(at..page.messages.len());
                 page.start = at;
             }
         }
@@ -459,14 +462,10 @@ impl Viewer<'_> {
         let selected = self.layout.items[item].node.entry();
         let page = self.page();
         let count = page.transcript.len();
-        let is_prompt = |page: &mut Page, at: usize| {
-            page.transcript
-                .entry(at)
-                .is_some_and(|entry| entry.is_user())
-        };
+        let is_prompt = |at| page.transcript.get(at).is_some_and(|entry| entry.is_user());
         let found = match forward {
-            true => (selected + 1..count).find(|&at| is_prompt(page, at)),
-            false => (0..selected).rev().find(|&at| is_prompt(page, at)),
+            true => (selected + 1..count).find(|&at| is_prompt(at)),
+            false => (0..selected).rev().find(|&at| is_prompt(at)),
         };
         match found {
             Some(at) => {
@@ -499,7 +498,7 @@ impl Viewer<'_> {
         let Node::Entry(selected) = self.selected()? else {
             return None;
         };
-        let entry = self.page().transcript.entry(selected)?;
+        let entry = self.page().transcript.get(selected)?;
         Some((entry.at()?, entry.prompt()?.to_owned()))
     }
 
@@ -574,13 +573,13 @@ impl Viewer<'_> {
         let prompt = match node {
             Node::Entry(at) => page
                 .transcript
-                .entry(at)
+                .get(at)
                 .and_then(|entry| entry.prompt().map(str::to_owned)),
             Node::Response(_) => None,
         };
         let at = (node.entry()..=last)
             .rev()
-            .find_map(|at| page.transcript.entry(at).and_then(|entry| entry.at()));
+            .find_map(|at| page.transcript.get(at).and_then(|entry| entry.at()));
         let Some(at) = at else {
             self.note = Some(Note::said(
                 "this is not saved yet: fork once the answer ends",
@@ -652,10 +651,12 @@ impl Viewer<'_> {
     pub(super) fn draw(&mut self) -> Result<()> {
         let (width, height) = screen::size()?;
         let spinner = SPINNER[self.frame % SPINNER.len()];
-        let style = self.style.clone();
-        // Read the old viewport before changing history or wrapping. Keep
-        // the page and its layout in sync even if another key arrives next.
-        if matches!(self.page().place, Place::At { .. })
+        let page_index = self.pages.len() - 1;
+        let switched = self.layout_page != page_index;
+        // Read the old viewport before changing history or wrapping, but
+        // never use another page's layout to anchor this page.
+        if !switched
+            && matches!(self.page().place, Place::At { .. })
             && let Some((item, top)) = self.position()
         {
             let node = self.layout.items[item].node;
@@ -669,20 +670,17 @@ impl Viewer<'_> {
                 }
             }
         }
-        let page = self.page();
-        let mut layout = layout(
-            &mut page.transcript,
-            width.saturating_sub(2),
-            &style,
-            spinner,
-        );
-        layout.height = height.saturating_sub(CHROME).max(1);
-        self.layout = layout;
+        let page = &mut self.pages[page_index];
+        page.layout_dirty |= switched;
+        self.layout_page = page_index;
+        self.layout
+            .refresh(page, width.saturating_sub(2), &self.style);
+        self.layout.height = height.saturating_sub(CHROME).max(1);
         if std::mem::take(&mut self.editing) {
             let page = self.page();
             let latest = (0..page.transcript.len()).rev().find(|&at| {
                 page.transcript
-                    .entry(at)
+                    .get(at)
                     .is_some_and(|entry| entry.prompt().is_some())
             });
             if let Some(at) = latest {
@@ -708,19 +706,15 @@ impl Viewer<'_> {
         // row wrap onto the next line (especially from the bottom row).
         let mut lines = vec![clipped(&self.header(width), width.saturating_sub(1))];
         lines.extend(
-            self.layout
-                .rows
-                .iter()
-                .enumerate()
-                .skip(top)
+            (top..self.layout.rows.len())
                 .take(self.layout.height)
-                .map(|(row, line)| {
+                .map(|row| {
                     let mark = match (marked.contains(&row), within.contains(&row)) {
                         (true, _) => palette().accent.paint("▌ ").to_string(),
                         (false, true) => palette().muted.paint("▏ ").to_string(),
                         (false, false) => "  ".to_owned(),
                     };
-                    mark + &clipped(line, width.saturating_sub(2))
+                    mark + &clipped(&self.layout.row(row, spinner), width.saturating_sub(2))
                 }),
         );
         if self.layout.items.is_empty() {
@@ -795,8 +789,15 @@ impl Viewer<'_> {
         }
         let mut keys = vec!["↑↓ move", "←→ close/open", "{ } prompts"];
         let agent = self.selected_agent().is_some();
-        let prompt = self.selected_prompt().is_some();
         let thread = self.pages.len() == 1;
+        let prompt = match self.selected() {
+            Some(Node::Entry(at)) if thread => self
+                .page()
+                .transcript
+                .get(at)
+                .is_some_and(|entry| entry.prompt().is_some()),
+            _ => false,
+        };
         if agent {
             keys.push("⏎ open subagent");
         }
