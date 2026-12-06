@@ -25,10 +25,13 @@ pub struct Source {
     pub machine: String,
     pub root: String,
     pub branch: String,
+    /// The specific commit whose reachable history was approved for the seed.
+    #[serde(default)]
+    pub seed: String,
 }
 
 impl Source {
-    fn matches(&self, project: &Project) -> bool {
+    pub fn matches(&self, project: &Project) -> bool {
         project.host_copy == Consent::Granted
             && project.remote.is_none()
             && project.locations.get(&self.machine) == Some(&self.root)
@@ -49,7 +52,7 @@ pub struct Server<'a> {
 pub fn check_name(name: &str) -> Result<()> {
     // Joining a registry key must yield exactly one portable path component.
     ensure!(
-        !name.is_empty() && !matches!(name, "." | ".." | ".hey-worktrees")
+        !name.is_empty() && !matches!(name, "." | "..") && !name.eq_ignore_ascii_case(".hey-worktrees")
             && !name.ends_with(['.', ' '])
             && !name.chars().any(|c| c.is_control() || "/\\:<>\"|?*".contains(c)),
         "invalid project name for a native checkout"
@@ -63,6 +66,7 @@ impl Server<'_> {
         let project = self.projects.get(name).context("unknown project")?;
         let source = project.native.as_ref().context("native project sync not enabled")?;
         ensure!(source.machine == machine && source.matches(&project), "project sync is not authorized for this source");
+        oid(&source.seed).context("native sync has no approved seed")?;
         let checkout = self.projects.clone_dir(name);
         let existing = match project.locations.get(self.machine) {
             Some(path) if Path::new(path) == checkout => Some(checkout),
@@ -77,7 +81,7 @@ impl Server<'_> {
             return Ok(Tips::default());
         };
         Ok(Tips {
-            base: tip(&dir, &format!("{SOURCE_REFS}{}", source.branch))?,
+            base: Some(source_tip(&dir, &source)?),
             tasks: refs(&dir, HOST_TASKS)?,
         })
     }
@@ -88,24 +92,23 @@ impl Server<'_> {
         let head = format!("{HEADS}{}", source.branch);
         let track = format!("{SOURCE_REFS}{}", source.branch);
         if let Some(dir) = existing {
-            import(&dir, &head, &track, bytes)?;
-            return Ok(());
+            let previous = source_tip(&dir, &source)?;
+            let prepared = Incoming::verify(Some(&dir), &head, bytes, Some(&previous), None, true)?;
+            return self.projects.update_native(name, self.machine, &source, |dir| {
+                ensure!(source_tip(dir, &source)? == previous, "synced base moved; retry the upload");
+                prepared.publish(dir, &track, Some(&previous))
+            });
         }
+        let prepared = Incoming::verify(None, &head, bytes, None, Some(&source.seed), true)?;
         let checkout = self.projects.clone_dir(name);
         let parent = checkout.parent().context("missing project directory")?;
         fs::create_dir_all(parent)?;
         let tmp = Scratch::new(parent)?;
         let dir = tmp.0.join("checkout");
-        fs::create_dir(&dir)?;
-        let seed = tmp.0.join("seed.bundle");
-        fs::write(&seed, bytes)?;
-        let oid = bundle_head(&dir, &seed, &head)?;
-        let format = if oid.len() == 64 { "sha256" } else { "sha1" };
-        checkout_git(&dir, |c| {
-            c.args(["init", "--template=", &format!("--object-format={format}")])
-        })?;
-        let oid = import_file(&dir, &head, &track, &seed)?;
-        checkout_git(&dir, |c| c.args(["checkout", "--detach", &oid, "--"]))?;
+        private_dir(&dir)?;
+        init(&dir, &source.seed, false)?;
+        prepared.publish(&dir, &track, None)?;
+        checkout_git(&dir, |c| c.args(["checkout", "--detach", &source.seed, "--"]))?;
         // Recheck consent, the registered source and the destination under the registry lock.
         self.projects.finish_native(name, self.machine, &source, &dir)?;
         Ok(())
@@ -116,9 +119,11 @@ impl Server<'_> {
         ensure!(!topic.is_empty() && topic.len() <= 80 && topic.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             "task topic must be 1–80 letters, numbers, hyphens or underscores");
         let branch = format!("hey/{topic}");
-        let base = tip(&dir, &format!("{SOURCE_REFS}{}", source.branch))?.context("no client base has synced")?;
-        let worktrees = dir.parent().context("missing project directory")?.join(".hey-worktrees").join(name);
-        fs::create_dir_all(&worktrees)?;
+        let base = source_tip(&dir, &source)?;
+        let parent = dir.parent().context("missing project directory")?.join(".hey-worktrees");
+        private_dir(&parent)?;
+        let worktrees = parent.join(name);
+        private_dir(&worktrees)?;
         let path = worktrees.join(topic);
         ensure!(matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
             "task worktree already exists: {}", path.display());
@@ -163,6 +168,9 @@ async fn exchange(client: &Client, machine: &str, info: &ProjectInfo) -> Result<
             continue;
         }
         let dir = PathBuf::from(&info.root);
+        let local = dir.clone();
+        let expected = source.clone();
+        tokio::task::spawn_blocking(move || live_source(&local, &expected)).await??;
         let tips = client.project_sync_tips(&name).await?;
         let mut errors = Vec::new();
         let base = tips.base.as_deref();
@@ -179,10 +187,10 @@ async fn exchange(client: &Client, machine: &str, info: &ProjectInfo) -> Result<
                 errors.push(format!("hey/{topic}: {error:#}"));
             }
         }
-        let head = format!("{HEADS}{}", source.branch);
         // Report a failure in one direction without blocking the other.
         let upload = async {
-            if let Some(bytes) = tokio::task::spawn_blocking(move || export(&dir, &head, tips.base.as_deref())).await?? {
+            let source = source.clone();
+            if let Some(bytes) = tokio::task::spawn_blocking(move || export_source(&dir, &source, tips.base.as_deref())).await?? {
                 client.project_sync_upload(&name, bytes).await?;
             }
             Ok::<_, anyhow::Error>(())
@@ -220,10 +228,20 @@ fn command(dir: &Path) -> Command {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_OBJECT_DIRECTORY")
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE")
+        .env_remove("GIT_PREFIX")
+        .env_remove("GIT_IMPLICIT_WORK_TREE")
+        .env_remove("GIT_SHALLOW_FILE")
+        .env("GIT_GRAFT_FILE", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "fetch.fsckObjects=true"]);
+        .args([
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false",
+            "-c", "advice.graftFileDeprecated=false",
+            "-c", "fetch.fsckObjects=true",
+        ]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -249,7 +267,8 @@ fn git(dir: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Result<St
 // system or global Git configuration during an automatic checkout.
 fn checkout_git(dir: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Result<String> {
     git(dir, |c| {
-        c.env("GIT_CONFIG_NOSYSTEM", "1")
+        c.env_remove("GIT_CONFIG")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS");
@@ -257,7 +276,7 @@ fn checkout_git(dir: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> 
     })
 }
 
-fn oid(text: &str) -> Result<&str> {
+pub fn oid(text: &str) -> Result<&str> {
     ensure!(matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "invalid Git object ID");
     Ok(text)
 }
@@ -287,6 +306,12 @@ fn tip(dir: &Path, name: &str) -> Result<Option<String>> {
     check_ref(dir, name)?;
     // for-each-ref matches descendants too; only use the exact, non-symbolic ref.
     Ok(refs(dir, name)?.remove(""))
+}
+
+pub fn source_tip(dir: &Path, source: &Source) -> Result<String> {
+    let base = tip(dir, &format!("{SOURCE_REFS}{}", source.branch))?.context("no client base has synced")?;
+    ensure!(ancestor(dir, &source.seed, &base)?, "synced base does not descend from its approved seed");
+    Ok(base)
 }
 
 fn ancestor(dir: &Path, old: &str, new: &str) -> Result<bool> {
@@ -325,6 +350,45 @@ pub fn overlap(dir: &Path, source: &Source) -> Result<Vec<String>> {
     Ok(warnings)
 }
 
+fn live_source(dir: &Path, source: &Source) -> Result<String> {
+    oid(&source.seed)?;
+    let root = git(dir, |c| c.args(["rev-parse", "--show-toplevel"]))?;
+    ensure!(Path::new(root.trim_end_matches(['\r', '\n'])) == dir && dir == Path::new(&source.root),
+        "native source is no longer at the approved Git root");
+    ensure!(git(dir, |c| c.arg("remote"))?.is_empty(), "native source now has a Git remote");
+    let shallow = git(dir, |c| c.args(["rev-parse", "--is-shallow-repository"]))?;
+    ensure!(shallow.trim() == "false", "native source must not be a shallow repository");
+    let head = format!("{HEADS}{}", source.branch);
+    tip(dir, &head)?.context("approved source branch is missing")
+}
+
+fn export_source(dir: &Path, source: &Source, have: Option<&str>) -> Result<Option<Vec<u8>>> {
+    let current = live_source(dir, source)?;
+    if have == Some(&current) {
+        return Ok(None);
+    }
+    let head = format!("{HEADS}{}", source.branch);
+    let tmp = Scratch::new(&std::env::temp_dir())?;
+    let view = tmp.0.join("repo");
+    private_dir(&view)?;
+    init_view(&view, &source.seed, Some(dir))?;
+    let (next, previous) = if let Some(have) = have {
+        oid(have)?;
+        ensure!(is_commit(&view, have)?, "host base is unknown in this repository; not sending a complete bundle");
+        ensure!(ancestor(&view, &source.seed, have)?, "host base does not descend from the approved seed");
+        check_advance(&view, have, &current, true)?;
+        (current.as_str(), Some(have))
+    } else {
+        ensure!(ancestor(&view, &source.seed, &current)?, "approved seed is no longer on the source branch");
+        // Even if there are newer commits, the initial upload is the approved snapshot only.
+        (source.seed.as_str(), None)
+    };
+    let file = tmp.0.join("project.bundle");
+    create_bundle(&view, &file, &head, next, previous)?;
+    ensure!(live_source(dir, source)? == current, "source branch moved while preparing upload; retry");
+    Ok(Some(fs::read(file)?))
+}
+
 fn export(dir: &Path, head: &str, have: Option<&str>) -> Result<Option<Vec<u8>>> {
     let Some(current) = tip(dir, head)? else { return Ok(None) };
     if have == Some(&current) { return Ok(None); }
@@ -349,26 +413,127 @@ fn bundle_head(dir: &Path, file: &Path, head: &str) -> Result<String> {
     Ok(oid(hash)?.to_owned())
 }
 
-fn import_file(dir: &Path, head: &str, track: &str, file: &Path) -> Result<String> {
-    let next = bundle_head(dir, file, head)?;
-    let previous = tip(dir, track)?;
-    if previous.as_deref() == Some(&next) { return Ok(next); }
-    git(dir, |c| c.args(["bundle", "unbundle"]).arg(file))?;
-    ensure!(git(dir, |c| c.args(["cat-file", "-t", &next]))?.trim() == "commit", "bundle tip is not a commit");
-    if let Some(old) = &previous {
-        ensure!(ancestor(dir, old, &next)?, "{track} diverged ({old} → {next}); preserving the previous tip");
+fn init(dir: &Path, hash: &str, bare: bool) -> Result<()> {
+    let format = if oid(hash)?.len() == 64 { "sha256" } else { "sha1" };
+    checkout_git(dir, |c| {
+        c.args(["init", "--template=", &format!("--object-format={format}")]);
+        if bare { c.arg("--bare"); }
+        c
+    })?;
+    Ok(())
+}
+
+fn init_view(view: &Path, hash: &str, alternate: Option<&Path>) -> Result<()> {
+    init(view, hash, true)?;
+    if let Some(dir) = alternate {
+        let objects = git(dir, |c| c.args(["rev-parse", "--path-format=absolute", "--git-path", "objects"]))?;
+        let path = objects.strip_suffix('\n').context("invalid Git object directory")?;
+        ensure!(!path.contains(['\r', '\n']) && Path::new(path).is_absolute(), "invalid Git object directory");
+        fs::write(view.join("objects/info/alternates"), objects)?;
     }
-    let old = previous.unwrap_or_else(|| "0".repeat(next.len()));
-    git(dir, |c| c.args(["update-ref", "--no-deref", track, &next, &old]))?;
-    Ok(next)
+    Ok(())
+}
+
+fn is_commit(dir: &Path, hash: &str) -> Result<bool> {
+    oid(hash)?;
+    Ok(output(dir, |c| c.args(["cat-file", "-t", hash]))?.stdout == b"commit\n")
+}
+
+fn check_advance(dir: &Path, old: &str, new: &str, source: bool) -> Result<()> {
+    ensure!(ancestor(dir, old, new)?, "branch diverged ({old} → {new}); preserving the previous tip");
+    if source {
+        let roots = git(dir, |c| c.args(["rev-list", "--max-parents=0", &format!("{old}..{new}")]))?;
+        ensure!(roots.is_empty(), "source update introduces unrelated history");
+    }
+    Ok(())
+}
+
+/// Create a bundle from a frozen ref in a temporary repository. It can only
+/// contain objects reachable from `next`, excluding `previous`'s history.
+fn create_bundle(dir: &Path, file: &Path, head: &str, next: &str, previous: Option<&str>) -> Result<()> {
+    check_ref(dir, head)?;
+    checkout_git(dir, |c| c.args(["update-ref", "--no-deref", head, next]))?;
+    checkout_git(dir, |c| c.args(["bundle", "create"]).arg(file).arg(head).args(previous.map(|p| format!("^{p}"))))?;
+    ensure!(fs::metadata(file)?.len() <= MAX_BUNDLE as u64, "Git bundle exceeds {MAX_BUNDLE} bytes");
+    Ok(())
+}
+
+struct Incoming {
+    _tmp: Scratch,
+    next: String,
+    clean_bundle: Option<PathBuf>,
+}
+
+impl Incoming {
+    fn verify(
+        dir: Option<&Path>, head: &str, bytes: &[u8], previous: Option<&str>, seed: Option<&str>, source: bool,
+    ) -> Result<Self> {
+        ensure!(bytes.len() <= MAX_BUNDLE, "Git bundle exceeds {MAX_BUNDLE} bytes");
+        let tmp = Scratch::new(&std::env::temp_dir())?;
+        let file = tmp.0.join("incoming.bundle");
+        fs::write(&file, bytes)?;
+        let next = bundle_head(&tmp.0, &file, head)?;
+        if let Some(seed) = seed {
+            ensure!(next == seed, "bundle does not match the approved seed {seed}");
+        }
+        if previous == Some(&next) {
+            return Ok(Self { _tmp: tmp, next, clean_bundle: None });
+        }
+        let view = tmp.0.join("quarantine");
+        private_dir(&view)?;
+        init_view(&view, &next, dir)?;
+        checkout_git(&view, |c| c.args(["bundle", "unbundle"]).arg(&file))?;
+        ensure!(is_commit(&view, &next)?, "bundle tip is not a commit");
+        if let Some(old) = previous {
+            check_advance(&view, old, &next, source)?;
+        }
+        // The incoming pack may carry objects unrelated to the advertised tip.
+        // Never move it into the live repository. Regenerate a pack from the
+        // verified commit graph, discarding everything outside the accepted range.
+        let clean_bundle = tmp.0.join("verified.bundle");
+        create_bundle(&view, &clean_bundle, head, &next, previous)?;
+        Ok(Self { _tmp: tmp, next, clean_bundle: Some(clean_bundle) })
+    }
+
+    fn publish(&self, dir: &Path, track: &str, previous: Option<&str>) -> Result<()> {
+        if let Some(bundle) = &self.clean_bundle {
+            checkout_git(dir, |c| c.args(["bundle", "unbundle"]).arg(bundle))?;
+            let zero = "0".repeat(self.next.len());
+            git(dir, |c| c.args(["update-ref", "--no-deref", track, &self.next, previous.unwrap_or(&zero)]))?;
+        }
+        Ok(())
+    }
 }
 
 fn import(dir: &Path, head: &str, track: &str, bytes: &[u8]) -> Result<String> {
-    ensure!(bytes.len() <= MAX_BUNDLE, "Git bundle exceeds {MAX_BUNDLE} bytes");
-    let tmp = Scratch::new(&std::env::temp_dir())?;
-    let file = tmp.0.join("project.bundle");
-    fs::write(&file, bytes)?;
-    import_file(dir, head, track, &file)
+    let previous = tip(dir, track)?;
+    let prepared = Incoming::verify(Some(dir), head, bytes, previous.as_deref(), None, false)?;
+    prepared.publish(dir, track, previous.as_deref())?;
+    Ok(prepared.next)
+}
+
+fn private_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(dir);
+    match created {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(dir)?;
+            ensure!(metadata.is_dir(), "not a private directory: {}", dir.display());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(metadata.permissions().mode() & 0o077 == 0, "not a private directory: {}", dir.display());
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct Scratch(PathBuf);

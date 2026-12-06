@@ -751,15 +751,17 @@ remote, skills are the host's, from where `hey --serve` runs, and subagents have
 ## Working on Git projects without a remote
 
 Open an updated hey client from the repository, on the branch that hey should
-use as its base, and ask hey to adopt the project. After you approve the host
-copy, the client sends the committed base branch over the existing authenticated
-hey connection. No GitHub account, SSH setup, or `[sync]` entry is needed. The
-client and server both need a version with native Git sync.
+use as its base, and ask hey to adopt the project. The approval identifies the
+branch and the exact commit it will seed, taken when you opened the client. The
+client sends that commit's reachable history, including files deleted in later
+commits, over the existing authenticated hey connection. No GitHub account,
+SSH setup, or `[sync]` entry is needed. Both sides need native Git sync.
 
-The host can keep working when the client goes offline. New tasks use a separate
-`hey/<topic>` worktree from the latest base the host has received. While a
-client is open in the original repo, it exchanges commits on connection and
-then periodically (normally every five seconds), retrying after interruptions.
+The host can keep working when the client goes offline. Adoption allows hey to
+create separate `hey/<topic>` task worktrees from the latest synced base without
+another adoption prompt. While a client is open in the original repo, it
+exchanges commits on connection and then periodically (normally every five
+seconds), retrying after interruptions.
 Your original branch remains yours to edit; host commits appear as `hey/<topic>`
 remote-tracking refs. For example, inspect a task with
 `git log HEAD..hey/<topic>` and integrate it when you're ready.
@@ -767,10 +769,11 @@ remote-tracking refs. For example, inspect a task with
 Sync never copies uncommitted changes, merges branches, propagates branch
 deletions, or overwrites a non-fast-forward tracking ref. `project status` can
 flag paths changed by both sides; a shared path isn't necessarily a merge
-conflict. Native sync uses one pinned client repository and base branch, and
-individual transfers are capped at 64 MiB. Adoption shares the base branch's
-reachable history, including files deleted in later commits. Repositories with
-an `origin` still use their Git remote, and `[sync]` remains one-way file sync.
+conflict. After seeding, the client only sends fast-forwards from a base both
+sides know; a rewrite or a merge of unrelated histories stops that upload.
+Transfers are capped at 64 MiB. Native sync requires the original repository
+without any Git remote and does not support shallow repositories. Projects
+with a Git remote still use that remote, and `[sync]` remains one-way file sync.
 
 ## Project instructions
 

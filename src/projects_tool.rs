@@ -137,16 +137,46 @@ impl ProjectTool {
         let mut reports = Vec::new();
         for (machine, path) in &project.locations {
             match self.report(machine, path).await {
-                Ok(report) => {
+                Ok(mut report) => {
+                    if let Some(source) = &project.native
+                        && machine == &self.host
+                        && std::path::Path::new(path) == self.projects.clone_dir(name)
+                    {
+                        let dir = std::path::PathBuf::from(path);
+                        let source = source.clone();
+                        let branch = format!("{}{}", crate::project_sync::SOURCE_REFS, source.branch);
+                        let tracked = tokio::task::spawn_blocking(move || {
+                            crate::project_sync::source_tip(&dir, &source)
+                        })
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result);
+                        match tracked {
+                            Ok(head) => {
+                                report = Report { branch, head, dirty: report.dirty, ..Report::default() };
+                            }
+                            Err(error) => {
+                                out.push_str(&format!("- {machine} {path}: {branch} unavailable ({error:#})\n"));
+                                continue;
+                            }
+                        }
+                    }
                     out.push_str(&format!("- {machine} {path}: {}\n", report.describe()));
-                    reports.push((machine.clone(), report));
+                    if let Some(source) = &project.native && machine == &source.machine && report.branch != source.branch {
+                        out.push_str(&format!("  Not comparing against the synced base: `{}` is not checked out.\n", source.branch));
+                    } else {
+                        reports.push((machine.clone(), report));
+                    }
                 }
                 Err(error) => out.push_str(&format!("- {machine} {path}: unreachable ({error})\n")),
             }
         }
         match reports.as_slice() {
+            [(_, a), (_, b)] if project.native.is_some() && !a.missing && !b.missing && a.head != b.head => {
+                out.push_str("The source branch and host tracking ref differ; automatic sync requires a fast-forward.\n");
+            }
             [(_, a), (_, b)] => out.push_str(&format!("{}\n", projects::compare(a, b))),
-            [_] if project.locations.len() == 1 => out.push_str("only one copy exists\n"),
+            _ if project.locations.len() == 1 => out.push_str("only one copy exists\n"),
             _ => {}
         }
         if let (Some(source), Some(path)) = (project.native, project.locations.get(&self.host)) {
@@ -169,19 +199,40 @@ impl ProjectTool {
         if let Some(path) = project.locations.get(&self.host) {
             return Ok(format!("the host already has `{name}` in {path}"));
         }
-        match project.host_copy {
-            Consent::Never => {
-                return Err(failed(
-                    "the user refused a copy on this host; do not ask again",
-                ));
+        if project.host_copy == Consent::Never {
+            return Err(failed("the user refused a copy on this host; do not ask again"));
+        }
+        let native = if project.remote.is_none() {
+            let client = self.client.as_deref().ok_or_else(|| failed(
+                "Connect a hey client from this repository to seed it without a git remote",
+            ))?;
+            let info = self.client_project.as_ref().ok_or_else(|| failed(
+                "Open hey in the repository to approve native adoption",
+            ))?;
+            if info.remote.is_some() || project.locations.get(client) != Some(&info.root) {
+                return Err(failed("adopt from the registered client repository without a git remote"));
             }
-            Consent::Granted => {}
-            Consent::Unasked => {
+            let (branch, seed) = if let Some(source) = &project.native {
+                if source.machine != client || source.root != info.root {
+                    return Err(failed("native sync is already pinned to another source"));
+                }
+                let seed = crate::project_sync::oid(&source.seed)
+                    .map_err(|_| failed("native sync has no approved seed"))?;
+                (source.branch.as_str(), seed)
+            } else {
+                info.native_base().map_err(|error| failed(format!("{error:#}")))?
+            };
+            Some((client, info, branch, seed))
+        } else {
+            None
+        };
+        let mut confirmed = false;
+        if project.host_copy == Consent::Unasked || (native.is_some() && project.native.is_none()) {
                 let target = self.projects.clone_dir(name);
-                let details = if project.remote.is_none() {
-                    "This shares the current branch's committed history, including files deleted in later commits. Uncommitted files stay on your machine."
+                let details = if let Some((_, _, branch, seed)) = native {
+                    format!("This shares the committed history of {branch} at {seed}, including files deleted in later commits, and syncs future fast-forward updates automatically. Hey can create separate task worktrees on the host without another adoption prompt; uncommitted files stay on your machine.")
                 } else {
-                    "Changes will be synced back through git."
+                    "Changes will be synced back through git.".to_owned()
                 };
                 let ask = Ask::Question {
                     question: format!(
@@ -198,7 +249,10 @@ impl ProjectTool {
                 };
                 match self.run.ask(ask).await {
                     Decision::Answer(answer) if answer.starts_with("Yes") => {
-                        self.save(name, |p| p.host_copy = Consent::Granted)?;
+                        confirmed = true;
+                        if native.is_none() {
+                            self.save(name, |p| p.host_copy = Consent::Granted)?;
+                        }
                     }
                     Decision::Answer(answer) if answer.starts_with("Never") => {
                         self.save(name, |p| p.host_copy = Consent::Never)?;
@@ -207,16 +261,10 @@ impl ProjectTool {
                     Decision::Stop => return Err(failed("stopped")),
                     _ => return Err(failed("the user declined for now; do not clone")),
                 }
-            }
         }
-        let Some(remote) = project.remote.clone() else {
-            let client = self.client.as_deref().ok_or_else(|| failed(
-                "Connect a hey client from this repository to seed it without a git remote",
-            ))?;
-            let info = self.client_project.as_ref().ok_or_else(|| failed(
-                "Open hey in the repository to approve native adoption",
-            ))?;
-            self.projects.begin_native(name, client, info).map_err(|error| failed(format!("{error:#}")))?;
+        if let Some((client, info, _, _)) = native {
+            self.projects.begin_native(name, client, info, project.native.as_ref(), confirmed)
+                .map_err(|error| failed(format!("{error:#}")))?;
             // The client loop notices the newly approved source without a shell call.
             let seeded = async {
                 loop {
@@ -230,7 +278,8 @@ impl ProjectTool {
                 Ok(path) => format!("seeded `{name}` at {path} on {}; start `hey/<task>` from its `hey-source` tracking ref", self.host),
                 Err(_) => format!("Native Git adoption for `{name}` is pending. Keep the updated client open in that repository until the first bundle imports; check `project status` before using the host copy."),
             });
-        };
+        }
+        let remote = project.remote.ok_or_else(|| failed("missing project remote"))?;
         let target = self.projects.clone_dir(name);
         let mut command = tokio::process::Command::new("git");
         command.arg("clone");

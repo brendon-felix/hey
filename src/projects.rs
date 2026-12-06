@@ -39,6 +39,9 @@ pub struct ProjectInfo {
     pub remote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Commit on the branch when the client opened this repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 /// Whether the user lets the host keep its own copy of a project.
@@ -152,6 +155,9 @@ impl Registry {
         let mut seen: BTreeMap<String, String> = BTreeMap::new();
         let mut dupes = Vec::new();
         for (name, project) in &self.projects {
+            if project.native.is_some() {
+                continue;
+            }
             let Some(key) = project
                 .remote
                 .as_deref()
@@ -213,11 +219,10 @@ impl Projects {
     pub fn merge(&self, from: &str, into: &str) -> Result<()> {
         anyhow::ensure!(from != into, "cannot merge `{from}` into itself");
         let mut registry = self.lock();
-        anyhow::ensure!(registry.projects.contains_key(into), "no project `{into}`");
-        let source = registry
-            .projects
-            .remove(from)
-            .with_context(|| format!("no project `{from}`"))?;
+        let target = registry.projects.get(into).with_context(|| format!("no project `{into}`"))?;
+        let source = registry.projects.get(from).with_context(|| format!("no project `{from}`"))?;
+        anyhow::ensure!(target.native.is_none() && source.native.is_none(), "cannot merge native-sync projects");
+        let source = registry.projects.remove(from).expect("project locked");
         registry.fold(into, source);
         self.save(&registry)
     }
@@ -350,24 +355,65 @@ impl Projects {
         Ok(true)
     }
 
-    /// Pin native sync to the registered client path and its selected base branch.
-    pub fn begin_native(&self, name: &str, machine: &str, info: &ProjectInfo) -> Result<()> {
+    /// Pin native sync to the approved client path, base branch and seed commit.
+    pub fn begin_native(
+        &self,
+        name: &str,
+        machine: &str,
+        info: &ProjectInfo,
+        expected: Option<&crate::project_sync::Source>,
+        confirmed: bool,
+    ) -> Result<()> {
         crate::project_sync::check_name(name)?;
         let mut registry = self.lock();
         let project = registry.projects.get_mut(name).context("unknown project")?;
-        anyhow::ensure!(project.remote.is_none() && info.remote.is_none() && project.host_copy == Consent::Granted, "native sync requires a no-origin project and host-copy consent");
+        anyhow::ensure!(project.remote.is_none() && info.remote.is_none(), "native sync requires a repository without a Git remote");
         anyhow::ensure!(project.locations.get(machine) == Some(&info.root), "adopt from the registered client repository");
-        if let Some(existing) = &project.native {
+        anyhow::ensure!(project.native.as_ref() == expected, "native source changed; request adoption again");
+        anyhow::ensure!(project.host_copy != Consent::Never && (confirmed || project.host_copy == Consent::Granted),
+            "native sync requires host-copy consent");
+        let previous_consent = project.host_copy;
+        if let Some(existing) = expected {
             anyhow::ensure!(existing.machine == machine && existing.root == info.root, "native sync is already pinned to another source");
-            return Ok(());
+            crate::project_sync::oid(&existing.seed).context("native sync has no approved seed")?;
+            if previous_consent == Consent::Granted {
+                return Ok(());
+            }
+        } else {
+            anyhow::ensure!(confirmed, "the native seed commit needs explicit approval");
+            let (branch, seed) = info.native_base()?;
+            project.native = Some(crate::project_sync::Source {
+                machine: machine.into(),
+                root: info.root.clone(),
+                branch: branch.into(),
+                seed: seed.into(),
+            });
         }
-        let branch = info.branch.as_ref().context("project needs a checked-out base branch with a commit")?;
-        project.native = Some(crate::project_sync::Source { machine: machine.into(), root: info.root.clone(), branch: branch.clone() });
+        project.host_copy = Consent::Granted;
         if let Err(error) = self.save(&registry) {
-            registry.projects.get_mut(name).expect("project locked").native = None;
+            let project = registry.projects.get_mut(name).expect("project locked");
+            project.native = expected.cloned();
+            project.host_copy = previous_consent;
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Publish an update only while the original authorization is still in force.
+    pub fn update_native<T>(
+        &self,
+        name: &str,
+        host: &str,
+        source: &crate::project_sync::Source,
+        update: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let registry = self.lock();
+        let project = registry.projects.get(name).context("unknown project")?;
+        let target = self.clone_dir(name);
+        anyhow::ensure!(source.matches(project) && project.native.as_ref() == Some(source)
+            && project.locations.get(host).map(Path::new) == Some(&target),
+            "native project authorization changed while receiving history");
+        update(&target)
     }
 
     /// Publish a fully seeded checkout, provided the original authorization still holds.
@@ -479,11 +525,20 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// The project that holds `dir`, when it is in a git repository.
 pub fn detect(dir: &Path) -> Option<ProjectInfo> {
     let root = git(dir, &["rev-parse", "--show-toplevel"])?;
-    Some(ProjectInfo {
-        remote: remote_url(dir),
-        branch: git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD"),
-        root,
-    })
+    let branch = git(dir, &["symbolic-ref", "--quiet", "HEAD"])
+        .and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned));
+    let head = branch.as_ref().and_then(|name| {
+        git(dir, &["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")])
+    });
+    Some(ProjectInfo { remote: remote_url(dir), branch, root, head })
+}
+
+impl ProjectInfo {
+    pub fn native_base(&self) -> Result<(&str, &str)> {
+        let branch = self.branch.as_deref().context("project needs a checked-out base branch")?;
+        let head = self.head.as_deref().context("project needs a base commit; reopen an updated client in the repository")?;
+        Ok((branch, crate::project_sync::oid(head)?))
+    }
 }
 
 /// The repository's remote URL: `origin`, else `upstream`, else the first.
@@ -678,6 +733,7 @@ mod tests {
             root: root.into(),
             remote: remote.map(Into::into),
             branch: Some("main".into()),
+            head: None,
         }
     }
 

@@ -19,6 +19,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   routing out of host-only calls such as `spawn_agents`.
 - Give each working subagent its own terminal preview, with its label in the
   header instead of on every activity line.
+- Sync Git projects without a remote over the hey connection after explicit
+  approval of the seed commit; keep host tasks in separate worktrees.
 
 ## 0.4.0
 
