@@ -21,6 +21,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   header instead of on every activity line.
 - Sync Git projects without a remote over the hey connection after explicit
   approval of the seed commit; keep host tasks in separate worktrees.
+- Keep streamed previews out of interactive scrollback without hiding warnings,
+  and show the latest todo list after the answer.
 
 ## 0.4.0
 

@@ -52,15 +52,17 @@ pub(super) fn todos(name: &str, args: &str) -> Option<Vec<String>> {
     let palette = palette();
     let lines = todos.iter().map(|todo| {
         let mark = todo.status.mark();
+        // A checklist item is one line, not terminal input. Tabs and cursor
+        // controls would make the prompt painter miscount where it landed.
+        let text = todo.text.replace(char::is_control, " ");
         match todo.status {
-            crate::notes::TodoStatus::Done => format!(
-                "  {}",
-                palette.muted.paint(&format!("{mark} {}", todo.text))
-            ),
-            crate::notes::TodoStatus::InProgress => {
-                format!("  {} {}", palette.accent.paint(mark), todo.text.bold())
+            crate::notes::TodoStatus::Done => {
+                format!("  {}", palette.muted.paint(&format!("{mark} {text}")))
             }
-            crate::notes::TodoStatus::Pending => format!("  {mark} {}", todo.text),
+            crate::notes::TodoStatus::InProgress => {
+                format!("  {} {}", palette.accent.paint(mark), text.bold())
+            }
+            crate::notes::TodoStatus::Pending => format!("  {mark} {text}"),
         }
     });
     Some(lines.collect())

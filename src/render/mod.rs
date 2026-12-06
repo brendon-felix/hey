@@ -316,14 +316,16 @@ pub fn error(error: &dyn std::fmt::Display) {
     screen::line(format_args!("\n{} {error}", "Error:".red()));
 }
 
-/// A conversation already had, shown as it showed live.
+/// A conversation already had, replayed from its saved messages.
 pub fn conversation(messages: &[Message], style: &Style) {
     let mut stream = Stream::replaying(style);
     for message in messages {
         match message {
             Message::System { .. } => {}
             Message::User { content } => content.iter().for_each(|content| match content {
-                UserContent::Text(text) if !mention::is_context(&text.text) => {
+                UserContent::Text(text)
+                    if !mention::is_context(&text.text) && !crate::wake::is_prompt(&text.text) =>
+                {
                     match compaction::summary_in(&text.text) {
                         Some(summary) => stream.compacted(summary, None),
                         None => {

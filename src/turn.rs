@@ -160,7 +160,7 @@ pub async fn run(
 ) -> Turn {
     let mut status = Reporter::terminal();
     status.working();
-    let turn = match start(backend, thread, request, style).await {
+    let turn = match start(backend, thread, request, style, false).await {
         Ok(follow) => follow_to_end(backend, thread, follow, &mut status).await,
         Err(error) => {
             render::error(&format!("{error:#}"));
@@ -186,6 +186,7 @@ pub async fn start(
     thread: &SessionId,
     request: RunRequest,
     style: &Style,
+    repl: bool,
 ) -> anyhow::Result<Follow> {
     let start = backend.start(thread, request);
     tokio::pin!(start);
@@ -195,7 +196,7 @@ pub async fn start(
         started = &mut start => (started, false),
         Ok(()) = tokio::signal::ctrl_c() => (start.await, true),
     };
-    let mut follow = Follow::new(started?, style);
+    let mut follow = Follow::new(started?, style, repl);
     if interrupted {
         follow.stop(backend, thread).await;
     }
@@ -299,12 +300,12 @@ pub struct Follow {
 }
 
 impl Follow {
-    pub fn new(events: Events, style: &Style) -> Self {
+    pub fn new(events: Events, style: &Style, repl: bool) -> Self {
         let mut frames = tokio::time::interval(render::FRAME);
         frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
         Self {
             events,
-            stream: Stream::new(style),
+            stream: Stream::new(style, repl),
             seen: Seen::default(),
             frames,
             held: VecDeque::new(),

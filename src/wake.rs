@@ -42,6 +42,20 @@ pub struct Wake {
     pub surface: Surface,
 }
 
+const RESTART_PROMPT: &str = "The hey host restarted while you were answering, which stopped your reply. \
+                             Carry on from where you left off, unless it was already done.";
+const RECONNECTED: &str = "` reconnected. You asked to be continued when it did: ";
+
+/// These model-facing prompts are saved as user messages by old hosts too.
+/// Keep them in the conversation, but don't echo them at the REPL prompt.
+pub fn is_prompt(text: &str) -> bool {
+    text == RESTART_PROMPT
+        || text.strip_prefix('`').is_some_and(|text| {
+            text.split_once(RECONNECTED)
+                .is_some_and(|(machine, _)| !machine.is_empty() && !machine.contains(['`', '\n']))
+        })
+}
+
 impl Wake {
     /// A wake for a run the host's restart cut off, which has no machine to
     /// wait for: the host starts it again as soon as it is back up.
@@ -58,14 +72,9 @@ impl Wake {
     /// What the new run is asked.
     pub fn prompt(&self) -> String {
         if self.machine.is_empty() {
-            return "The hey host restarted while you were answering, which stopped your reply. \
-                    Carry on from where you left off, unless it was already done."
-                .into();
+            return RESTART_PROMPT.into();
         }
-        format!(
-            "`{}` reconnected. You asked to be continued when it did: {}",
-            self.machine, self.task
-        )
+        format!("`{}{RECONNECTED}{}", self.machine, self.task)
     }
 }
 
@@ -287,6 +296,18 @@ mod tests {
             },
             surface: Surface::Repl,
         }
+    }
+
+    #[test]
+    fn only_automatic_continuations_are_hidden_from_the_repl() {
+        assert!(is_prompt(&wake("").prompt()));
+        assert!(is_prompt(&wake("turing").prompt()));
+        // Conversations and older hosts already use these exact strings.
+        assert!(is_prompt(
+            "The hey host restarted while you were answering, which stopped your reply. Carry on from where you left off, unless it was already done."
+        ));
+        assert!(!is_prompt("The hey host restarted. Can you carry on?"));
+        assert!(!is_prompt("`turing` reconnected. Can you rerun the tests?"));
     }
 
     #[test]

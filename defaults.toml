@@ -62,8 +62,10 @@ colors = true
 # Ease streamed text in rather than showing each piece as it arrives.
 animations = true
 # How much shows of what the agent does besides answering. "full" shows all
-# of it, "preview" a few lines in a box (the latest, kept in place as they
-# change), "hidden" none.
+# of it, "preview" a few lines in a box, "hidden" a summary. In the interactive
+# REPL, preview boxes for reasoning, streaming command output, file changes,
+# and subagent steps stay live only. Result-only tools keep their usual
+# output. Ctrl+X opens the outline to inspect the details.
 #
 # The model's reasoning, under "Thought for 12s". In full it streams dimmed,
 # like the reply.

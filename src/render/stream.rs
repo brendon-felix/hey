@@ -61,6 +61,33 @@ enum Ending<'a> {
     Answered(&'a str),
 }
 
+/// Todo updates awaiting a result, and the latest one that succeeded.
+#[derive(Default)]
+struct Todos {
+    pending: Vec<(Option<CallId>, Vec<String>)>,
+    latest: Option<Vec<String>>,
+}
+
+impl Todos {
+    /// Whether this result has already been handled by the deferred checklist.
+    fn complete(&mut self, result: &ToolResult) -> bool {
+        let at = self
+            .pending
+            .iter()
+            .position(|(id, _)| id.as_ref() == Some(&result.call))
+            // Older events may not name the call on the way out.
+            .or_else(|| self.pending.iter().position(|(id, _)| id.is_none()));
+        if let Some(at) = at {
+            let (_, rows) = self.pending.remove(at);
+            if !result.is_error {
+                self.latest = Some(rows);
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// The calls of the current batch: kept in the live region while any of
 /// them still runs, and printed in order as those at the front finish.
 #[derive(Default)]
@@ -258,6 +285,8 @@ pub struct Stream {
     mode: Mode,
     reply: Reply,
     style: Style,
+    /// Whether streamed previews disappear at the end of their activity.
+    compact: bool,
     activity: Activity,
     /// The latest of what the agent does besides answering, while it goes
     /// on. Output that is not a terminal gets it once it ends.
@@ -265,6 +294,7 @@ pub struct Stream {
     /// Subagent previews stay live independently of the parent's output.
     agents: Vec<AgentPreview>,
     calls: Calls,
+    todos: Todos,
     /// Hidden activity so far, which one summary line stands for.
     group: Group,
     /// The calls the model has written, or is writing, that have yet to
@@ -281,18 +311,37 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(style: &Style) -> Self {
+    pub fn new(style: &Style, repl: bool) -> Self {
         let mode = match (std::io::stdout().is_terminal(), animations()) {
             (false, _) => Mode::Lines,
             (true, false) => Mode::Live,
             (true, true) => Mode::Animated,
         };
-        Self::with_mode(style, mode)
+        let mut stream = Self::with_mode(style, mode);
+        stream.compact = repl && mode != Mode::Lines;
+        stream
     }
 
-    /// A stream that shows a conversation already had, as it showed live.
+    /// Saved messages do not contain the events or boundaries of a live run.
     pub fn replaying(style: &Style) -> Self {
         Self::with_mode(style, Mode::Lines)
+    }
+
+    fn preview_output(&self, source: Source) -> Output {
+        let output = match source {
+            Source::Reasoning => self.style.thinking_output,
+            Source::Agent => self.style.subagent_output,
+            _ => self.style.tool_output,
+        };
+        if self.compact && output == Output::Preview && source != Source::Returned {
+            Output::Hidden
+        } else {
+            output
+        }
+    }
+
+    fn defers_todos(&self, name: &str) -> bool {
+        self.compact && self.style.tool_output != Output::Full && name == crate::tools::TODO
     }
 
     fn with_mode(style: &Style, mode: Mode) -> Self {
@@ -301,10 +350,12 @@ impl Stream {
             mode,
             reply: Reply::new(style),
             style: style.clone(),
+            compact: false,
             activity: Activity::Waiting,
             preview: None,
             agents: Vec::new(),
             calls: Calls::default(),
+            todos: Todos::default(),
             group: Group::default(),
             writing: Vec::new(),
             ran_live: false,
@@ -359,7 +410,8 @@ impl Stream {
     /// which shows where its reasoning does not, or only in preview.
     pub fn thought(&mut self, duration: Option<Duration>) {
         self.end_part();
-        if self.style.thinking_output == Output::Hidden
+        let output = self.preview_output(Source::Reasoning);
+        if output == Output::Hidden
             && self
                 .preview
                 .as_ref()
@@ -369,7 +421,7 @@ impl Stream {
             self.end_preview(Ending::Interrupted);
             return;
         }
-        match (self.style.thinking_output, &self.preview, duration) {
+        match (output, &self.preview, duration) {
             (Output::Full, _, _) => {}
             (_, Some(preview), Some(duration)) if preview.source() == Source::Reasoning => {
                 self.end_preview(Ending::Thought(duration));
@@ -387,9 +439,12 @@ impl Stream {
     /// The model began writing a call to `tool`, which ends the text before
     /// it.
     pub fn preparing(&mut self, tool: String) {
+        let defer = self.defers_todos(&tool);
         self.writing.push(Call::new(tool.clone()));
         self.set_activity(Activity::Preparing(tool));
-        self.end_reply();
+        if !defer {
+            self.end_reply();
+        }
     }
 
     /// More of the arguments of the call the model is writing, as raw JSON.
@@ -409,6 +464,15 @@ impl Stream {
         let written = written.or_else(|| self.writing.iter().position(|call| call.name() == name));
         if let Some(at) = written {
             self.writing.remove(at);
+        }
+        // A todo update is thread state, not reply text. Do not settle the
+        // open reply or redraw its output just to show a new checklist.
+        if self.defers_todos(name)
+            && let Some(rows) = tool::todos(name, args)
+        {
+            self.set_activity(Activity::Running(name.to_owned()));
+            self.todos.pending.push((id, rows));
+            return;
         }
         self.end_preview(Ending::Interrupted);
         self.flush();
@@ -487,6 +551,9 @@ impl Stream {
     /// printed.
     pub fn result(&mut self, result: &ToolResult) {
         self.set_activity(Activity::Waiting);
+        if self.defers_todos(result.name.as_str()) && self.todos.complete(result) {
+            return;
+        }
         let text = tool::text(result);
         let summary = match result.is_error {
             true => text.lines().next().unwrap_or("failed").to_owned(),
@@ -496,7 +563,9 @@ impl Stream {
         let is_latest = index.is_some_and(|at| at + 1 == self.calls.entries.len());
         let own_box = match &self.preview {
             Some(preview)
-                if !result.is_error && is_latest && self.style.tool_output != Output::Hidden =>
+                if !result.is_error
+                    && is_latest
+                    && self.preview_output(preview.source()) != Output::Hidden =>
             {
                 Some(preview.source())
                     .filter(|source| matches!(source, Source::Command | Source::Changes))
@@ -528,7 +597,13 @@ impl Stream {
             "read" if self.style.highlight => (Source::Returned, super::read_lines(&text)),
             _ => (Source::Returned, text.as_str()),
         };
-        let shown = self.ran_live || tool::shows_changes(name) || given.trim().is_empty();
+        // In the compact REPL, command output is not a reason to omit an
+        // unrelated result-only tool's preview when the two calls overlap.
+        let streamed = self.ran_live
+            && (!self.compact
+                || self.style.tool_output != Output::Preview
+                || source == Source::Command);
+        let shown = streamed || tool::shows_changes(name) || given.trim().is_empty();
         let path = index
             .and_then(|at| self.calls.entries.get(at))
             .and_then(|entry| entry.path.clone());
@@ -577,7 +652,7 @@ impl Stream {
         // ended however it ended: its outcome would only repeat the box.
         if !result.is_error
             && tool::shows_changes(name)
-            && self.style.tool_output == Output::Preview
+            && self.preview_output(Source::Changes) == Output::Preview
         {
             return;
         }
@@ -602,9 +677,8 @@ impl Stream {
     /// More of a running command's output: whole lines, but for its end.
     pub fn output(&mut self, text: String) {
         self.ran_live = true;
-        // Hidden output previews live under the call, which stays in the
-        // live region and collapses to its summary when it finishes.
-        if self.style.tool_output != Output::Hidden {
+        // A live-only preview doesn't need the call's line committed yet.
+        if self.preview_output(Source::Command) != Output::Hidden {
             self.calls.print_latest(terminal_width(), &mut self.group);
         }
         match self.style.tool_output {
@@ -628,8 +702,11 @@ impl Stream {
             return;
         };
         let at = self.agents.iter().position(|agent| agent.id == id);
-        match self.style.subagent_output {
-            Output::Full => {
+        // A subagent notice might be actionable; don't lose it with its
+        // live activity box. Explicit Hidden and Full behave as before.
+        let keep_notice = self.compact && matches!(event, Event::Notice { .. });
+        match (self.style.subagent_output, keep_notice) {
+            (Output::Full, _) | (Output::Preview, true) => {
                 self.settle();
                 let label = at.map_or(id.as_str(), |at| self.agents[at].label.as_str());
                 let step = format!("{label} › {step}");
@@ -639,7 +716,7 @@ impl Stream {
                     muted.paint(&clip(&step, terminal_width().saturating_sub(2)))
                 ));
             }
-            Output::Preview | Output::Hidden => {
+            (Output::Preview | Output::Hidden, _) => {
                 let at = at.unwrap_or_else(|| {
                     let label = id.as_str().to_owned();
                     self.agents.push(AgentPreview::new(id, label));
@@ -665,19 +742,11 @@ impl Stream {
     }
 
     fn keep_agent_preview(&self, agent: &AgentPreview) {
-        if self.style.subagent_output == Output::Preview {
+        if self.preview_output(Source::Agent) == Output::Preview {
             let rows = agent.preview.framed(self.preview_width(), "");
             if rows.len() > 2 {
                 rows.into_iter().for_each(screen::line);
             }
-        }
-    }
-
-    /// Shows what remains of a run that has stopped or ended.
-    pub fn finish(&mut self) {
-        self.settle();
-        for agent in std::mem::take(&mut self.agents) {
-            self.keep_agent_preview(&agent);
         }
     }
 
@@ -696,6 +765,23 @@ impl Stream {
             .chain(self.status(tail.iter().len()))
             .collect();
         screen::set_live(rows);
+    }
+
+    /// Shows what remains of a run that has stopped or ended.
+    pub fn finish(&mut self) {
+        self.settle();
+        for agent in std::mem::take(&mut self.agents) {
+            self.keep_agent_preview(&agent);
+        }
+        if let Some(rows) = self.todos.latest.take()
+            && !rows.is_empty()
+        {
+            screen::line(format!(
+                "\n{}\n{}",
+                palette().muted.paint("Todo"),
+                rows.join("\n")
+            ));
+        }
     }
 
     /// Shows everything received and ends the open part and preview, so
@@ -748,11 +834,7 @@ impl Stream {
         };
         self.hide_status();
         // Hidden output shows only while it goes on.
-        let hidden = match preview.source() {
-            Source::Reasoning => self.style.thinking_output,
-            _ => self.style.tool_output,
-        } == Output::Hidden;
-        if hidden {
+        if self.preview_output(preview.source()) == Output::Hidden {
             if preview.source() == Source::Reasoning {
                 self.group.add(Kind::Thought);
             }
@@ -838,7 +920,9 @@ impl Stream {
         while let Some(chunk) = self.backlog.pop_front() {
             match chunk {
                 Chunk::End => self.reply.finish(),
-                Chunk::Thought(duration) if self.style.thinking_output == Output::Hidden => {
+                Chunk::Thought(duration)
+                    if self.preview_output(Source::Reasoning) == Output::Hidden =>
+                {
                     self.group.add(Kind::Thought);
                     _ = duration;
                 }
@@ -916,6 +1000,9 @@ impl Stream {
     fn written(&self, mut height: usize) -> Vec<String> {
         let mut calls: Vec<Vec<String>> = Vec::new();
         for call in self.writing.iter().rev() {
+            if self.defers_todos(call.name()) {
+                continue;
+            }
             let rows = call.rows(self.preview_width(), height);
             height -= rows.len();
             calls.push(rows);
@@ -1092,6 +1179,136 @@ mod tests {
         );
         stream.result(&tool_result("2", "read", "No such file or directory", true));
         assert_eq!(stream.calls.live_rows(80, 24), ["", "● read /first.rs"]);
+    }
+
+    #[test]
+    fn repl_todos_wait_until_the_reply_ends_and_keep_only_the_latest_success() {
+        let mut stream = Stream::with_mode(&test_style(Output::Preview), Mode::Live);
+        stream.compact = true;
+        let name = crate::tools::TODO;
+        stream.text("The answer is still arriving. ".to_owned());
+        for (id, task, failed) in [
+            ("1", "first", false),
+            ("2", "latest", false),
+            ("3", "rejected", true),
+        ] {
+            let args = serde_json::json!({"todos": [{"text": task, "status": "pending"}]});
+            stream.preparing(name.to_owned());
+            stream.arguments(&args.to_string());
+            stream.call(name, &args.to_string(), None, Some(CallId::from_wire(id)));
+            if !failed {
+                stream.result(&tool_result(id, name, "", false));
+            }
+        }
+        assert!(matches!(
+            stream.backlog.back(),
+            Some(Chunk::Text(Part::Text, _))
+        ));
+        assert!(stream.calls.entries.is_empty());
+        assert!(stream.status(0).iter().all(|row| !row.contains("latest")));
+        stream.result(&tool_result("3", name, "todo update rejected", true));
+        assert!(stream.todos.pending.is_empty());
+        stream.settle(); // Before an approval, for example: not the end of the run.
+        let rows = stream.todos.latest.as_ref().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ends_with("latest"));
+        stream.text("The final answer.".to_owned());
+        stream.finish();
+        assert!(stream.backlog.is_empty());
+        assert!(stream.todos.latest.is_none());
+    }
+
+    #[test]
+    fn replay_and_full_output_dont_defer_checklists() {
+        for mut stream in [
+            Stream::replaying(&test_style(Output::Preview)),
+            Stream::with_mode(&test_style(Output::Full), Mode::Live),
+        ] {
+            stream.compact = stream.mode == Mode::Live;
+            stream.call(
+                crate::tools::TODO,
+                r#"{"todos":[{"text":"already saved","status":"pending"}]}"#,
+                None,
+                Some(CallId::from_wire("1")),
+            );
+            assert!(stream.todos.pending.is_empty());
+            assert!(matches!(stream.calls.entries[0].state, CallState::Printed));
+        }
+    }
+
+    #[test]
+    fn compact_repl_keeps_result_only_previews_alongside_streamed_output() {
+        let mut stream = Stream::with_mode(&test_style(Output::Preview), Mode::Live);
+        stream.compact = true;
+        stream.call("shell", "{}", None, Some(CallId::from_wire("1")));
+        stream.call("read", "{}", None, Some(CallId::from_wire("2")));
+        stream.output("live command output\n".to_owned());
+        assert!(
+            stream
+                .status(0)
+                .iter()
+                .any(|row| row.contains("live command output"))
+        );
+        assert_eq!(stream.preview_output(Source::Command), Output::Hidden);
+        stream.result(&tool_result("2", "read", "first\nsecond\n", false));
+        assert!(matches!(
+            &stream.calls.entries[1].state,
+            CallState::Finished { body, .. } if body.iter().any(|row| row.contains("second"))
+        ));
+        stream.result(&tool_result("1", "shell", "live command output\n", false));
+        assert!(stream.calls.entries.is_empty());
+        assert!(stream.preview.is_none());
+    }
+
+    #[test]
+    fn compact_repl_keeps_subagent_notices_out_of_the_live_only_box() {
+        let mut style = test_style(Output::Preview);
+        style.subagent_output = Output::Preview;
+        let mut stream = Stream::with_mode(&style, Mode::Live);
+        stream.compact = true;
+        let worker = AgentId("worker".into());
+        let reviewer = AgentId("reviewer".into());
+        for (id, path) in [(&worker, "/source.rs"), (&reviewer, "/tests.rs")] {
+            stream.agent_started(id.clone(), id.as_str().into());
+            stream.agent_step(
+                id.clone(),
+                &Event::ToolCall {
+                    name: "read".into(),
+                    args: serde_json::json!({ "path": path }).to_string(),
+                    machine: None,
+                    call: None,
+                },
+            );
+        }
+        let rows = stream.agent_rows(80, 24);
+        assert!(rows[0].contains("worker"));
+        assert!(rows[1].contains("read /source.rs"));
+        assert!(rows[3].contains("reviewer"));
+        assert!(rows[4].contains("read /tests.rs"));
+        stream.agent_step(
+            worker.clone(),
+            &Event::Notice {
+                text: "missing credentials".into(),
+            },
+        );
+        assert_eq!(stream.agent_rows(80, 24), rows);
+        stream.agent_ended(&worker, None);
+        assert_eq!(stream.agent_rows(80, 24), rows[3..]);
+    }
+
+    #[test]
+    fn compact_repl_preserves_tool_error_diagnostics() {
+        for output in [Output::Preview, Output::Full] {
+            let mut stream = Stream::with_mode(&test_style(output), Mode::Live);
+            stream.compact = true;
+            stream.call("read", "{}", None, Some(CallId::from_wire("1")));
+            stream.call("shell", "{}", None, Some(CallId::from_wire("2")));
+            stream.result(&tool_result("2", "shell", "permission denied", true));
+            assert!(matches!(
+                &stream.calls.entries[1].state,
+                CallState::Finished { line, .. } if line.contains("permission denied")
+            ));
+        }
     }
 
     #[test]

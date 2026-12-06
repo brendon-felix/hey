@@ -457,7 +457,7 @@ impl Session {
 
     async fn start(&mut self, request: RunRequest) -> Result<()> {
         self.program_status.working();
-        match turn::start(&self.backend, &self.thread, request, &self.style).await {
+        match turn::start(&self.backend, &self.thread, request, &self.style, true).await {
             Ok(follow) => {
                 self.follow(follow);
                 Ok(())
@@ -735,8 +735,10 @@ impl Session {
         match (running, opened.events) {
             (Some(_), Some(_)) if self.current.is_some() => {}
             (Some(running), Some(events)) => {
-                render::user_message(&running.prompt);
-                self.follow(Follow::new(events, &self.style));
+                if !crate::wake::is_prompt(&running.prompt) {
+                    render::user_message(&running.prompt);
+                }
+                self.follow(Follow::new(events, &self.style, true));
                 if let Some(current) = &mut self.current {
                     current.mine = false;
                 }
