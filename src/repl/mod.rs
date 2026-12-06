@@ -26,8 +26,9 @@ use crate::config::WhileAnswering;
 use crate::config::{Config, Setting, Thinking};
 use crate::mention;
 use crate::permissions::Permission;
+use crate::program_status::Reporter;
 use crate::protocol::{
-    AgentId, ApprovalId, Ask, ClientAction, ModelInfo, RunId, RunOptions, Snapshot,
+    AgentId, ApprovalId, Ask, ClientAction, ModelInfo, RunId, RunOptions, RunRequest, Snapshot,
 };
 use crate::render::{self, Reply, Style, Theme, palette, screen, snailprint};
 use crate::sessions::SessionId;
@@ -78,6 +79,7 @@ struct Session {
     clipboard: Clipboard,
     /// The run this terminal follows.
     current: Option<Current>,
+    program_status: Reporter,
     /// Messages sent while it answers, until it takes them.
     outbox: Outbox,
     /// A question the run waits on, for once the editor gives up the
@@ -194,6 +196,7 @@ impl Repl {
             index_tried: false,
             clipboard: Clipboard::default(),
             current: None,
+            program_status: Reporter::terminal(),
             outbox,
             asking: None,
             returned: setup.draft.into_iter().collect(),
@@ -219,6 +222,7 @@ impl Repl {
         if session.greetings {
             snailprint("\nHey!\n", 10000);
         }
+        session.program_status.idle();
         session.show_thread(false).await;
         match first {
             Some(prompt) => {
@@ -293,7 +297,7 @@ impl Session {
                         std::panic::resume_unwind(error.into_panic())
                     });
                 }
-                step = next(following, &self.backend, &self.thread) => step,
+                step = next(following, &self.backend, &self.thread, &mut self.program_status) => step,
             };
             self.on(step, &wake).await;
         };
@@ -443,13 +447,24 @@ impl Session {
     async fn send(&mut self, prompt: String) {
         let mut request = turn::request(prompt, self.options.clone());
         request.goal = self.goal.clone();
+        if let Err(error) = self.start(request).await {
+            render::error(&format!("{error:#}"));
+            screen::line("");
+            let unsent = self.outbox.take();
+            self.give_back(unsent);
+        }
+    }
+
+    async fn start(&mut self, request: RunRequest) -> Result<()> {
+        self.program_status.working();
         match turn::start(&self.backend, &self.thread, request, &self.style).await {
-            Ok(follow) => self.follow(follow),
+            Ok(follow) => {
+                self.follow(follow);
+                Ok(())
+            }
             Err(error) => {
-                render::error(&format!("{error:#}"));
-                screen::line("");
-                let unsent = self.outbox.take();
-                self.give_back(unsent);
+                self.program_status.finish(Outcome::Failed);
+                Err(error)
             }
         }
     }
@@ -513,6 +528,7 @@ impl Session {
         self.record(&turn);
         let unsteered = self.outbox.unsteered();
         if matches!(then, Then::Halt) {
+            self.program_status.idle();
             // Interrupted: the queue is kept, steering messages first, and
             // goes on after the next message sent has been answered.
             for message in unsteered.into_iter().rev() {
@@ -534,6 +550,7 @@ impl Session {
                 self.send(next).await;
             }
             None => {
+                self.program_status.finish(outcome);
                 let unsent = self.outbox.take();
                 self.give_back(unsent);
             }
@@ -610,6 +627,7 @@ impl Session {
 
     /// Follows `follow` from here on.
     fn follow(&mut self, follow: Follow) {
+        self.program_status.working();
         self.watch.set_following(true);
         self.status
             .lock()
@@ -625,6 +643,7 @@ impl Session {
     /// Stops following the run, which goes on, along with what was steering
     /// it; what was queued for after it goes back to the input.
     fn let_go(&mut self) {
+        self.program_status.idle();
         if self.current.take().is_some() {
             self.watch.set_following(false);
             self.status
@@ -643,6 +662,7 @@ impl Session {
         let Some(mut current) = self.current.take() else {
             return;
         };
+        self.program_status.idle();
         match self.backend.remote() {
             Some(remote) => {
                 self.outbox.unsteered();
@@ -1178,8 +1198,7 @@ impl Session {
     async fn compact(&mut self, focus: String) -> Result<()> {
         if self.current.is_none() {
             let request = turn::compaction(focus, self.options.clone());
-            let follow = turn::start(&self.backend, &self.thread, request, &self.style).await?;
-            self.follow(follow);
+            self.start(request).await?;
             return Ok(());
         }
         match self.backend.compact(&self.thread, &focus).await? {
@@ -1624,9 +1643,14 @@ fn known_hosts(config_path: Option<&std::path::Path>) -> Vec<String> {
 const DEFAULT_THINKING: &str = "default";
 
 /// The next step of the run `current` follows; with none, never.
-async fn next(current: Option<&mut Current>, backend: &Backend, thread: &SessionId) -> Step {
+async fn next(
+    current: Option<&mut Current>,
+    backend: &Backend,
+    thread: &SessionId,
+    status: &mut Reporter,
+) -> Step {
     match current {
-        Some(current) => current.follow.next(backend, thread).await,
+        Some(current) => current.follow.next(backend, thread, status).await,
         None => std::future::pending().await,
     }
 }

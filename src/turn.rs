@@ -13,6 +13,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::backend::{Backend, Events};
 use crate::mention;
 use crate::notify;
+use crate::program_status::Reporter;
 use crate::protocol::{
     AgentId, ApprovalId, Ask, Attachment, ClientAction, Ending, Event, FollowerId, RunId,
     RunOptions, RunRequest, Task,
@@ -157,8 +158,10 @@ pub async fn run(
     request: RunRequest,
     style: &Style,
 ) -> Turn {
-    match start(backend, thread, request, style).await {
-        Ok(follow) => follow_to_end(backend, thread, follow).await,
+    let mut status = Reporter::terminal();
+    status.working();
+    let turn = match start(backend, thread, request, style).await {
+        Ok(follow) => follow_to_end(backend, thread, follow, &mut status).await,
         Err(error) => {
             render::error(&format!("{error:#}"));
             screen::line("");
@@ -172,7 +175,9 @@ pub async fn run(
                 elapsed: None,
             }
         }
-    }
+    };
+    status.finish(turn.outcome);
+    turn
 }
 
 /// Starts answering `request` in `thread`, to follow the run.
@@ -199,11 +204,16 @@ pub async fn start(
 
 /// Follows a run to its end, answering its approvals, until Ctrl+C stops
 /// it; a second Ctrl+C stops waiting for it to end.
-pub async fn follow_to_end(backend: &Backend, thread: &SessionId, mut follow: Follow) -> Turn {
+async fn follow_to_end(
+    backend: &Backend,
+    thread: &SessionId,
+    mut follow: Follow,
+    status: &mut Reporter,
+) -> Turn {
     print!("{}", cursor::Hide);
     let outcome = loop {
         let step = tokio::select! {
-            step = follow.next(backend, thread) => step,
+            step = follow.next(backend, thread, status) => step,
             Ok(()) = tokio::signal::ctrl_c() => {
                 // Moves past the `^C` the terminal echoed.
                 screen::line("");
@@ -322,7 +332,12 @@ impl Follow {
 
     /// Waits for the run's next event, or the next frame, and draws it.
     /// Dropped while it waits, nothing is lost.
-    pub async fn next(&mut self, backend: &Backend, thread: &SessionId) -> Step {
+    pub async fn next(
+        &mut self,
+        backend: &Backend,
+        thread: &SessionId,
+        status: &mut Reporter,
+    ) -> Step {
         let received = match self.held.pop_front() {
             Some(received) => received,
             None => tokio::select! {
@@ -337,7 +352,7 @@ impl Follow {
         };
         match self.stopping {
             true => self.wait(received),
-            false => self.draw(backend, thread, received),
+            false => self.draw(backend, thread, received, status),
         }
     }
 
@@ -391,7 +406,13 @@ impl Follow {
     }
 
     /// Draws an event, tool calls included.
-    fn draw(&mut self, backend: &Backend, thread: &SessionId, received: Received) -> Step {
+    fn draw(
+        &mut self,
+        backend: &Backend,
+        thread: &SessionId,
+        received: Received,
+        status: &mut Reporter,
+    ) -> Step {
         let event = match received {
             Some(Ok(event)) => event,
             Some(Err(error)) => {
@@ -427,7 +448,8 @@ impl Follow {
             Event::Thought { duration } => stream.thought(Some(duration)),
             Event::ToolCallStart { name } => stream.preparing(name),
             Event::ToolCallArguments { json } => stream.arguments(&json),
-            Event::Decided { .. } | Event::Claimed { .. } => {}
+            Event::Decided { .. } => status.working(),
+            Event::Claimed { .. } => {}
             Event::Context { tokens } => self.seen.context = Some(tokens),
             Event::Plan { on } => {
                 stream.settle();
@@ -453,6 +475,7 @@ impl Follow {
                     reply.text(plan);
                     reply.finish();
                 }
+                status.blocked(&ask);
                 notify::notify(&waiting(&ask));
                 return Step::Ask { id, ask };
             }

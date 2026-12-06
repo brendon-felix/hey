@@ -35,6 +35,7 @@ mod notify;
 mod permissions;
 mod preamble;
 mod processes;
+mod program_status;
 mod projects;
 mod projects_tool;
 mod protocol;

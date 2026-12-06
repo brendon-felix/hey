@@ -1751,6 +1751,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "axum",
+ "base64 0.22.1",
  "bat",
  "chrono",
  "clap",

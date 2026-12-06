@@ -187,6 +187,15 @@ approval, hey rings the terminal's bell and asks it for a desktop notification (
 in VTE terminals, foot and urxvt; wrapped for tmux). The terminal following the conversation
 sends it, so with a remote host or over SSH it reaches the machine you sit at.
 
+hey also reports turn status using the [OSC 7501 Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
+Run `hey` directly in a [Paneflow](https://paneflow.dev/docs/reference/program-status) pane to see
+when a turn is working, waiting for a question or approval, done, or failed in the pane header.
+This also works with a remote hey host: the client following the turn sends the status. No hooks
+are needed for the pane header; Paneflow's agent sidebar requires separate runtime recognition.
+
+Status is sent only for terminal sessions, not for redirected output or `--print`/`--json`. A
+multiplexer between hey and the terminal may drop the reports if it doesn't support OSC 7501.
+
 ### Mentions
 
 Type `@` to attach something to your message; a menu suggests, fuzzy-matched, files and
