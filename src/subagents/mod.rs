@@ -32,6 +32,8 @@ use crate::skills;
 
 pub use kinds::{Kind, Kinds, find as kinds};
 pub use spawn::Spawn;
+#[cfg(test)]
+pub(crate) use spawn::SpawnArgs;
 
 /// The name the model calls the tool that starts subagents by.
 pub const TOOL: &str = "spawn_agents";

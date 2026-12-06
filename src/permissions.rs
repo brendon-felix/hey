@@ -315,7 +315,7 @@ impl<R: Reporter> AgentHook for Approval<R> {
             return DispatchAction::proceed();
         };
         let args = event.tool_args().unwrap_or_default();
-        let resolved = crate::mcp::deferred::resolved_builtin(name, args);
+        let resolved = crate::mcp::deferred::resolved_builtin(name, args, &self.routes);
         let (name, args) = resolved
             .as_ref()
             .map_or((name, args), |(tool, args)| (tool.as_str(), args.as_str()));

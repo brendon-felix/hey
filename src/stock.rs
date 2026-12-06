@@ -8,7 +8,9 @@ use rig_core::message::ToolName;
 use rig_core::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use serde_json::{Value, json};
 
-use crate::mcp::deferred::{BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, preferred_builtin};
+use crate::mcp::deferred::{
+    BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, preferred_builtin,
+};
 use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
 
@@ -54,6 +56,7 @@ pub fn tools(
     {
         let deferred = deferred.clone();
         let permissions = permissions.clone();
+        let routes = routes.clone();
         let mut schema = gateway_schema(&mcp_search, false);
         schema["properties"]["query"] =
             json!({"type":"string", "description":"Capability or tool name to look for."});
@@ -107,13 +110,14 @@ pub fn tools(
     }
     direct.push(DynamicTool::new_with_context(
         name(CALL),
-        "Call a tool found by `tool_search`. For built-ins returned by search, set `server` to `builtin`. To route to another machine, put `machine` on this call.",
+        "Call a tool found by `tool_search`. Encode the parameters described by its schema as a JSON object string in `arguments`. For built-ins use `server: builtin`. Use `machine` only for routing; pass any tool-specific `machine` inside `arguments`.",
         gateway_schema(&mcp_call, true),
         move |context, args| {
-            let (deferred, mcp_call) = (deferred.clone(), mcp_call.clone());
+            let (deferred, mcp_call, routes) = (deferred.clone(), mcp_call.clone(), routes.clone());
             Box::pin(async move {
+                let invalid_arguments = || ToolExecutionError::invalid_args("Provide the tool name and `arguments` as a JSON object string matching the schema from `tool_search`.");
                 if args.get("server").and_then(Value::as_str) == Some(BUILTIN) {
-                    let (name, args) = builtin_call(&args).ok_or_else(|| ToolExecutionError::invalid_args("Expected a tool name and an arguments object"))?;
+                    let (name, args) = builtin_call(&args, &routes).ok_or_else(invalid_arguments)?;
                     let tool = deferred.iter().find(|t| t.name().as_str() == name).ok_or_else(|| missing(name))?;
                     return tool.run_with(context, args).await;
                 }
@@ -123,6 +127,9 @@ pub fn tools(
                     return Err(ToolExecutionError::invalid_args(format!("Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`.")));
                 }
                 let call = mcp_call.ok_or_else(|| missing(CALL))?;
+                let arguments = call_arguments(&args).ok_or_else(invalid_arguments)?;
+                let mut args = args;
+                args["arguments"] = arguments;
                 call.run_with(context, args).await
             })
         },
@@ -200,17 +207,24 @@ fn gateway_schema(mcp: &Option<DynamicTool>, call: bool) -> Value {
     let mut schema = if call {
         json!({"type":"object", "properties":{
             "server":{"type":"string", "description":"`builtin` or the MCP server returned by tool search."},
-            "tool":{"type":"string"}, "arguments":{"type":"object"}
+            "tool":{"type":"string"},
+            "arguments":{"type":"string", "description":"JSON object encoded as a string, with the fields returned by tool_search. Use \"{}\" only when the tool needs no arguments."}
         },"required":["server","tool","arguments"]})
     } else {
         json!({"type":"object", "properties":{
             "server":{"type":"string", "description":"Limit to `builtin` or one MCP server."}
         },"required":["query"]})
     };
-    if let Some(machine) = mcp
+    if let Some(mut machine) = mcp
         .as_ref()
         .and_then(|tool| tool.definition().parameters["properties"].get(ARG).cloned())
     {
+        // Strict schemas require each property; null still means no route override.
+        machine["type"] = json!(["string", "null"]);
+        if let Some(description) = machine["description"].as_str() {
+            machine["description"] =
+                json!(format!("{description} Use null for the default route."));
+        }
         schema["properties"][ARG] = machine;
     }
     schema
@@ -224,6 +238,66 @@ mod tests {
         DynamicTool::new(name(n), description, json!({"type":"object"}), |args| {
             Box::pin(async move { Ok(ToolOutput::json(args)) })
         })
+    }
+
+    #[tokio::test]
+    async fn gateway_passes_subagent_tasks_without_the_routing_field() {
+        let spawn = DynamicTool::new(
+            name(crate::subagents::TOOL),
+            "start workers",
+            rig_core::tool::args_schema::<crate::subagents::SpawnArgs>(),
+            |args| {
+                Box::pin(async move {
+                    serde_json::from_value::<crate::subagents::SpawnArgs>(args.clone())
+                        .map_err(|error| ToolExecutionError::invalid_args(error.to_string()))?;
+                    Ok(ToolOutput::json(args))
+                })
+            },
+        );
+        let stock = tools(vec![spawn], Arc::default(), Arc::default());
+        let call = &stock[1];
+        let tasks = json!({"agents":[{"label":"Check schema","message":"Check the schema."}]});
+        for arguments in [tasks.clone(), json!(tasks.to_string())] {
+            let output = call
+                .run(json!({
+                    "server": BUILTIN, "tool": "spawn_agents", "machine": "fermi",
+                    "arguments": arguments,
+                }))
+                .await
+                .unwrap();
+            assert_eq!(output.as_json(), Some(&tasks));
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_decodes_arguments_for_mcp_and_rejects_non_objects() {
+        let stock = tools(
+            vec![tool(CALL, "MCP relay")],
+            Arc::default(),
+            Arc::default(),
+        );
+        let call = &stock[1];
+        let args = json!({"server":"example", "tool":"check", "arguments":"{\"id\":42}"});
+        let output = call.run(args).await.unwrap();
+        assert_eq!(output.as_json().unwrap()["arguments"], json!({"id":42}));
+        for arguments in ["[42]", "not JSON"] {
+            let args = json!({"server":"example", "tool":"check", "arguments":arguments});
+            let error = call.run(args).await.unwrap_err();
+            assert!(error.message().contains("JSON object string"));
+        }
+    }
+
+    #[test]
+    fn strict_responses_schema_keeps_gateway_arguments_string_typed() {
+        use rig_core::providers::openai::responses_api::ResponsesToolDefinition;
+
+        let wire = ResponsesToolDefinition::strict_function(CALL, "", gateway_schema(&None, true));
+        let wire = serde_json::to_value(wire).unwrap();
+        assert_eq!(wire["strict"], true);
+        assert_eq!(
+            wire["parameters"]["properties"]["arguments"]["type"],
+            "string"
+        );
     }
 
     #[tokio::test]

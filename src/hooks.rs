@@ -284,6 +284,7 @@ fn read(stdout: &str) -> Reply {
 pub struct ToolHooks {
     scope: Scope,
     run: Arc<Run>,
+    routes: Arc<crate::route::Routes>,
     /// The calls a hook blocked, which `PostToolUse` hooks skip.
     blocked: Mutex<HashSet<EffectId>>,
 }
@@ -293,8 +294,14 @@ impl ToolHooks {
         Self {
             scope,
             run,
+            routes: Arc::default(),
             blocked: Mutex::default(),
         }
+    }
+
+    pub fn with_routes(mut self, routes: Arc<crate::route::Routes>) -> Self {
+        self.routes = routes;
+        self
     }
 }
 
@@ -306,8 +313,11 @@ impl AgentHook for ToolHooks {
         else {
             return DispatchAction::proceed();
         };
-        let resolved =
-            crate::mcp::deferred::resolved_builtin(name, event.tool_args().unwrap_or_default());
+        let resolved = crate::mcp::deferred::resolved_builtin(
+            name,
+            event.tool_args().unwrap_or_default(),
+            &self.routes,
+        );
         let (name, input) = resolved
             .as_ref()
             .map_or((name, event.tool_args()), |(name, input)| {
@@ -351,8 +361,11 @@ impl AgentHook for ToolHooks {
             .iter()
             .filter_map(ToolResultContent::as_text)
             .collect();
-        let resolved =
-            crate::mcp::deferred::resolved_builtin(name, event.tool_args().unwrap_or_default());
+        let resolved = crate::mcp::deferred::resolved_builtin(
+            name,
+            event.tool_args().unwrap_or_default(),
+            &self.routes,
+        );
         let (name, input) = resolved
             .as_ref()
             .map_or((name, event.tool_args()), |(name, input)| {

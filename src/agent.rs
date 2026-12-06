@@ -253,7 +253,7 @@ pub fn builder<R: Reporter>(
         permissions,
         reporter.clone(),
         Gate::new(server.clone()),
-        routes,
+        routes.clone(),
     );
     let builder = AgentBuilder::new(model.inner.clone())
         .record_content_telemetry(crate::log::content())
@@ -261,7 +261,7 @@ pub fn builder<R: Reporter>(
     // Before the approval, so a call a hook blocks is never asked about.
     let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter.clone()));
     let builder = match hooks {
-        Some(hooks) => builder.add_hook(hooks),
+        Some(hooks) => builder.add_hook(hooks.with_routes(routes)),
         None => builder,
     };
     builder.add_hook(approval).dynamic_tools(tools)

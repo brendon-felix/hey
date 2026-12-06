@@ -15,6 +15,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Show the full, wrapped plan before asking for approval in the terminal.
 - Load up to 12 stock tool schemas directly, discover the rest on demand, and
   give built-ins priority over equivalent MCP tools.
+- Preserve deferred tool arguments under strict tool schemas and keep machine
+  routing out of host-only calls such as `spawn_agents`.
 
 ## 0.4.0
 

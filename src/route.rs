@@ -409,6 +409,23 @@ mod tests {
     }
 
     #[test]
+    fn the_gateway_preserves_machine_routing_for_shared_tools() {
+        let routes = routes();
+        let mut call = json!({
+            "server": "builtin", "tool": "read", "machine": "laptop",
+            "arguments": {"path": "a", "machine": "fermi"},
+        });
+        let (tool, args) = crate::mcp::deferred::builtin_call(&call, &routes).unwrap();
+        assert_eq!(
+            routes.target_of(tool, &args.to_string()),
+            Ok(Target::Client("laptop".into()))
+        );
+        call[ARG] = Value::Null;
+        let (tool, args) = crate::mcp::deferred::builtin_call(&call, &routes).unwrap();
+        assert_eq!(routes.target_of(tool, &args.to_string()), Ok(Target::Host));
+    }
+
+    #[test]
     fn the_machine_argument_is_optional_and_taken_out_before_the_tool_sees_it() {
         let parameters = with_machine(
             json!({ "type": "object", "required": ["path"] }),

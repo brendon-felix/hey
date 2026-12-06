@@ -45,27 +45,45 @@ pub fn preferred_builtin(server: &str, tool: &str) -> Option<&'static str> {
     }
 }
 
+/// Model-facing gateways use a JSON string so strict function schemas cannot
+/// close the arbitrary argument object. Older callers can still send an object.
+pub fn call_arguments(args: &Value) -> Option<Value> {
+    let value = match args.get("arguments")? {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        value => value.clone(),
+    };
+    value.is_object().then_some(value)
+}
+
 /// Resolve the inner arguments used for dispatch, policy, and execution.
-pub fn builtin_call(args: &Value) -> Option<(&str, Value)> {
+pub fn builtin_call<'a>(
+    args: &'a Value,
+    routes: &crate::route::Routes,
+) -> Option<(&'a str, Value)> {
     if args.get("server")?.as_str()? != BUILTIN {
         return None;
     }
     let tool = args.get("tool")?.as_str()?;
-    let mut inner = args.get("arguments")?.as_object()?.clone();
-    // Use the same arguments for dispatch and execution. If supplied, the
-    // envelope machine wins; some host tools also take a machine of their own.
-    if let Some(machine) = args.get(crate::route::ARG) {
-        inner.insert(crate::route::ARG.to_owned(), machine.clone());
+    let mut inner = call_arguments(args)?;
+    // For host-only tools an inner `machine` may be a tool parameter, not a route.
+    if routes.routable(tool)
+        && let Some(machine) = args.get(crate::route::ARG).filter(|value| !value.is_null())
+    {
+        inner[crate::route::ARG] = machine.clone();
     }
-    Some((tool, Value::Object(inner)))
+    Some((tool, inner))
 }
 
-pub fn resolved_builtin(tool: &str, args: &str) -> Option<(String, String)> {
+pub fn resolved_builtin(
+    tool: &str,
+    args: &str,
+    routes: &crate::route::Routes,
+) -> Option<(String, String)> {
     if tool != CALL {
         return None;
     }
     let args: Value = serde_json::from_str(args).ok()?;
-    let (tool, args) = builtin_call(&args)?;
+    let (tool, args) = builtin_call(&args, routes)?;
     Some((tool.to_owned(), args.to_string()))
 }
 
@@ -558,13 +576,15 @@ mod tests {
         assert_eq!(called(CALL, args).as_deref(), Some("mcp__web__scrape"));
         assert_eq!(called("read", args), None);
         assert_eq!(called(CALL, "{}"), None);
-        let args = r#"{"server":"builtin","tool":"delete","machine":"client","arguments":{"machine":"host","path":"x"}}"#;
-        let (tool, args) = resolved_builtin(CALL, args).unwrap();
-        assert_eq!(tool, "delete");
+        let args = json!({
+            "server": BUILTIN, "tool": "project", "machine": "host",
+            "arguments": json!({"action":"where","machine":"client"}).to_string(),
+        });
+        let (tool, args) = resolved_builtin(CALL, &args.to_string(), &Default::default()).unwrap();
+        assert_eq!(tool, "project");
         assert_eq!(
             serde_json::from_str::<Value>(&args).unwrap(),
-            json!({"machine":"client","path":"x"})
+            json!({"action":"where","machine":"client"})
         );
-        assert!(!crate::permissions::plans_with(&tool));
     }
 }
