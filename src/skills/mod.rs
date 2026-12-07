@@ -18,7 +18,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use rig_agent::agent::AgentBuilder;
 use serde::{Deserialize, Serialize};
 
 pub use tool::Load;
@@ -265,71 +264,81 @@ impl Found {
         self.skills.iter().find(|skill| skill.name.as_str() == name)
     }
 
-    /// `builder` with the catalog of the skills the model may load and the
-    /// tool that loads them, when there are any.
-    pub fn equip(&self, builder: AgentBuilder) -> AgentBuilder {
-        let auto: Vec<Skill> = self
+    /// A loader for the skills the model may invoke on this machine.
+    pub fn loader(&self) -> Load {
+        Load {
+            skills: self
+                .skills
+                .iter()
+                .filter(|skill| skill.invocation == Invocation::Auto)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn catalog(&self) -> Option<String> {
+        let auto = self
             .skills
             .iter()
-            .filter(|skill| skill.invocation == Invocation::Auto)
-            .cloned()
-            .collect();
-        if auto.is_empty() {
-            return builder;
-        }
-        builder.append_preamble(&catalog(&auto)).tool(Load {
-            skills: auto.into(),
-        })
+            .filter(|skill| skill.invocation == Invocation::Auto);
+        auto.clone()
+            .next()
+            .map(|_| format!("\n{CATALOG}\n{}", catalog(auto)))
     }
 }
 
-/// What the model is told of `skills`. Their names and directories are
-/// valid by construction; descriptions are escaped, so none can close the
-/// list and write instructions of its own.
-fn catalog(skills: &[Skill]) -> String {
+/// What the model is told of `skills`. Names are validated, and descriptions
+/// and paths are escaped so they cannot close the catalog markup.
+fn catalog<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> String {
     let listed: String = skills
-        .iter()
+        .into_iter()
         .map(|skill| {
             format!(
                 "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    \
                  <location>{}</location>\n  </skill>",
                 skill.name,
                 escape(&skill.description),
-                skill.file().display()
+                escape(&skill.file().display().to_string())
             )
         })
         .collect();
-    format!("\n{CATALOG}\n<available_skills>{listed}\n</available_skills>")
+    format!("<available_skills>{listed}\n</available_skills>")
 }
 
-/// What the model is told of the model-invocable `skills` on the user's
-/// machine `machine`, which the `skill` tool cannot load: it reads their
-/// files there, with the `machine` argument of its tools. `None` when
-/// there are none.
-pub fn client_catalog(machine: &str, skills: &[Skill], host: &[Skill]) -> Option<String> {
-    let auto: Vec<Skill> = skills
-        .iter()
-        .filter(|skill| skill.invocation == Invocation::Auto)
-        // A skill the host has too is loaded with the `skill` tool; listing it
-        // again would only cost prompt tokens.
-        .filter(|skill| {
-            !host
-                .iter()
-                .any(|own| own.name == skill.name && own.description == skill.description)
+/// Advertise client-specific skills without duplicating identical catalog entries.
+/// The routed loader can list and load all model-invocable skills on that machine.
+pub fn client_catalog(
+    machine: &str,
+    skills: &[Skill],
+    host: &[Skill],
+    routed: bool,
+) -> Option<String> {
+    let auto = skills.iter().filter(|skill| {
+        skill.invocation == Invocation::Auto
+            && !host.iter().any(|own| {
+                own.invocation == Invocation::Auto
+                    && own.name == skill.name
+                    && own.description == skill.description
+            })
+    });
+    let listed = auto.clone().next().map(|_| catalog(auto));
+    if routed {
+        let listed = listed.map_or_else(String::new, |listed| format!("\n{listed}"));
+        Some(format!(
+            "\nFor skills on the user's machine `{machine}`, call `skill` with `machine: \"{machine}\"` \
+             and the skill name. Omit the name to list all skills on that machine, including ones \
+             also listed on the host. You can also name another connected client to list or load \
+             its skills. Use the same machine for files the skill refers to.{listed}"
+        ))
+    } else {
+        listed.map(|listed| {
+            format!(
+                "\nThis client does not lend the `skill` tool. For skills on `{machine}` listed below, \
+                 read their SKILL.md with `read` on that machine, then follow the instructions. \
+                 Use the same machine for files the skill refers to.\n{listed}"
+            )
         })
-        .cloned()
-        .collect();
-    if auto.is_empty() {
-        return None;
     }
-    let listed = catalog(&auto);
-    let listed = listed.trim_start().strip_prefix(CATALOG)?.trim_start();
-    Some(format!(
-        "\nThe user's machine `{machine}` has skills of its own, which the `skill` tool does not \
-         load. When a task matches one's description, read its SKILL.md with the `read` tool on \
-         machine `{machine}`, then follow it. Paths in it are relative to its directory, on that \
-         machine; use the same machine for the files it refers to.\n{listed}"
-    ))
 }
 
 fn escape(text: &str) -> String {
@@ -344,11 +353,16 @@ fn escape(text: &str) -> String {
 /// names repeat, the skill nearest `dir` wins, so a project can replace a
 /// global skill.
 pub fn find(dir: &Path) -> Found {
+    find_allowed(dir, |_| true)
+}
+
+/// Discover skills without opening skill files outside the caller's boundaries.
+pub(crate) fn find_allowed(dir: &Path, allowed: impl Fn(&Path) -> bool) -> Found {
     let roots = roots(dir, ROOT);
     let mut skills = BTreeMap::new();
     let mut problems = Vec::new();
     for (source, root) in &roots {
-        for loaded in scan(root, *source) {
+        for loaded in scan(root, *source, &allowed) {
             match loaded {
                 Ok(skill) => {
                     skills.insert(skill.name.clone(), skill);
@@ -396,7 +410,14 @@ pub(crate) fn roots_in(home: Option<&Path>, dir: &Path, root: &str) -> Vec<(Sour
 
 /// The skills directly inside `root`, in name order. A skill is a
 /// directory holding a `SKILL.md`; skills are not nested.
-fn scan(root: &Path, source: Source) -> Vec<Result<Skill, String>> {
+fn scan(
+    root: &Path,
+    source: Source,
+    allowed: &impl Fn(&Path) -> bool,
+) -> Vec<Result<Skill, String>> {
+    if !allowed(root) {
+        return Vec::new();
+    }
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
@@ -405,7 +426,10 @@ fn scan(root: &Path, source: Source) -> Vec<Result<Skill, String>> {
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|dir| dir.join(FILE).is_file())
+        .filter(|dir| {
+            let file = dir.join(FILE);
+            allowed(dir) && allowed(&file) && file.is_file()
+        })
         .collect();
     dirs.sort();
     dirs.into_iter()
@@ -523,6 +547,21 @@ mod tests {
         assert!(content.starts_with("<skill_content name=\"lint\">\n<source>project</source>"));
         assert!(content.ends_with("Do it.\n</skill_content>"));
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn client_catalog_explains_how_to_load_and_list_skills() {
+        let skill = describe("---\nname: local\ndescription: Only here\n---\n", "local").unwrap();
+        let skills = [skill];
+        let routed = client_catalog("laptop", &skills, &[], true).unwrap();
+        assert!(routed.contains("`skill` with `machine: \"laptop\"`"));
+        assert!(routed.contains("<name>local</name>"));
+        assert!(routed.contains("Omit the name"));
+        let duplicates = client_catalog("laptop", &skills, &skills, true).unwrap();
+        assert!(!duplicates.contains("<name>local</name>"));
+        assert!(duplicates.contains("Omit the name"));
+        let legacy = client_catalog("laptop", &skills, &[], false).unwrap();
+        assert!(legacy.contains("with `read` on that machine"));
     }
 
     #[test]

@@ -269,12 +269,13 @@ impl Client {
         id: &SessionId,
         request: RunRequest,
         lent: Option<Lent>,
+        skills: Vec<crate::skills::Skill>,
     ) -> Result<Events> {
         let mut info = ClientInfo::clone(&self.info);
         if lent.is_some() {
             info.lent = lent;
         }
-        info.skills = crate::skills::find(&crate::agent::working_directory()).skills;
+        info.skills = skills;
         info.project = crate::projects::detect(&crate::agent::working_directory());
         info.theme =
             Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
@@ -1014,7 +1015,7 @@ mod tests {
         };
 
         let events: Vec<Event> = client
-            .start(&SessionId::new(), request, None)
+            .start(&SessionId::new(), request, None, Vec::new())
             .await
             .unwrap()
             .map(|event| event.unwrap())

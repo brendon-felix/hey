@@ -1050,8 +1050,13 @@ impl Host {
             turn: self.turn(id),
         };
         let kit_turn = kit.turn.clone();
-        let (mut tools, routes) =
-            kit.tools(&thread.seen, Some(live), None, thread.permissions.clone());
+        let (mut tools, routes) = kit.tools(
+            skills,
+            &thread.seen,
+            Some(live),
+            None,
+            thread.permissions.clone(),
+        );
         let current = request
             .client
             .as_ref()
@@ -1156,6 +1161,8 @@ impl Host {
                 memory: memory.clone(),
             }));
         }
+        let routed_skills = routes.routable(skills::TOOL);
+        let routed_read = routes.routable("read");
         let tools = crate::stock::tools(tools, thread.permissions.clone(), routes.clone());
         let hooks = ToolHooks::new(self.scope(id), run.clone());
         let builder = agent::builder(
@@ -1177,11 +1184,13 @@ impl Host {
             },
             None => builder,
         };
-        let skills_here = skills;
-        let builder = skills.equip(builder);
+        let builder = match skills.catalog() {
+            Some(catalog) => builder.append_preamble(&catalog),
+            None => builder,
+        };
         let builder = match request.client.as_ref() {
             Some(ClientInfo {
-                skills,
+                skills: client_skills,
                 lent: Some(lent),
                 ..
             }) => {
@@ -1191,7 +1200,17 @@ impl Host {
                     ),
                     None => builder,
                 };
-                match skills::client_catalog(&lent.machine, skills, &skills_here.skills) {
+                let catalog = if routed_skills || routed_read {
+                    skills::client_catalog(
+                        &lent.machine,
+                        client_skills,
+                        &skills.skills,
+                        routed_skills,
+                    )
+                } else {
+                    None
+                };
+                match catalog {
                     Some(catalog) => builder.append_preamble(&catalog),
                     None => builder,
                 }

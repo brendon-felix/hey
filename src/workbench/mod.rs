@@ -23,10 +23,11 @@ use tokio::sync::mpsc;
 use crate::agent;
 use crate::client::Client;
 use crate::config::Config;
-use crate::permissions::{Permission, Permissions, Reporter};
+use crate::permissions::{Origin, Permission, Permissions, Reporter};
 use crate::protocol::{Ask, Call, CallId, CallResult, Decision, Event, FollowerId, Lent};
 use crate::sessions::SessionId;
-use crate::toolbox::{Place, Toolbox, machine_name};
+use crate::skills;
+use crate::toolbox::{Place, Toolbox, dynamic, machine_name};
 
 use access::{Access, Verdict};
 pub use fence::Fenced;
@@ -72,7 +73,8 @@ impl Workbench {
             toolbox
                 .origins()
                 .iter()
-                .map(|(name, origin)| (name.as_str(), origin)),
+                .map(|(name, origin)| (name.as_str(), origin))
+                .chain([(skills::TOOL, &Origin::Builtin)]),
             &config.tools,
         )
         .with_later(toolbox.later());
@@ -92,9 +94,11 @@ impl Workbench {
 
     /// The tools this machine lends, as of now.
     pub fn lent(&self) -> Lent {
+        let mut tools = self.toolbox.definitions();
+        tools.push(dynamic(skills::Found::default().loader()).definition());
         Lent {
             machine: self.machine().to_owned(),
-            tools: self.toolbox.definitions(),
+            tools,
             deferred: self.toolbox.preamble(),
         }
     }
@@ -133,6 +137,13 @@ impl Workbench {
         self.permit(&lending, call, reporter).await?;
         let args: Value = serde_json::from_str(&call.args)
             .map_err(|error| format!("unreadable arguments: {error}"))?;
+        if call.tool == skills::TOOL {
+            return dynamic(self.skills().loader())
+                .run(args)
+                .await
+                .map(ToolOutput::into_content)
+                .map_err(|error| error.to_string());
+        }
         for dir in directories(&call.tool, &args, &self.cwd) {
             self.admit(&lending, dir, reporter).await?;
         }
@@ -165,6 +176,22 @@ impl Workbench {
         let (ran, ()) = tokio::join!(running, shown);
         ran.map(ToolOutput::into_content)
             .map_err(|error| error.to_string())
+    }
+
+    /// The locally installed skills are inputs to this tool, not paths the
+    /// host chose. They need no directory grant, but explicit exclusions
+    /// still win, including when a skill directory or file is a symlink.
+    pub(crate) fn skills(&self) -> skills::Found {
+        let excluded = self.access.excluded();
+        if excluded.is_empty() {
+            return skills::find(&self.cwd);
+        }
+        skills::find_allowed(&self.cwd, |path| {
+            let canonical = Local.canonical(path);
+            !excluded
+                .iter()
+                .any(|dir| path.starts_with(dir) || canonical.starts_with(dir))
+        })
     }
 
     async fn permit(
@@ -388,6 +415,103 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    struct NoQuestions;
+
+    impl Reporter for NoQuestions {
+        async fn emit(&self, _event: Event) {}
+
+        async fn ask(&self, ask: Ask) -> Decision {
+            panic!("unexpected question: {ask:?}");
+        }
+
+        async fn stop(&self) {}
+    }
+
+    async fn skill_call(workbench: &Workbench, args: Value) -> Result<String, String> {
+        let call = Call {
+            machine: workbench.machine().into(),
+            tool: skills::TOOL.into(),
+            args: args.to_string(),
+            agent: None,
+        };
+        let result = workbench
+            .run(&SessionId::new(), &call, &NoQuestions)
+            .await?;
+        Ok(serde_json::to_string(&result).unwrap())
+    }
+
+    #[tokio::test]
+    async fn lends_a_loader_for_locally_discovered_model_invocable_skills() {
+        let root =
+            std::env::temp_dir().join(format!("hey-workbench-skills-{}", std::process::id()));
+        let cwd = root.join("project");
+        let root_of_skills = cwd.join(".agents/skills");
+        let install = |name: &str, manual: bool| {
+            let dir = root_of_skills.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = format!(
+                "---\nname: {name}\ndescription: Describe {name}.\n\
+                 disable-model-invocation: {manual}\n---\nInstructions for {name}."
+            );
+            std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        };
+        let visible = "hey-workbench-visible";
+        let manual = "hey-workbench-manual";
+        let excluded = "hey-workbench-excluded";
+        install(visible, false);
+        install(manual, true);
+        install(excluded, false);
+        let excluded_path = root_of_skills.join(excluded);
+        let mut config = Config::default();
+        config.machines.entry(machine_name()).or_default().exclude =
+            vec![excluded_path.display().to_string()];
+        let mut workbench = Workbench::new(&config).unwrap();
+        workbench.cwd = cwd.canonicalize().unwrap();
+
+        let lent = workbench.lent();
+        let definition = lent
+            .tools
+            .iter()
+            .find(|tool| tool.name.as_str() == skills::TOOL)
+            .expect("the client lends the skill tool");
+        assert!(definition.parameters["properties"].get("name").is_some());
+        assert!(definition.parameters["properties"].get("machine").is_none());
+        let list = skill_call(&workbench, json!({})).await.unwrap();
+        assert!(list.contains(visible), "{list}");
+        assert!(!list.contains(manual) && !list.contains(excluded), "{list}");
+        let loaded = skill_call(&workbench, json!({ "name": visible }))
+            .await
+            .unwrap();
+        assert!(loaded.contains(&format!("Instructions for {visible}.")));
+        for name in [manual, excluded] {
+            let error = skill_call(&workbench, json!({ "name": name }))
+                .await
+                .unwrap_err();
+            assert!(!error.contains(&format!("Instructions for {name}.")));
+        }
+        let with_path = json!({ "name": visible, "path": excluded_path.join("SKILL.md") });
+        let with_invocation = json!({ "name": manual, "invocation": "auto" });
+        for args in [with_path, with_invocation] {
+            assert!(
+                skill_call(&workbench, args).await.is_err(),
+                "the host cannot supply a path or override invocation metadata"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolves_configuration_for_the_lent_skill_as_a_builtin() {
+        let mut config = Config::default();
+        config
+            .tools
+            .permissions
+            .insert(skills::TOOL.into(), Permission::Deny);
+        let workbench = Workbench::new(&config).unwrap();
+        let error = skill_call(&workbench, json!({})).await.unwrap_err();
+        assert!(error.contains("does not allow `skill`"), "{error}");
+    }
 
     #[test]
     fn calls_ask_for_the_working_directory_or_the_directory_outside_it_they_touch() {

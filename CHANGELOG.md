@@ -26,6 +26,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   approval of the seed commit; keep host tasks in separate worktrees.
 - Keep streamed previews out of interactive scrollback without hiding warnings,
   and show the latest todo list after the answer.
+- Let agents list and load skills on connected clients through the `skill` tool,
+  with a file-reading fallback for older clients.
 
 ## 0.4.0
 

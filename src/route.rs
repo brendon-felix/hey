@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use crate::checkpoint::{self, Turn};
 use crate::host::Run;
 use crate::protocol::{AgentId, Call, Lent};
-use crate::toolbox::{Place, Toolbox};
+use crate::skills::{self, Found};
+use crate::toolbox::{Place, Toolbox, dynamic};
 
 /// The argument that names the machine a call runs on.
 pub const ARG: &str = "machine";
@@ -30,7 +31,7 @@ pub struct Kit {
     /// This host's name.
     pub host: String,
     pub lent: Option<Lent>,
-    /// The skills on the client's machine, which its agents read there.
+    /// The skills on the client's machine, which its agents load there.
     pub client_skills: Vec<crate::skills::Skill>,
     pub run: Arc<Run>,
     /// Where the answer keeps the files its calls on the host change, for
@@ -50,14 +51,27 @@ impl Kit {
     /// running command's output through `live`; `tag` names a subagent.
     pub fn tools(
         &self,
+        host_skills: &Found,
         seen: &Seen,
         live: Option<Live>,
         tag: Option<Tag>,
         permissions: Arc<crate::permissions::Permissions>,
     ) -> (Vec<DynamicTool>, Arc<Routes>) {
-        let own = self
+        let mut own = self
             .toolbox
             .tools(seen, Place::here(live), Some(permissions));
+        let loader = host_skills.loader();
+        // Even an empty host catalog needs a loader when the client lends one,
+        // so `skill` can name any machine following the run.
+        if !loader.skills.is_empty()
+            || self.lent.as_ref().is_some_and(|lent| {
+                lent.tools
+                    .iter()
+                    .any(|tool| tool.name.as_str() == skills::TOOL)
+            })
+        {
+            own.push(dynamic(loader));
+        }
         let own: Vec<DynamicTool> = match &self.turn {
             None => own,
             Some(turn) => own
@@ -346,13 +360,13 @@ mod tests {
         })
     }
 
-    fn routes() -> Routes {
+    fn routes_with(client_tools: &[&str]) -> Routes {
         let own = [
             tool(
                 "read",
                 json!({ "type": "object", "properties": { "path": {} } }),
             ),
-            tool("skill", json!({ "type": "object" })),
+            dynamic(Found::default().loader()),
             tool(
                 "mcp__x__y",
                 json!({ "type": "object", "properties": { "machine": {} } }),
@@ -360,12 +374,41 @@ mod tests {
         ];
         let lent = Lent {
             machine: "laptop".into(),
-            tools: ["read", "mcp__nu__run", "mcp__x__y"]
+            tools: client_tools
+                .iter()
                 .map(|name| tool(name, json!({ "type": "object" })).definition())
-                .into(),
+                .collect(),
             deferred: None,
         };
         Routes::new("fermi", &lent, &own)
+    }
+
+    fn routes() -> Routes {
+        routes_with(&["read", "mcp__nu__run", "mcp__x__y"])
+    }
+
+    #[test]
+    fn skill_routes_to_the_starting_client_and_later_followers_when_lent() {
+        let run = Arc::new(Run::new("hi".into(), "test/model".into(), 0, || {}));
+        let routes = routes_with(&[skills::TOOL]).with_run(run.clone());
+        let legacy = routes_with(&["read"]).with_run(run.clone());
+        assert!(routes.routable(skills::TOOL));
+        assert!(!legacy.routable(skills::TOOL));
+        assert_eq!(routes.target_of(skills::TOOL, "{}"), Ok(Target::Host));
+        assert_eq!(
+            routes.target_of(skills::TOOL, r#"{"machine": "laptop"}"#),
+            Ok(Target::Client("laptop".into()))
+        );
+        let desk = r#"{"machine": "desk"}"#;
+        assert!(routes.target_of(skills::TOOL, desk).is_err());
+        let following = run.events(Some("desk".into()), 0);
+        assert_eq!(
+            routes.target_of(skills::TOOL, desk),
+            Ok(Target::Client("desk".into()))
+        );
+        assert_eq!(legacy.target_of(skills::TOOL, desk), Ok(Target::Host));
+        drop(following);
+        assert!(routes.target_of(skills::TOOL, desk).is_err());
     }
 
     #[test]

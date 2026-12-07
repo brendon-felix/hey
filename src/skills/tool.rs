@@ -11,8 +11,7 @@ use serde::Deserialize;
 
 use super::{Skill, TOOL};
 
-/// The tool that loads a skill's instructions: only of the skills the
-/// model may load, so it cannot learn even the names of the others.
+/// Lists or loads the skills the model may invoke.
 pub struct Load {
     pub skills: Arc<[Skill]>,
 }
@@ -20,8 +19,8 @@ pub struct Load {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LoadArgs {
-    /// The skill's name, as listed in `<available_skills>`.
-    pub name: String,
+    /// A skill name to load. Omit it to list the available skills.
+    pub name: Option<String>,
 }
 
 impl Tool for Load {
@@ -31,8 +30,9 @@ impl Tool for Load {
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Loads the instructions of a skill listed in `<available_skills>`. Call it when a task \
-         matches a skill's description, before starting on the task, then follow what it returns."
+        "Lists available skills when called without a name, or loads a named skill's instructions. \
+         When the task matches a skill's description, load it before starting on the task and \
+         follow what it returns."
             .into()
     }
 
@@ -51,23 +51,23 @@ impl Tool for Load {
         _context: &mut ToolContext,
         args: LoadArgs,
     ) -> Result<String, ToolExecutionError> {
-        let Some(skill) = self
-            .skills
-            .iter()
-            .find(|skill| skill.name.as_str() == args.name)
-        else {
-            let names: Vec<&str> = self
-                .skills
+        let available = || {
+            self.skills
                 .iter()
-                .map(|skill| skill.name.as_str())
-                .collect();
+                .filter(|skill| skill.invocation == super::Invocation::Auto)
+        };
+        let Some(name) = args.name else {
+            let skills: Vec<_> = available().collect();
+            return Ok(if skills.is_empty() {
+                "No model-invocable skills on this machine.".into()
+            } else {
+                super::catalog(skills)
+            });
+        };
+        let Some(skill) = available().find(|skill| skill.name.as_str() == name) else {
             return Err(ToolExecutionError::new(
                 ToolErrorKind::NotFound,
-                format!(
-                    "no skill `{}`; the skills are {}",
-                    args.name,
-                    names.join(", ")
-                ),
+                format!("no available skill `{name}`; call `skill` without a name to list skills"),
             ));
         };
         skill

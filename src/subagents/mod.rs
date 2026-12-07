@@ -219,7 +219,10 @@ impl Crew {
             agent: turn.agent.clone(),
             label: turn.label.to_owned(),
         };
+        let cwd = agent::working_directory();
+        let host_skills = skills::find(&cwd);
         let (mut tools, routes) = kit.tools(
+            &host_skills,
             &team.seen(turn.agent),
             None,
             Some(tag),
@@ -228,10 +231,15 @@ impl Crew {
         if let Some(kind) = turn.kind {
             tools.retain(|tool| kind.allows(tool.name()));
         }
+        let can_load = tools
+            .iter()
+            .any(|tool| tool.name().as_str() == skills::TOOL);
+        let can_read = tools.iter().any(|tool| tool.name().as_str() == "read");
+        let routed_skills = routes.routable(skills::TOOL);
+        let routed_read = routes.routable("read");
         let hooks = turn
             .hooks
             .map(|scope| ToolHooks::new(scope.clone(), kit.run.clone()));
-        let cwd = agent::working_directory();
         let client = kit.lent.as_ref().map(|lent| lent.machine.as_str());
         let prompt = turn.kind.map_or(PROMPT, |kind| kind.prompt.as_str());
         let builder = agent::builder(
@@ -261,10 +269,9 @@ impl Crew {
             Some(deferred) => builder.append_preamble(&deferred),
             None => builder,
         };
-        let host_skills = skills::find(&cwd);
-        let builder = match turn.kind.is_none_or(|kind| kind.allows(skills::TOOL)) {
-            true => host_skills.equip(builder),
-            false => builder,
+        let builder = match can_load.then(|| host_skills.catalog()).flatten() {
+            Some(catalog) => builder.append_preamble(&catalog),
+            None => builder,
         };
         let builder = match kit.lent.as_ref().and_then(|lent| {
             lent.deferred
@@ -274,12 +281,23 @@ impl Crew {
             Some(deferred) => builder.append_preamble(&deferred),
             None => builder,
         };
-        let on_client = kit
-            .lent
-            .as_ref()
-            .filter(|_| turn.kind.is_none_or(|kind| kind.allows("read")));
+        // Reading the files is the fallback for old clients, not a way around
+        // an allowlist that leaves out the routed loader.
+        let on_client = kit.lent.as_ref().filter(|_| {
+            if routed_skills {
+                can_load
+            } else {
+                routed_read && can_read
+            }
+        });
         let builder = match on_client.and_then(|lent| {
-            skills::client_catalog(&lent.machine, &kit.client_skills, &host_skills.skills)
+            // Only omit client skills that the agent can load on the host.
+            let host = if can_load {
+                host_skills.skills.as_slice()
+            } else {
+                &[]
+            };
+            skills::client_catalog(&lent.machine, &kit.client_skills, host, routed_skills)
         }) {
             Some(catalog) => builder.append_preamble(&catalog),
             None => builder,
