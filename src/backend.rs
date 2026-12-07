@@ -282,6 +282,15 @@ impl Backend {
         }
     }
 
+    /// Updates the goal the current answer is judged against; false when
+    /// the thread is not answering.
+    pub async fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> Result<bool> {
+        match self {
+            Backend::Local(host) => Ok(host.set_running_goal(id, goal)),
+            Backend::Remote(client, _) => client.set_running_goal(id, goal).await,
+        }
+    }
+
     /// Has the model answering in the thread handed `steer` as soon as it
     /// can; false when the thread is not answering, or its answer is ending.
     pub async fn steer(&self, id: &SessionId, steer: &Steer) -> Result<bool> {

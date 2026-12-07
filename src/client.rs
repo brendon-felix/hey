@@ -346,6 +346,15 @@ impl Client {
             .await
     }
 
+    pub async fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> Result<bool> {
+        let path = format!("v1/threads/{}/goal", id.as_str());
+        self.done(
+            self.http.put(self.url(&path)?).json(&goal),
+            StatusCode::CONFLICT,
+        )
+        .await
+    }
+
     pub async fn steer(&self, id: &SessionId, steer: &Steer) -> Result<bool> {
         let path = format!("v1/threads/{}/steer", id.as_str());
         self.done(

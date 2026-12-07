@@ -53,6 +53,7 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .route("/v1/threads/{id}/run", post(start).delete(stop))
         .route("/v1/threads/{id}/runs/{run}", get(follow))
         .route("/v1/threads/{id}/steer", post(steer).delete(unsteer))
+        .route("/v1/threads/{id}/goal", put(set_running_goal))
         .route("/v1/threads/{id}/compact", post(compact))
         .route("/v1/threads/{id}/undo", post(undo))
         .route("/v1/threads/{id}/viewed", post(viewed))
@@ -338,6 +339,18 @@ async fn stop(State(host): State<Arc<Host>>, Path(id): Path<SessionId>) -> Statu
     match host.stop(&id) {
         true => StatusCode::NO_CONTENT,
         false => StatusCode::NOT_FOUND,
+    }
+}
+
+/// Updates the current answer's goal, or clears it with a JSON null.
+async fn set_running_goal(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(goal): Json<Option<String>>,
+) -> StatusCode {
+    match host.set_running_goal(&id, goal) {
+        true => StatusCode::NO_CONTENT,
+        false => StatusCode::CONFLICT,
     }
 }
 

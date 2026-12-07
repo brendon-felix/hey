@@ -28,6 +28,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   and show the latest todo list after the answer.
 - Let agents list and load skills on connected clients through the `skill` tool,
   with a file-reading fallback for older clients.
+- Apply terminal `/goal` changes to the reply already in progress, without
+  waiting for another user message.
 
 ## 0.4.0
 

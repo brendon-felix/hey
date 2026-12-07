@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use yansi::Paint;
 
@@ -913,7 +913,7 @@ impl Session {
                 };
                 println!("{}\n", told.bold());
             }
-            Command::Goal(condition) => self.set_goal(condition),
+            Command::Goal(condition) => self.change_goal(condition).await?,
             Command::Model(reference) => self.switch_model(reference).await?,
             Command::Host(name) => self.switch_host(name).await?,
             Command::Think(level) => self.set_thinking(level)?,
@@ -1240,8 +1240,20 @@ impl Session {
         Ok(())
     }
 
-    /// Sets the condition each answer works toward, or clears it. Takes
-    /// effect from the next message sent.
+    /// Updates the goal for later messages and for the answer in progress.
+    async fn change_goal(&mut self, condition: Option<String>) -> Result<()> {
+        self.set_goal(condition.clone());
+        if self.current.is_some() {
+            self.backend
+                .set_running_goal(&self.thread, condition)
+                .await
+                .context("could not update the goal for the current answer")?;
+        }
+        Ok(())
+    }
+
+    /// Records the goal for later messages. A goal set by the agent has
+    /// already been applied to its run.
     fn set_goal(&mut self, condition: Option<String>) {
         match &condition {
             Some(condition) => println!("{} {}", "Goal:".bold(), palette().name.paint(condition)),
@@ -1716,4 +1728,88 @@ fn skill_is_local(skill: &crate::skills::Skill) -> bool {
     crate::skills::find(&crate::agent::working_directory())
         .get(skill.name.as_str())
         .is_some_and(|mine| mine.dir == skill.dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Json, Router,
+        extract::Path,
+        http::StatusCode,
+        routing::{get, put},
+    };
+    use futures::StreamExt;
+
+    use super::*;
+    use crate::{client::Client, config::Remote, protocol::Machine, workbench::Workbench};
+
+    #[tokio::test]
+    async fn goal_command_updates_the_current_answer_without_sending_another_message() {
+        let thread = SessionId::new();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let goal = {
+            let thread = thread.clone();
+            let received = received.clone();
+            move |Path(id): Path<SessionId>, Json(goal): Json<Option<String>>| async move {
+                assert_eq!(id, thread);
+                received.lock().unwrap().push(goal);
+                StatusCode::NO_CONTENT
+            }
+        };
+        let app = Router::new()
+            .route("/v1/defaults", get(|| async { StatusCode::OK }))
+            .route("/v1/threads/{id}/goal", put(goal));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let remote: Remote = toml::from_str(&format!("url = {url:?}\ntoken = 'test'")).unwrap();
+        let config = Config::default();
+        let workbench = Arc::new(Workbench::new(&config).unwrap());
+        let client = Client::connect("test", &remote, Machine::here(None), workbench.lent())
+            .await
+            .unwrap();
+        let style = Style::from(&config.display);
+        let Repl {
+            mut session,
+            mut editor,
+        } = Repl::new(Setup {
+            backend: Backend::Remote(client, workbench),
+            thread,
+            model: ModelInfo {
+                reference: "test/model".into(),
+                context_window: None,
+            },
+            thinking: None,
+            system_prompt: None,
+            style: style.clone(),
+            greetings: false,
+            config_file: None,
+            editor: config.editor,
+            colors: false,
+            plan: false,
+            config_path: None,
+            draft: None,
+        })
+        .await;
+        session.follow(Follow::new(
+            futures::stream::pending().boxed(),
+            &style,
+            true,
+        ));
+        session
+            .execute(Command::Goal(Some("all tests pass".into())), &mut editor)
+            .await
+            .unwrap();
+        assert_eq!(session.goal.as_deref(), Some("all tests pass"));
+        session
+            .execute(Command::Goal(None), &mut editor)
+            .await
+            .unwrap();
+        assert_eq!(session.goal, None);
+        assert_eq!(
+            *received.lock().unwrap(),
+            [Some("all tests pass".into()), None]
+        );
+        server.abort();
+    }
 }

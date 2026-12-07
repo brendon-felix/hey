@@ -438,7 +438,8 @@ enabled = false                    # keep nothing; /undo says it is off
 
 ### Goals
 
-`/goal all tests pass` sets a condition each answer works toward, from the next message sent on.
+`/goal all tests pass` sets a condition each answer works toward. In the terminal, you can set,
+replace or clear a goal while the agent is replying; the change applies when that reply is judged.
 After an answer, a model reads its latest reply and judges whether the condition is met; if not,
 the agent is sent back to work with the judge's reason, up to `max_rounds` times for one message.
 The judge is `[goal] model`, else `[compaction] model`, else the conversation's. The status at the

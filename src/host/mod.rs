@@ -813,6 +813,16 @@ impl Host {
         self.run(id).inspect(|run| run.stop()).is_some()
     }
 
+    /// Sets or clears the current answer's goal; false when the thread is
+    /// not answering.
+    pub fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> bool {
+        let Some(run) = self.run(id) else {
+            return false;
+        };
+        run.set_goal(goal);
+        true
+    }
+
     /// Has the model answering in thread `id` handed `steer` as soon as it
     /// can; false when the thread is not answering, or its answer is ending.
     pub async fn steer(&self, id: &SessionId, steer: Steer) -> bool {
