@@ -8,13 +8,17 @@ use rig_core::message::ToolName;
 use rig_core::tool::{DynamicTool, ToolErrorKind, ToolExecutionError, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::mcp::deferred::rank::{Candidate, ranked};
 use crate::mcp::deferred::{
     BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, preferred_builtin,
 };
 use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
 
-pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same operation on the same machine. Less common built-ins (such as background processes, planning, and subagents) are available through `tool_search` and `mcp_call`.";
+pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same operation on the same machine. \
+    Use `tool_search` and `mcp_call` for capabilities not in your direct toolbox. \
+    Deferred built-ins cover file moves and deletion, background processes, terminal tables and clipboard, \
+    plans and todos, memory, and conversation and subagent management.";
 
 const DIRECT: &[&str] = &[
     "read",
@@ -27,6 +31,8 @@ const DIRECT: &[&str] = &[
     "web_search",
     "skill",
     "ask_user",
+    crate::projects::TOOL,
+    crate::subagents::TOOL,
 ];
 
 pub fn tools(
@@ -58,8 +64,10 @@ pub fn tools(
         let permissions = permissions.clone();
         let routes = routes.clone();
         let mut schema = gateway_schema(&mcp_search, false);
-        schema["properties"]["query"] =
-            json!({"type":"string", "description":"Capability or tool name to look for."});
+        schema["properties"]["query"] = json!({
+            "type":"string",
+            "description":"A short capability query (e.g. 'list background jobs'), exact tool name, or server:tool."
+        });
         direct.push(DynamicTool::new_with_context(
             name(SEARCH),
             "Find a few relevant tool schemas. Prefer hey's built-ins; look up MCP only for capabilities they don't cover. Use the `server` and `tool` returned with `mcp_call`.",
@@ -69,36 +77,44 @@ pub fn tools(
                 Box::pin(async move {
                     let server = args.get("server").and_then(Value::as_str);
                     let query = args.get("query").and_then(Value::as_str).unwrap_or_default().to_owned();
-                    let remote = matches!(routes.target_of(SEARCH, &args.to_string()), Ok(Target::Client(_)));
+                    let route_args = args.to_string();
+                    let target = routes.target_of(SEARCH, &route_args)
+                        .map_err(ToolExecutionError::invalid_args)?;
+                    let remote = matches!(target, Target::Client(_));
                     let planning = permissions.planning();
                     let mut found = if !remote && server.is_none_or(|s| s == BUILTIN) {
-                        lookup(&deferred, &permissions, &routes, &query)
+                        builtin_candidates(&deferred, &permissions, &routes)
                     } else { Vec::new() };
-                    if found.len() < MAX_FOUND
-                        && (remote && (!planning || server.is_none_or(|s| s == BUILTIN))
-                            || !remote && !planning && server != Some(BUILTIN))
+                    if (remote && (!planning || server.is_none_or(|s| s == BUILTIN))
+                        || !remote && !planning && server != Some(BUILTIN))
                         && let Some(search) = mcp_search
                     {
-                        let mut args = args;
-                        if planning { args["server"] = json!(BUILTIN); }
-                        let output = search.run_with(context, args).await?;
+                        let mut relay_args = args.clone();
+                        if planning { relay_args["server"] = json!(BUILTIN); }
+                        let output = search.run_with(context, relay_args).await?;
                         let results = output.as_json().cloned().or_else(|| {
                             output.as_content().iter().find_map(|block| serde_json::from_str(block.as_text()?).ok())
                         });
                         if let Some(Value::Array(results)) = results {
                             found.extend(results.into_iter().filter(|item| {
-                                item.get("server").and_then(Value::as_str).zip(item.get("tool").and_then(Value::as_str))
-                                    .is_some_and(|(server, tool)| {
-                                        if server == BUILTIN {
-                                            remote && deferred.iter().any(|entry| entry.name().as_str() == tool)
-                                                && (!planning || plans_with(tool))
-                                        } else {
-                                            !planning && preferred_builtin(server, tool).is_none()
-                                        }
-                                    })
-                            }).take(MAX_FOUND - found.len()));
+                                tool_id(item).is_some_and(|(source, tool)| {
+                                    server.is_none_or(|s| s == source) && if source == BUILTIN {
+                                        remote && deferred.iter().any(|entry| entry.name().as_str() == tool)
+                                            && (!planning || plans_with(tool))
+                                            && routes.target_of(tool, &route_args).is_ok_and(|on| on == target)
+                                    } else {
+                                        !planning && preferred_builtin(source, tool).is_none()
+                                    }
+                                })
+                            }));
                         }
                     }
+                    let found = if remote {
+                        // The selected machine already ranked its catalog.
+                        found.into_iter().take(MAX_FOUND).collect::<Vec<_>>()
+                    } else {
+                        rank_results(&query, found)
+                    };
                     if found.is_empty() {
                         Ok(ToolOutput::text(format!("No tool matches `{query}`.")))
                     } else {
@@ -137,14 +153,12 @@ pub fn tools(
     direct
 }
 
-fn lookup(
+fn builtin_candidates(
     tools: &[DynamicTool],
     permissions: &Permissions,
     routes: &Routes,
-    query: &str,
 ) -> Vec<Value> {
     let mut found = Vec::new();
-    let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
     for tool in tools {
         let name = tool.name().as_str();
         if permissions.planning() && !plans_with(name) {
@@ -161,34 +175,44 @@ fn lookup(
             .split("\n\nRuns on")
             .next()
             .unwrap_or(&definition.description);
-        let description_lower = description.to_lowercase();
-        let score: usize = words
-            .iter()
-            .map(|word| {
-                if name.contains(word) {
-                    3
-                } else if description_lower.contains(word) {
-                    1
-                } else {
-                    0
-                }
-            })
-            .sum();
-        if score > 0 || words.is_empty() {
-            let mut parameters = definition.parameters;
-            if routes.routable(name)
-                && let Some(properties) = parameters["properties"].as_object_mut()
-            {
-                properties.remove(ARG);
-            }
-            found.push((score, json!({"server": BUILTIN, "tool": name, "description": description, "parameters": parameters})));
+        let mut parameters = definition.parameters;
+        if routes.routable(name)
+            && let Some(properties) = parameters["properties"].as_object_mut()
+        {
+            properties.remove(ARG);
         }
+        found.push(json!({"server": BUILTIN, "tool": name, "description": description, "parameters": parameters}));
     }
-    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     found
+}
+
+fn tool_id(item: &Value) -> Option<(&str, &str)> {
+    Some((item.get("server")?.as_str()?, item.get("tool")?.as_str()?))
+}
+
+fn rank_results(query: &str, results: Vec<Value>) -> Vec<Value> {
+    let (candidates, items): (Vec<_>, Vec<_>) = results
+        .iter()
+        .filter_map(|item| {
+            let (server, name) = tool_id(item)?;
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some((
+                Candidate {
+                    server,
+                    name,
+                    description,
+                },
+                item,
+            ))
+        })
+        .unzip();
+    ranked(query, &candidates)
         .into_iter()
         .take(MAX_FOUND)
-        .map(|(_, item)| item)
+        .map(|index| items[index].clone())
         .collect()
 }
 
@@ -241,7 +265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gateway_passes_subagent_tasks_without_the_routing_field() {
+    async fn stock_exposes_project_and_spawn_agents_directly() {
         let spawn = DynamicTool::new(
             name(crate::subagents::TOOL),
             "start workers",
@@ -254,19 +278,16 @@ mod tests {
                 })
             },
         );
-        let stock = tools(vec![spawn], Arc::default(), Arc::default());
-        let call = &stock[1];
+        let stock = tools(
+            vec![tool(crate::projects::TOOL, "manage projects"), spawn],
+            Arc::default(),
+            Arc::default(),
+        );
+        let names: Vec<_> = stock.iter().map(|t| t.name().as_str()).collect();
+        assert_eq!(names, ["project", "spawn_agents"]);
         let tasks = json!({"agents":[{"label":"Check schema","message":"Check the schema."}]});
-        for arguments in [tasks.clone(), json!(tasks.to_string())] {
-            let output = call
-                .run(json!({
-                    "server": BUILTIN, "tool": "spawn_agents", "machine": "fermi",
-                    "arguments": arguments,
-                }))
-                .await
-                .unwrap();
-            assert_eq!(output.as_json(), Some(&tasks));
-        }
+        let output = stock[1].run(tasks.clone()).await.unwrap();
+        assert_eq!(output.as_json(), Some(&tasks));
     }
 
     #[tokio::test]
@@ -301,7 +322,74 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stock_exposes_twelve_tools_and_defers_the_remainder() {
+    async fn discovery_eval_ranks_mcp_and_builtins_together() {
+        let mcp_search = DynamicTool::new(name(SEARCH), "remote catalog", json!({}), |_| {
+            Box::pin(async {
+                Ok(ToolOutput::json(json!([
+                    {"server":"jira", "tool":"issue", "description":"Look up a ticket."},
+                    {"server":"github", "tool":"issue", "description":"Look up a ticket."},
+                    {"server":"nu", "tool":"evaluate", "description":"Issue a command."}
+                ])))
+            })
+        });
+        let permissions = Arc::new(Permissions::default());
+        let stock = tools(
+            vec![
+                tool(
+                    "process_list",
+                    "List background processes and report any issue.",
+                ),
+                tool(
+                    "process_output",
+                    "Read process output to diagnose an issue.",
+                ),
+                tool("process_kill", "Stop a process causing an issue."),
+                tool("spawn_process", "Start a process to investigate an issue."),
+                tool("move", "Move a file."),
+                mcp_search,
+            ],
+            permissions.clone(),
+            Arc::default(),
+        );
+        let search = stock.iter().find(|t| t.name().as_str() == SEARCH).unwrap();
+        let cases = [
+            (json!({"query":"issue"}), ("jira", "issue")),
+            (json!({"query":"github:issue"}), ("github", "issue")),
+            (
+                json!({"query":"issue", "server":"github"}),
+                ("github", "issue"),
+            ),
+            (
+                json!({"query":"issue", "server":"builtin"}),
+                (BUILTIN, "process_kill"),
+            ),
+            (
+                json!({"query":"list background jobs"}),
+                (BUILTIN, "process_list"),
+            ),
+            (json!({"query":"rename"}), (BUILTIN, "move")),
+        ];
+        for (query, expected) in cases {
+            let output = search.run(query.clone()).await.unwrap();
+            let hits = output.as_json().unwrap().as_array().unwrap();
+            assert_eq!(tool_id(&hits[0]), Some(expected), "{query}: {hits:?}");
+            assert!(hits.len() <= MAX_FOUND);
+            assert!(
+                !hits
+                    .iter()
+                    .any(|hit| tool_id(hit) == Some(("nu", "evaluate")))
+            );
+        }
+        permissions.set_planning(true);
+        let output = search
+            .run(json!({"query":"github:issue", "server":"github"}))
+            .await
+            .unwrap();
+        assert!(output.as_json().is_none());
+    }
+
+    #[tokio::test]
+    async fn stock_exposes_direct_tools_and_defers_the_remainder() {
         let permissions = Arc::new(Permissions::default());
         let mut available: Vec<_> = DIRECT.iter().map(|n| tool(n, "")).collect();
         available.extend([
@@ -313,8 +401,8 @@ mod tests {
         let stock = tools(available, permissions.clone(), Arc::new(Routes::default()));
         let names: Vec<_> = stock.iter().map(|t| t.name().as_str()).collect();
         assert_eq!(names, [DIRECT, &[SEARCH, CALL]].concat());
-        let search = &stock[10];
-        let call = &stock[11];
+        let search = &stock[DIRECT.len()];
+        let call = &stock[DIRECT.len() + 1];
         let output = search
             .run(json!({"query":"background processes"}))
             .await

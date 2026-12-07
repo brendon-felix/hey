@@ -13,10 +13,13 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Fixed every clippy warning; `cargo clippy -- -D warnings` is clean.
 - Added SECURITY.md, CONTRIBUTING.md and STABILITY.md.
 - Show the full, wrapped plan before asking for approval in the terminal.
-- Load up to 12 stock tool schemas directly, discover the rest on demand, and
-  give built-ins priority over equivalent MCP tools.
-- Preserve deferred tool arguments under strict tool schemas and keep machine
-  routing out of host-only calls such as `spawn_agents`.
+- Load up to 14 stock tool schemas directly, including `project` and
+  `spawn_agents`. Discover the rest on demand and prefer built-ins over
+  equivalent MCP tools.
+- Rank deferred tool search results across built-ins and MCP, favoring exact
+  names and supporting `server:tool` queries and common built-in aliases.
+- Preserve deferred tool arguments under strict schemas and keep machine
+  routing out of host-only calls.
 - Give each working subagent its own terminal preview, with its label in the
   header instead of on every activity line.
 - Sync Git projects without a remote over the hey connection after explicit

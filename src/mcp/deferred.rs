@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 
 use super::{Tool, model_name};
 
+pub(crate) mod rank;
+use rank::{Candidate, ranked};
+
 pub const SEARCH: &str = "tool_search";
 pub const CALL: &str = "mcp_call";
 pub const RESOURCES: &str = "mcp_resources";
@@ -178,8 +181,7 @@ impl Deferred {
         server: Option<&str>,
         permissions: Option<&crate::permissions::Permissions>,
     ) -> Vec<(&str, &Tool)> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let mut scored: Vec<(usize, &str, &Tool)> = self
+        let eligible: Vec<_> = self
             .servers
             .iter()
             .filter(|of| server.is_none_or(|server| of.name == server))
@@ -192,29 +194,24 @@ impl Deferred {
                 {
                     return None;
                 }
-                let name = mcp_tool(tool).to_lowercase();
-                let description = tool.tool.definition().description.to_lowercase();
-                let score: usize = words
-                    .iter()
-                    .map(|word| {
-                        match (
-                            name.contains(word.as_str()),
-                            description.contains(word.as_str()),
-                        ) {
-                            (true, _) => 3,
-                            (false, true) => 1,
-                            _ => 0,
-                        }
-                    })
-                    .sum();
-                (score > 0 || words.is_empty()).then_some((score, server, tool))
+                Some((server, tool, tool.tool.definition().description))
             })
             .collect();
-        scored.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
-        scored
+        let candidates: Vec<_> = eligible
+            .iter()
+            .map(|(server, tool, description)| Candidate {
+                server,
+                name: mcp_tool(tool),
+                description,
+            })
+            .collect();
+        ranked(query, &candidates)
             .into_iter()
             .take(MAX_FOUND)
-            .map(|(_, server, tool)| (server, tool))
+            .map(|index| {
+                let (server, tool, _) = &eligible[index];
+                (*server, *tool)
+            })
             .collect()
     }
 
