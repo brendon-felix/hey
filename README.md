@@ -293,6 +293,11 @@ Ctrl+X, `/outline` (or `/o`, `/view`), or Enter in `/threads` shows a whole conv
 full-screen as an outline, a tree as Zed's project panel shows files; Ctrl+X again closes it.
 From the REPL, Ctrl+X and `/outline` open the current or latest turn at its activity, favoring
 failures that are already visible to the outline. Press Space on a tool call to see its details.
+
+With compact output, fast reads and searches are grouped, while file changes and command exit
+statuses stay in scrollback. Failed commands show one diagnostic when available; expand the call
+in the outline for its retained output.
+
 Folded all the way, the outline shows what you said, and under each message a line of what the response
 did (files edited and read, commands run, other tool calls, subagents, failures) over the end of
 its reply. A response opens into its parts — thinking, replies, tool calls, subagents — each of

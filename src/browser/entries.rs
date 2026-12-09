@@ -85,6 +85,8 @@ struct Tool {
     /// What a command printed as it ran.
     output: String,
     state: ToolState,
+    /// The semantic outcome of a command or file change, when known.
+    outcome: Option<String>,
 }
 
 enum ToolState {
@@ -273,6 +275,7 @@ impl Transcript {
                 call: None,
                 output: String::new(),
                 state: ToolState::Writing,
+                outcome: None,
             })),
             Event::ToolCallArguments { json } => {
                 if let Some(tool) = self
@@ -472,6 +475,7 @@ impl Transcript {
             call,
             output: String::new(),
             state: ToolState::Running,
+            outcome: None,
         };
         match written {
             Some(at) => self.entries[at] = Entry::new(Kind::Tool(tool)),
@@ -485,7 +489,20 @@ impl Transcript {
         if let Some(at) = self.last_tool(called) {
             let entry = &mut self.entries[at];
             if let Kind::Tool(tool) = &mut entry.kind {
-                tool.state = match result.is_error {
+                let mut failed = result.is_error;
+                if !failed {
+                    let primary = render::primary_text(result);
+                    if let Some((summary, command_failed)) =
+                        render::command_outcome(&tool.name, primary)
+                    {
+                        failed = command_failed;
+                        tool.outcome = Some(summary);
+                    } else {
+                        tool.outcome =
+                            render::file_outcome(&tool.name, tool.path().as_deref(), primary);
+                    }
+                }
+                tool.state = match failed {
                     true => ToolState::Failed(text),
                     false => ToolState::Done(text),
                 };
@@ -974,19 +991,13 @@ impl Tool {
             ToolState::Failed(_) => "✗".red().to_string(),
             ToolState::Unanswered => palette.muted.paint("○").to_string(),
         };
-        let outcome = match &self.state {
-            ToolState::Done(text) => match render::changed_lines(&self.name, &self.args) {
-                Some(lines) => {
-                    let added = lines.iter().filter(|(mark, _)| *mark == '+').count();
-                    format!("+{added} -{}", lines.len() - added)
-                }
-                None => render::result_summary(text),
-            },
+        let outcome = self.outcome.clone().unwrap_or_else(|| match &self.state {
+            ToolState::Done(text) => render::result_summary(text),
             ToolState::Failed(text) => text.lines().next().unwrap_or("failed").to_owned(),
             ToolState::Unanswered => "no result".to_owned(),
             ToolState::Writing => "writing".to_owned(),
             ToolState::Running => String::new(),
-        };
+        });
         let on = self
             .machine
             .as_ref()
@@ -1038,6 +1049,7 @@ impl Tool {
             render::todo_rows(&self.name, &self.args),
         ) {
             (Some(lines), _) => {
+                rows.extend(muted("Requested changes"));
                 let mut added = render::Code::new(path.as_deref(), style.highlight);
                 let mut removed = render::Code::new(path.as_deref(), style.highlight);
                 for (mark, line) in lines {
@@ -1078,9 +1090,9 @@ impl Tool {
             },
         }
         let given = match &self.state {
-            ToolState::Done(text) if !render::shows_changes(&self.name) => text.as_str(),
-            ToolState::Done(_) => "",
+            ToolState::Done(text) => text.as_str(),
             ToolState::Running | ToolState::Unanswered => self.output.as_str(),
+            ToolState::Failed(text) if self.outcome.is_some() => text,
             ToolState::Failed(text) => {
                 rows.extend(
                     render::wrapped(text, width)

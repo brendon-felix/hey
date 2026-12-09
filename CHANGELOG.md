@@ -35,6 +35,9 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Delay terminal REPL preview boxes for five seconds by default
   (`[display] preview_after_secs`) and fold quick activity into the summary
   without printing stray result footers.
+- Keep routine REPL activity grouped, with a `Ctrl+X` hint for the outline.
+  Show file-change outcomes and command exit status in compact scrollback,
+  and make failed commands easy to find in the outline.
 
 ## 0.4.0
 

@@ -3,10 +3,10 @@
 /* -------------------------------------------------------------------------- */
 
 use rig_core::message::ToolResult;
-use rig_tools::{EditArgs, WriteArgs};
+use rig_tools::{EditArgs, WriteArgs, split_status};
 use yansi::Paint;
 
-use super::{palette, tool_args};
+use super::{link::one_line, palette, tool_args};
 
 /// Lines a preview keeps of what a call wrote, printed or gave back.
 pub(super) const PREVIEW_LINES: usize = 5;
@@ -78,6 +78,16 @@ pub(super) fn text(result: &ToolResult) -> String {
     text.join("\n")
 }
 
+/// The tool's first text block, before any hook or steering context added
+/// to the result. A shell's final status belongs to this block.
+pub(crate) fn primary_text(result: &ToolResult) -> &str {
+    result
+        .content
+        .iter()
+        .find_map(|block| block.as_text())
+        .unwrap_or_default()
+}
+
 /// What a result's marker says of it: its only line, or how many it has.
 pub(super) fn summary(text: &str) -> String {
     match text.lines().count() {
@@ -85,6 +95,98 @@ pub(super) fn summary(text: &str) -> String {
         1 => text.trim().to_owned(),
         lines => format!("{lines} lines"),
     }
+}
+
+/// Commands and file changes deserve an outcome, not just a call count.
+pub(super) fn keeps_outcome(name: &str) -> bool {
+    matches!(
+        name,
+        "shell" | "bash" | "edit" | "write" | "move" | "delete"
+    )
+}
+
+/// The shell reports process failures as ordinary tool results. Use its
+/// terminal status line, not text that the command itself printed.
+pub(crate) fn command_outcome(name: &str, text: &str) -> Option<(String, bool)> {
+    if !matches!(name, "shell" | "bash") {
+        return None;
+    }
+    let (printed, status) = split_status(text);
+    let status = status?.strip_prefix('[')?.strip_suffix(']')?;
+    let (mut summary, failed) = if let Some(code) = status.strip_prefix("exit code ") {
+        let code: i32 = code.parse().ok()?;
+        (format!("exit {code}"), code != 0)
+    } else if let Some(timeout) = status.strip_prefix("timed out after ") {
+        let duration = timeout.split_whitespace().next()?;
+        (format!("timed out after {duration}"), true)
+    } else if status.starts_with("stopped after printing more than ") {
+        ("stopped at output limit".into(), true)
+    } else {
+        (one_line(status.split(',').next()?), true)
+    };
+    if failed && let Some(diagnostic) = diagnostic(printed) {
+        summary.push_str(" — ");
+        summary.push_str(&diagnostic);
+    }
+    Some((summary, failed))
+}
+
+fn diagnostic(printed: &str) -> Option<String> {
+    for row in printed.lines() {
+        let row = one_line(row);
+        if row.is_empty() || row.starts_with('[') {
+            continue;
+        }
+        let lower = row.to_ascii_lowercase();
+        if lower.starts_with("error")
+            || lower.starts_with("fatal")
+            || lower.starts_with("fail:")
+            || [
+                "failed",
+                "panicked at",
+                "not found",
+                "permission denied",
+                "no such file",
+            ]
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+        {
+            return Some(row);
+        }
+    }
+    None
+}
+
+/// The file tool's own result knows what actually changed (including edits
+/// that matched more than once). The call line already names the path.
+pub(crate) fn file_outcome(name: &str, path: Option<&str>, text: &str) -> Option<String> {
+    let first = text.lines().next().unwrap_or_default();
+    let outcome = match name {
+        "edit" => first
+            .strip_prefix("Edited ")
+            .and_then(|rest| rest.strip_prefix(path?))
+            .and_then(|rest| rest.strip_prefix(": "))
+            .unwrap_or("edited"),
+        "write" if first.starts_with("Created ") => "created",
+        "write" if first.starts_with("Replaced ") => {
+            if let Some(had) = first
+                .strip_prefix("Replaced ")
+                .and_then(|rest| rest.strip_prefix(path?))
+                .and_then(|rest| rest.strip_prefix(", which had "))
+            {
+                return Some(format!(
+                    "replaced · had {}",
+                    one_line(had.trim_end_matches('.'))
+                ));
+            }
+            "replaced"
+        }
+        "write" => "written",
+        "move" => "moved",
+        "delete" => "deleted",
+        _ => return None,
+    };
+    Some(one_line(outcome.trim_end_matches('.')))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +255,65 @@ mod tests {
         );
         assert_eq!(diff("a\na", "a"), [(Removed, "a")]);
         assert_eq!(diff("same", "same"), []);
+    }
+
+    #[test]
+    fn command_outcomes_use_the_tool_status_and_keep_one_diagnostic() {
+        assert_eq!(
+            command_outcome("shell", "[exit code 1]\nignored\n[exit code 0]"),
+            Some(("exit 0".into(), false))
+        );
+        assert_eq!(
+            command_outcome(
+                "shell",
+                "Building\n\x1b[31merror: cannot compile\x1b[0m\nextra context\n[exit code 101]"
+            ),
+            Some(("exit 101 — error: cannot compile".into(), true))
+        );
+        assert_eq!(
+            command_outcome(
+                "shell",
+                "[timed out after 5s and stopped. It printed nothing]"
+            ),
+            Some(("timed out after 5s".into(), true))
+        );
+        assert_eq!(
+            command_outcome(
+                "shell",
+                "[killed by SIGINT (signal 2), which this tool did not send]"
+            ),
+            Some(("killed by SIGINT (signal 2)".into(), true))
+        );
+        assert_eq!(command_outcome("read", "[exit code 1]"), None);
+        assert_eq!(
+            command_outcome("shell", "ordinary output\n[exit code 1]"),
+            Some(("exit 1".into(), true))
+        );
+        assert_eq!(command_outcome("shell", "no status\n"), None);
+    }
+
+    #[test]
+    fn file_outcomes_use_actual_locations_and_dont_repeat_paths() {
+        assert_eq!(
+            file_outcome(
+                "edit",
+                Some("a:b.rs"),
+                "Edited a:b.rs: 3 replacements, lines 1, 3, 5 (+2 lines).\n[lines 1-5]\nbody"
+            ),
+            Some("3 replacements, lines 1, 3, 5 (+2 lines)".into())
+        );
+        assert_eq!(
+            file_outcome("write", Some("new.rs"), "Created new.rs."),
+            Some("created".into())
+        );
+        assert_eq!(
+            file_outcome(
+                "write",
+                Some("old.rs"),
+                "Replaced old.rs, which had 7 lines."
+            ),
+            Some("replaced · had 7 lines".into())
+        );
     }
 
     #[test]

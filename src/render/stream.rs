@@ -93,6 +93,9 @@ impl Todos {
 #[derive(Default)]
 struct Calls {
     entries: VecDeque<CallEntry>,
+    /// An approval, notice or reply can flush the live region before these
+    /// consequential calls finish. Keep their labels for their result lines.
+    settled: Vec<CallEntry>,
 }
 
 /// A call in the batch, from when it starts until its line is printed.
@@ -105,6 +108,7 @@ struct CallEntry {
     path: Option<String>,
     /// What it counts as in the summary of hidden activity, when hidden.
     kind: Option<Kind>,
+    keep_outcome: bool,
     started: Instant,
     streamed: bool,
     state: CallState,
@@ -162,6 +166,14 @@ impl Calls {
         self.entries.get_mut(index)
     }
 
+    fn take_settled(&mut self, id: &CallId) -> Option<CallEntry> {
+        let at = self
+            .settled
+            .iter()
+            .position(|entry| entry.id.as_ref() == Some(id))?;
+        Some(self.settled.swap_remove(at))
+    }
+
     /// Prints every finished or already-printed call at the front of the
     /// batch, stopping at the first call still running.
     fn drain_ready(&mut self, group: &mut Group) {
@@ -185,6 +197,9 @@ impl Calls {
         while let Some(mut entry) = self.entries.pop_front() {
             match std::mem::replace(&mut entry.state, CallState::Printed) {
                 CallState::Printed => {}
+                CallState::Running if entry.keep_outcome && entry.id.is_some() => {
+                    self.settled.push(entry);
+                }
                 CallState::Running => {
                     let line = entry.line(CallStatus::Running, width);
                     entry.emit(line, Vec::new(), group);
@@ -215,6 +230,40 @@ impl Calls {
                 }
             }
         }
+    }
+
+    /// A compact batch shows at most two rows, never a staircase of fast
+    /// reads. The outline still lists each call while the batch is running.
+    fn compact_rows(&self, width: usize, height: usize, after: Duration) -> Vec<String> {
+        let limit = height.min(2);
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut visible = self.entries.iter().filter(|entry| match entry.state {
+            CallState::Running => entry.started.elapsed() >= after,
+            CallState::Finished { .. } => entry.kind.is_none(),
+            CallState::Printed => false,
+        });
+        let mut rows: Vec<_> = visible
+            .by_ref()
+            .take(limit)
+            .map(|entry| {
+                let elapsed = live_clock(entry.started.elapsed());
+                let row = match &entry.state {
+                    CallState::Finished { line, .. } => line.clone(),
+                    _ => entry.line(CallStatus::RunningFor(&elapsed), width),
+                };
+                link::linkify(&row)
+            })
+            .collect();
+        if limit == 2 && rows.len() == limit {
+            let remaining = visible.count();
+            if remaining > 0 {
+                let text = format!("{} more calls in this batch", remaining + 1);
+                rows[1] = palette().muted.paint(&clip(&text, width)).to_string();
+            }
+        }
+        rows
     }
 
     /// The rows of the batch still in the live region, in at most `height`
@@ -514,6 +563,9 @@ impl Stream {
                 self.compact && self.style.tool_output != Output::Full
                     || self.style.tool_output == Output::Hidden
             }),
+            keep_outcome: self.compact
+                && self.style.tool_output != Output::Full
+                && tool::keeps_outcome(name),
             started: Instant::now(),
             streamed: false,
             state: CallState::Running,
@@ -639,19 +691,41 @@ impl Stream {
         self.flush();
         let width = terminal_width();
         let name = result.name.as_str();
+        // Flushing text or a prompt may have moved these calls out of the
+        // live region. Look them up again before marking them as finished.
+        let index = self.calls.position(&result.call);
+        let settled = self.calls.take_settled(&result.call);
+        let entry = index
+            .and_then(|at| self.calls.entries.get(at))
+            .or(settled.as_ref());
+        let keep_outcome =
+            self.compact && self.style.tool_output != Output::Full && tool::keeps_outcome(name);
+        let (summary, failed) = if keep_outcome && !result.is_error {
+            let primary = tool::primary_text(result);
+            tool::command_outcome(name, primary).unwrap_or_else(|| {
+                let summary = tool::file_outcome(
+                    name,
+                    entry.and_then(|entry| entry.path.as_deref()),
+                    primary,
+                )
+                .unwrap_or_else(|| "no exit status".into());
+                (summary, false)
+            })
+        } else {
+            (summary, result.is_error)
+        };
         let (source, given) = match name {
             "shell" | "bash" => (Source::Command, split_status(&text).0),
             "read" if self.style.highlight => (Source::Returned, super::read_lines(&text)),
             _ => (Source::Returned, text.as_str()),
         };
-        let entry = index.and_then(|at| self.calls.entries.get(at));
         let streamed = self.ran_live && (!self.compact || self.style.tool_output == Output::Full)
             || entry.is_some_and(|entry| entry.streamed);
         let shown = streamed || tool::shows_changes(name) || given.trim().is_empty();
         let preview_due =
             !self.compact || entry.is_some_and(|entry| self.preview_due(entry.started));
         let path = entry.and_then(|entry| entry.path.clone());
-        let body = if result.is_error {
+        let body = if result.is_error || keep_outcome {
             Vec::new()
         } else {
             match self.style.tool_output {
@@ -670,16 +744,21 @@ impl Stream {
                 Output::Full | Output::Preview | Output::Hidden => Vec::new(),
             }
         };
-        let status = match result.is_error {
+        let status = match failed {
             true => CallStatus::Failed(&summary),
             false => CallStatus::Done(&summary),
         };
+        if let Some(entry) = settled {
+            self.group.close();
+            screen::line(format_args!("\n{}", entry.line(status, width)));
+            return;
+        }
         if let Some(at) = index
             && let Some(entry) = self.calls.get_mut(at)
         {
             match entry.state {
                 CallState::Running => {
-                    if self.compact && (result.is_error || !body.is_empty()) {
+                    if self.compact && (keep_outcome || failed || !body.is_empty()) {
                         entry.kind = None;
                     }
                     entry.state = CallState::Finished {
@@ -703,8 +782,15 @@ impl Stream {
         {
             return;
         }
+        if keep_outcome && !failed && index.is_none() {
+            // Older or partially replayed streams may lack the matching call.
+            self.group.close();
+            let line = call_line(name, None, "", status, width);
+            screen::line(format_args!("\n{line}"));
+            return;
+        }
         let room = width.saturating_sub(5);
-        if result.is_error {
+        if failed {
             let summary = if self.compact && index.is_none() {
                 format!("{name}: {summary}")
             } else {
@@ -1040,10 +1126,13 @@ impl Stream {
         let spinning = room > 0 && self.quiet_since.elapsed() >= SPINNER_DELAY;
         let room = room.saturating_sub(usize::from(spinning));
         rows.truncate(room);
-        rows.extend(
-            self.calls
-                .live_rows(terminal_width(), room.saturating_sub(rows.len())),
-        );
+        let width = terminal_width();
+        let left = room.saturating_sub(rows.len());
+        rows.extend(if self.compact && self.style.tool_output != Output::Full {
+            self.calls.compact_rows(width, left, SPINNER_DELAY)
+        } else {
+            self.calls.live_rows(width, left)
+        });
         if let Some(preview) = &self.preview
             && self.preview_due(self.preview_since)
         {
@@ -1088,12 +1177,17 @@ impl Stream {
     /// `height` rows: the latest first given room, as the one most likely
     /// still being written.
     fn written(&self, mut height: usize) -> Vec<String> {
+        let compact = self.compact && self.style.tool_output != Output::Full;
         let mut calls: Vec<Vec<String>> = Vec::new();
         for call in self.writing.iter().rev() {
-            if self.defers_todos(call.name()) {
+            if self.defers_todos(call.name()) || (compact && call.started.elapsed() < SPINNER_DELAY)
+            {
                 continue;
             }
             let rows = call.rows(self.preview_width(), height, self.preview_due(call.started));
+            if compact {
+                return rows;
+            }
             height -= rows.len();
             calls.push(rows);
         }
@@ -1349,13 +1443,19 @@ mod tests {
             Some(CallId::from_wire("1")),
         );
         stream.output("buffered output\n".to_owned());
-        assert!(shows(&stream, "shell ls"));
         assert!(!shows(&stream, "buffered output"));
+        stream.calls.entries[0].started = Instant::now() - style.preview_after;
+        assert!(shows(&stream, "shell ls"));
         stream.preview_since = Instant::now() - style.preview_after;
         assert!(shows(&stream, "buffered output"));
-        stream.result(&tool_result("1", "shell", "buffered output\n", false));
+        stream.result(&tool_result(
+            "1",
+            "shell",
+            "buffered output\n[exit code 0]",
+            false,
+        ));
         assert!(!shows(&stream, "buffered output"));
-        assert_eq!(stream.group.text(), "Thought, ran a command");
+        assert!(stream.group.is_empty());
     }
 
     #[test]
@@ -1384,8 +1484,13 @@ mod tests {
                 .iter()
                 .any(|row| row.contains("late output"))
         );
-        stream.result(&tool_result("1", "shell", "late output\n", false));
-        assert_eq!(stream.group.text(), "Ran a command, read a file");
+        stream.result(&tool_result(
+            "1",
+            "shell",
+            "late output\n[exit code 0]",
+            false,
+        ));
+        assert_eq!(stream.group.text(), "Read a file");
     }
 
     #[test]
@@ -1400,12 +1505,98 @@ mod tests {
             stream.result(&tool_result("2", "shell", "permission denied", true));
         });
         let drawn = lines.join("\n");
+        assert!(drawn.contains("Listed a directory"), "{drawn}");
+        assert!(!drawn.contains("ran a command"), "{drawn}");
+        assert!(!drawn.contains("╰─"), "{drawn}");
         assert!(
-            drawn.contains("Listed a directory, ran a command"),
+            drawn.contains("shell") && drawn.contains("permission denied"),
             "{drawn}"
         );
-        assert!(!drawn.contains("╰─"), "{drawn}");
-        assert!(drawn.contains("shell: permission denied"), "{drawn}");
+    }
+
+    #[test]
+    fn compact_repl_keeps_file_outcomes_and_failed_commands_through_a_retry() {
+        for output in [Output::Hidden, Output::Preview] {
+            let mut stream = Stream::with_mode(&test_style(output), Mode::Live);
+            stream.compact = true;
+            let lines = screen::capture_lines(|| {
+                let command = r#"{"command":"cargo test"}"#;
+                stream.call(
+                    "shell",
+                    command,
+                    Some("turing"),
+                    Some(CallId::from_wire("1")),
+                );
+                stream.settle(); // A prompt or notice interrupted the live batch.
+                let mut failed = tool_result(
+                    "1",
+                    "shell",
+                    "log noise\ntest render FAILED\nnot the diagnostic\n[exit code 101]",
+                    false,
+                );
+                failed.content.push(ToolResultContent::text("hook context"));
+                stream.result(&failed);
+                stream.call(
+                    "edit",
+                    r#"{"path":"src/lib.rs","edits":[{"old_text":"old","new_text":"new\nextra"}]}"#,
+                    None,
+                    Some(CallId::from_wire("2")),
+                );
+                stream.result(&tool_result(
+                    "2",
+                    "edit",
+                    "Edited src/lib.rs: line 8 (+1 line).\n[lines 5-12]\nfile contents",
+                    false,
+                ));
+                stream.call(
+                    "shell",
+                    command,
+                    Some("turing"),
+                    Some(CallId::from_wire("3")),
+                );
+                stream.result(&tool_result("3", "shell", "test log\n[exit code 0]", false));
+                stream.finish();
+            });
+            let lines: Vec<_> = lines
+                .iter()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            assert!(lines[0].contains('✗') && lines[0].contains("exit 101 — test render FAILED"));
+            assert!(lines[0].contains("on turing") && lines[0].contains("cargo test"));
+            assert!(lines[1].contains("src/lib.rs") && lines[1].contains("line 8 (+1 line)"));
+            assert!(lines[2].contains("cargo test") && lines[2].contains("exit 0"));
+        }
+    }
+
+    #[test]
+    fn compact_repl_keeps_the_live_batch_to_two_rows() {
+        let mut stream = Stream::with_mode(&test_style(Output::Hidden), Mode::Live);
+        stream.compact = true;
+        for id in 0..8 {
+            stream.preparing("read".into());
+            stream.arguments(&format!(r#"{{"path":"waiting-{id}.rs"}}"#));
+            stream.writing.last_mut().unwrap().started -= Duration::from_secs(30);
+        }
+        let written = stream.written(24);
+        assert_eq!(written.len(), 2); // spacer and one call, not the whole queue
+        assert!(written[1].contains("waiting-7.rs"));
+        Vec::clear(&mut stream.writing);
+
+        for id in 0..8 {
+            let args = format!(r#"{{"path":"test-{id}.rs"}}"#);
+            stream.call("read", &args, None, Some(CallId::from_wire(id.to_string())));
+        }
+        let after = Duration::from_secs(30);
+        assert!(stream.calls.compact_rows(80, 24, after).is_empty());
+        for entry in &mut stream.calls.entries {
+            entry.started -= after;
+        }
+        let rows = stream.calls.compact_rows(80, 24, after);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("test-0.rs"));
+        assert!(rows[1].contains("7 more calls"));
+        assert_eq!(stream.calls.compact_rows(80, 1, after).len(), 1);
     }
 
     #[test]

@@ -118,6 +118,7 @@ pub fn user_line(text: &str, palette: Palette) -> String {
 
 pub enum CallStatus<'a> {
     Running,
+    RunningFor(&'a str),
     Done(&'a str),
     Failed(&'a str),
 }
@@ -134,7 +135,9 @@ pub(super) fn call_line(
 ) -> String {
     let palette = palette();
     let glyph = match status {
-        CallStatus::Running | CallStatus::Done(_) => palette.name.paint("●").to_string(),
+        CallStatus::Running | CallStatus::RunningFor(_) | CallStatus::Done(_) => {
+            palette.name.paint("●").to_string()
+        }
         CallStatus::Failed(_) => "✗".red().to_string(),
     };
     let on = machine
@@ -144,7 +147,9 @@ pub(super) fn call_line(
     let room = width.saturating_sub(2 + name.chars().count() + on.chars().count() + 1);
     let outcome = match status {
         CallStatus::Running => String::new(),
-        CallStatus::Done(outcome) | CallStatus::Failed(outcome) => clip(outcome, room / 2),
+        CallStatus::RunningFor(outcome)
+        | CallStatus::Done(outcome)
+        | CallStatus::Failed(outcome) => clip(outcome, room / 2),
     };
     let summary = match outcome.is_empty() {
         true => clip(&summary, room),
@@ -152,7 +157,9 @@ pub(super) fn call_line(
     };
     let outcome = match (status, outcome.is_empty()) {
         (_, true) | (CallStatus::Running, _) => String::new(),
-        (CallStatus::Done(_), false) => palette.muted.paint(&format!(" · {outcome}")).to_string(),
+        (CallStatus::RunningFor(_) | CallStatus::Done(_), false) => {
+            palette.muted.paint(&format!(" · {outcome}")).to_string()
+        }
         (CallStatus::Failed(_), false) => format!(" · {outcome}").red().to_string(),
     };
     format!(
@@ -453,6 +460,8 @@ pub fn todo_rows(name: &str, args: &str) -> Option<Vec<String>> {
     tool::todos(name, args)
 }
 
+pub(crate) use tool::{command_outcome, file_outcome, primary_text};
+
 /// What a result gave back, as text.
 pub fn result_text(result: &rig_core::message::ToolResult) -> String {
     tool::text(result)
@@ -462,12 +471,6 @@ pub fn result_text(result: &rig_core::message::ToolResult) -> String {
 /// it has.
 pub fn result_summary(text: &str) -> String {
     tool::summary(text)
-}
-
-/// Whether calls to `name` show what they change in a file, rather than
-/// what they give back.
-pub fn shows_changes(name: &str) -> bool {
-    tool::shows_changes(name)
 }
 
 /// `text` in rows at most `width` columns wide, each line wrapped after

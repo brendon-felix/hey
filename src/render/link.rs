@@ -17,6 +17,15 @@ static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid pattern")
 });
 
+/// Terminal text suitable for a one-line outcome, without control sequences.
+pub(super) fn one_line(text: &str) -> String {
+    ESCAPE
+        .replace_all(text, "")
+        .replace(char::is_control, " ")
+        .trim()
+        .to_owned()
+}
+
 /// `text` with its URLs and existing paths made clickable. Existing
 /// hyperlinks and styling are left as they are.
 pub fn linkify(text: &str) -> String {

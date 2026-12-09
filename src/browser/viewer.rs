@@ -1031,13 +1031,23 @@ mod tests {
             result: ToolResult {
                 call,
                 name: ToolName::new("shell").unwrap(),
-                content: vec![ToolResultContent::text("test failed")],
-                is_error: true,
+                content: vec![
+                    ToolResultContent::text("test log\ntest render FAILED\n[exit code 1]"),
+                    ToolResultContent::text("hook context"),
+                ],
+                is_error: false,
             },
         });
         assert!(page.focus_activity(true));
         assert_eq!(page.place, Place::Reveal(Node::Entry(13)));
         assert!(page.transcript.get(11).unwrap().group_open());
+
+        let compact = layout(&mut page.transcript, 100, &style()).rows.join("\n");
+        assert!(compact.contains("exit 1 — test render FAILED"), "{compact}");
+        assert!(!compact.contains("test log"));
+        page.transcript.entry(13).unwrap().set_expanded(true);
+        let expanded = layout(&mut page.transcript, 100, &style()).rows.join("\n");
+        assert!(expanded.contains("test log") && expanded.contains("[exit code 1]"));
     }
 
     #[test]
