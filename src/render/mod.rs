@@ -236,8 +236,10 @@ pub fn thought(duration: Option<Duration>) {
 
 pub fn thought_text(duration: Option<Duration>) -> String {
     match duration {
-        Some(duration) => format!("Thought for {}", clock(duration)),
-        None => "Thought".to_owned(),
+        // Some providers emit the reasoning part only alongside the answer.
+        // Timing those back-to-back events does not measure the model's work.
+        Some(duration) if duration.as_millis() > 0 => format!("Thought for {}", clock(duration)),
+        _ => "Thought".to_owned(),
     }
 }
 

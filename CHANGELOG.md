@@ -30,6 +30,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
   with a file-reading fallback for older clients.
 - Apply terminal `/goal` changes to the reply already in progress, without
   waiting for another user message.
+- Ask Copilot GPT models on the Responses API for reasoning summaries. In Outline,
+  explain when no summary is available instead of showing an empty `0ms` block.
 
 ## 0.4.0
 

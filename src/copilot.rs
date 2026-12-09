@@ -277,18 +277,19 @@ fn fill_properties(schema: &mut serde_json::Value) -> bool {
     changed
 }
 
-/// Smooths chat requests for every model family Copilot serves: system
-/// messages as arrays of text parts, which Claude ignores, become plain
-/// strings, and tool schemas get the `properties` Gemini requires.
-fn flatten_system(request: &mut Request<Bytes>) {
+/// Adapts completion requests to Copilot: Claude needs plain system strings,
+/// Gemini needs `properties` in tool schemas, and GPT on Responses needs an
+/// explicit opt-in to return readable reasoning summaries.
+fn adapt_completion(request: &mut Request<Bytes>) {
     let path = request.uri().path();
-    if !path.ends_with("/chat/completions") && !path.ends_with("/responses") {
+    let responses = path.ends_with("/responses");
+    if !path.ends_with("/chat/completions") && !responses {
         return;
     }
     let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(request.body()) else {
         return;
     };
-    let mut changed = false;
+    let mut changed = responses && request_reasoning_summary(&mut body);
     if let Some(tools) = body.get_mut("tools") {
         changed |= fill_properties(tools);
     }
@@ -308,6 +309,35 @@ fn flatten_system(request: &mut Request<Bytes>) {
     if changed && let Ok(bytes) = serde_json::to_vec(&body) {
         *request.body_mut() = Bytes::from(bytes);
     }
+}
+
+/// Requests the provider's summary, not raw reasoning. Keep any explicit
+/// summary setting and leave non-GPT models and disabled reasoning alone.
+fn request_reasoning_summary(body: &mut serde_json::Value) -> bool {
+    let supported = body["model"].as_str().is_some_and(|model| {
+        ["gpt-5", "gpt-6", "gpt-7"]
+            .iter()
+            .any(|family| model.starts_with(family))
+    });
+    if !supported {
+        return false;
+    }
+    let Some(body) = body.as_object_mut() else {
+        return false;
+    };
+    let reasoning = body
+        .entry("reasoning")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(reasoning) = reasoning.as_object_mut() else {
+        return false;
+    };
+    if reasoning.get("effort").and_then(|value| value.as_str()) == Some("none")
+        || reasoning.contains_key("summary")
+    {
+        return false;
+    }
+    reasoning.insert("summary".into(), "auto".into());
+    true
 }
 
 /// `uri` at the session's endpoint, unless it was sent to another host than
@@ -333,7 +363,7 @@ impl HttpClientExt for Session {
         let request = request.map(Into::<Bytes>::into);
         async move {
             let mut request = request;
-            flatten_system(&mut request);
+            adapt_completion(&mut request);
             let request = session.sign(request).await?;
             session.http.send(request).await
         }
@@ -363,9 +393,54 @@ impl HttpClientExt for Session {
         let request = request.map(Into::<Bytes>::into);
         async move {
             let mut request = request;
-            flatten_system(&mut request);
+            adapt_completion(&mut request);
             let request = self.sign(request).await?;
             self.http.send_streaming(request).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn adapted(path: &str, body: Value) -> Value {
+        let mut request = Request::post(path)
+            .body(Bytes::from(body.to_string()))
+            .unwrap();
+        adapt_completion(&mut request);
+        serde_json::from_slice(request.body()).unwrap()
+    }
+
+    #[test]
+    fn gpt_responses_request_summaries_without_changing_effort() {
+        for reasoning in [None, Some(json!({"effort": "high"}))] {
+            let mut body = json!({"model": "gpt-6.2-sol"});
+            if let Some(reasoning) = reasoning {
+                body["reasoning"] = reasoning;
+            }
+            let sent = adapted("/responses", body.clone());
+            assert_eq!(sent["reasoning"]["summary"], "auto");
+            assert_eq!(sent["reasoning"]["effort"], body["reasoning"]["effort"]);
+        }
+    }
+
+    #[test]
+    fn reasoning_summary_defaults_do_not_override_other_requests() {
+        for (path, body) in [
+            ("/chat/completions", json!({"model": "gpt-5-mini"})),
+            ("/responses", json!({"model": "grok-test"})),
+            (
+                "/responses",
+                json!({"model": "gpt-6.2-sol", "reasoning": {"effort": "none"}}),
+            ),
+            (
+                "/responses",
+                json!({"model": "gpt-6.2-sol", "reasoning": {"summary": null}}),
+            ),
+        ] {
+            assert_eq!(adapted(path, body.clone()), body);
         }
     }
 }

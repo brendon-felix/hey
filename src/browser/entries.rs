@@ -839,6 +839,7 @@ impl Entry {
                     lines
                 };
                 let more = match hidden {
+                    0 if text.trim().is_empty() => " · no summary available".to_owned(),
                     0 => String::new(),
                     1 => " · 1 line".to_owned(),
                     hidden => format!(" · {hidden} lines"),
@@ -1281,6 +1282,21 @@ mod tests {
         };
         assert!(matches!(find.state, AgentState::Stopped));
         assert_eq!(kinds(&transcript).last(), Some(&"notice"));
+    }
+
+    #[test]
+    fn thinking_without_a_summary_explains_why_it_cannot_expand() {
+        yansi::disable();
+        let mut transcript = Transcript::default();
+        transcript.advance(&Event::Thought {
+            duration: Duration::from_micros(500),
+        });
+        let entry = transcript.entry(0).unwrap();
+        assert!(!entry.expandable());
+        assert_eq!(
+            entry.header(80, "*").as_deref(),
+            Some("◇ Thought · no summary available")
+        );
     }
 
     #[test]
