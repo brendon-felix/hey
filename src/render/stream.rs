@@ -330,6 +330,9 @@ impl Stream {
         };
         let mut stream = Self::with_mode(style, mode);
         stream.compact = repl && mode != Mode::Lines;
+        if stream.compact {
+            stream.group = Group::with_outline_hint();
+        }
         stream
     }
 

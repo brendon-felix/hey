@@ -291,7 +291,9 @@ With a remote, the list is the host's, so every machine sees the same conversati
 
 Ctrl+X, `/outline` (or `/o`, `/view`), or Enter in `/threads` shows a whole conversation
 full-screen as an outline, a tree as Zed's project panel shows files; Ctrl+X again closes it.
-Folded all the way, it shows what you said, and under each message a line of what the response
+From the REPL, Ctrl+X and `/outline` open the current or latest turn at its activity, favoring
+failures that are already visible to the outline. Press Space on a tool call to see its details.
+Folded all the way, the outline shows what you said, and under each message a line of what the response
 did (files edited and read, commands run, other tool calls, subagents, failures) over the end of
 its reply. A response opens into its parts — thinking, replies, tool calls, subagents — each of
 which opens in turn. It keeps up with an answer in progress as it streams, and with one that

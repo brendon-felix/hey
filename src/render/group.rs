@@ -98,9 +98,18 @@ impl Kind {
 #[derive(Debug, Default)]
 pub struct Group {
     items: Vec<(Kind, usize)>,
+    hint_on_close: bool,
 }
 
 impl Group {
+    /// The live REPL can open an outline of the activity it folds away.
+    pub fn with_outline_hint() -> Self {
+        Self {
+            hint_on_close: true,
+            ..Self::default()
+        }
+    }
+
     pub fn add(&mut self, kind: Kind) {
         match self.items.iter_mut().find(|(known, _)| *known == kind) {
             Some((_, count)) => *count += 1,
@@ -126,24 +135,41 @@ impl Group {
             .unwrap_or_default()
     }
 
-    /// The summary as it is drawn, wrapped to the terminal's width.
+    /// The live summary, wrapped to the terminal's width.
     pub fn rows(&self) -> Vec<String> {
-        let width = super::terminal_width().saturating_sub(1).max(1);
-        let muted = palette().muted;
-        super::wrapped(&self.text(), width)
-            .iter()
-            .map(|row| muted.paint(row).italic().to_string())
-            .collect()
+        summary_rows(&self.text())
+    }
+
+    /// Takes the summary for scrollback, with the hint only on the first
+    /// non-empty group of a turn.
+    fn take_summary(&mut self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut text = self.text();
+        self.items.clear();
+        if std::mem::take(&mut self.hint_on_close) {
+            text.push_str(" · Ctrl+X details");
+        }
+        Some(text)
     }
 
     /// Prints the summary for good and starts over.
     pub fn close(&mut self) {
-        if !self.is_empty() {
+        if let Some(text) = self.take_summary() {
             screen::line("");
-            self.rows().into_iter().for_each(screen::line);
-            self.items = Vec::new();
+            summary_rows(&text).into_iter().for_each(screen::line);
         }
     }
+}
+
+fn summary_rows(text: &str) -> Vec<String> {
+    let width = super::terminal_width().saturating_sub(1).max(1);
+    let muted = palette().muted;
+    super::wrapped(text, width)
+        .iter()
+        .map(|row| muted.paint(row).italic().to_string())
+        .collect()
 }
 
 #[cfg(test)]
@@ -154,6 +180,24 @@ mod tests {
         let mut group = Group::default();
         kinds.iter().for_each(|&kind| group.add(kind));
         group.text()
+    }
+
+    #[test]
+    fn the_outline_hint_only_shows_on_the_first_closed_group() {
+        let mut group = Group::with_outline_hint();
+        assert_eq!(group.take_summary(), None);
+        group.add(Kind::Read);
+        assert_eq!(group.text(), "Read a file");
+        assert_eq!(
+            group.take_summary().as_deref(),
+            Some("Read a file · Ctrl+X details")
+        );
+        group.add(Kind::Search);
+        assert_eq!(group.take_summary().as_deref(), Some("Ran a search"));
+
+        let mut replay = Group::default();
+        replay.add(Kind::Read);
+        assert_eq!(replay.take_summary().as_deref(), Some("Read a file"));
     }
 
     #[test]

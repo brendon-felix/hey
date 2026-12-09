@@ -613,6 +613,31 @@ impl Transcript {
         responses
     }
 
+    /// The start of the latest response and its most useful activity to
+    /// inspect. A new prompt with no activity must not select an older turn.
+    pub fn latest_activity(&self, running: bool) -> Option<(usize, usize)> {
+        let start = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry.kind, Kind::User(_)))
+            .map_or(0, |at| at + 1);
+        let at = (start..self.entries.len())
+            .filter_map(|at| {
+                let priority = match &self.entries[at].kind {
+                    Kind::Tool(tool) if matches!(tool.state, ToolState::Failed(_)) => 0,
+                    Kind::Agent(agent) if matches!(agent.state, AgentState::Failed(_)) => 0,
+                    Kind::Tool(_) | Kind::Agent(_) => 1,
+                    // A finished reasoning-only turn can also have a group.
+                    Kind::Thinking { .. } if !running => 2,
+                    _ => return None,
+                };
+                Some((priority, at))
+            })
+            .min()?
+            .1;
+        Some((start, at))
+    }
+
     /// A line telling what the response in `range` did: the files it
     /// changed and read, its commands, other tool calls and subagents.
     pub fn tally(&self, range: Range<usize>) -> String {

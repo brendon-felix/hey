@@ -72,8 +72,8 @@ enum Asking {
 }
 
 /// Shows `thread`, titled `title`, full-screen until closed: opened on its
-/// subagent `agent`, if one is named, which goes back to the thread, or on
-/// its latest prompt to edit when `edit` says so.
+/// subagent `agent` if named, its latest prompt if editing, and otherwise
+/// on the latest turn's activity when there is any.
 pub async fn view(
     backend: &Backend,
     thread: &SessionId,
@@ -88,6 +88,7 @@ pub async fn view(
         viewer.open_agent(agent).await;
     }
     viewer.editing = edit;
+    viewer.focusing_activity = !edit && viewer.pages.len() == 1;
     let _screen = Screen::enter()?;
     viewer.run(&mut EventStream::new()).await
 }
@@ -131,6 +132,8 @@ struct Viewer<'a> {
     asking_user: Option<Asking>,
     /// Opened to pick a prompt to edit: the first draw selects the latest.
     editing: bool,
+    /// The direct outline opens the latest activity once replay reaches it.
+    focusing_activity: bool,
     /// The first key of a two-key motion, as vim's `z` and `g`.
     pending: Option<char>,
 }
@@ -352,6 +355,7 @@ impl<'a> Viewer<'a> {
             painted: Vec::new(),
             asking_user: None,
             editing: false,
+            focusing_activity: false,
             pending: None,
         };
         viewer.reload().await?;
@@ -388,6 +392,7 @@ impl<'a> Viewer<'a> {
                 }
                 input = input.next() => match input {
                     Some(Ok(Input::Key(key))) if key.kind != KeyEventKind::Release => {
+                        self.focusing_activity = false;
                         self.scroll(std::mem::take(&mut wheel));
                         if let Some(closed) = self.key(key).await {
                             return Ok(closed);
@@ -396,10 +401,12 @@ impl<'a> Viewer<'a> {
                     }
                     Some(Ok(Input::Mouse(mouse))) => match mouse.kind {
                         MouseEventKind::ScrollDown => {
+                            self.focusing_activity = false;
                             wheel = wheel.saturating_add(WHEEL_ROWS);
                             false
                         }
                         MouseEventKind::ScrollUp => {
+                            self.focusing_activity = false;
                             wheel = wheel.saturating_sub(WHEEL_ROWS);
                             false
                         }
@@ -594,6 +601,18 @@ impl<'a> Viewer<'a> {
 mod tree;
 
 impl Page {
+    /// Opens the latest response's activity, leaving each tool's body folded.
+    fn focus_activity(&mut self, running: bool) -> bool {
+        let Some((start, at)) = self.transcript.latest_activity(running) else {
+            return false;
+        };
+        if let Some(entry) = self.transcript_mut().entry(start) {
+            entry.set_group_open(true);
+        }
+        self.place = Place::Reveal(Node::Entry(at));
+        true
+    }
+
     /// Mutating the transcript or its folds invalidates the rendered layout.
     fn transcript_mut(&mut self) -> &mut Transcript {
         self.layout_dirty = true;
@@ -939,6 +958,7 @@ fn clipped(row: &str, width: usize) -> String {
 mod tests {
     use super::*;
     use crate::protocol::Event;
+    use rig_core::message::{CallId, ToolName, ToolResult, ToolResultContent};
 
     fn style() -> Style {
         Style {
@@ -977,6 +997,47 @@ mod tests {
         }
         transcript.settle();
         transcript
+    }
+
+    #[test]
+    fn direct_outline_opens_the_latest_activity_without_expanding_its_body() {
+        let mut page = Page::new(Subject::Thread);
+        page.transcript = transcript();
+        assert!(page.focus_activity(false));
+        assert_eq!(page.place, Place::Reveal(Node::Entry(7)));
+        assert!(!page.transcript.get(1).unwrap().group_open());
+        assert!(page.transcript.get(6).unwrap().group_open());
+        assert!(!page.transcript.get(7).unwrap().expanded());
+
+        page.transcript.user("still waiting for the replay");
+        assert!(!page.focus_activity(true));
+        page.transcript
+            .advance(&Event::Reasoning { text: "hmm".into() });
+        assert!(!page.focus_activity(true));
+        let call = CallId::from_wire("test");
+        for (name, id) in [
+            ("read", None),
+            ("shell", Some(call.clone())),
+            ("read", None),
+        ] {
+            page.transcript.advance(&Event::ToolCall {
+                name: name.into(),
+                args: "{}".into(),
+                machine: None,
+                call: id,
+            });
+        }
+        page.transcript.advance(&Event::ToolResult {
+            result: ToolResult {
+                call,
+                name: ToolName::new("shell").unwrap(),
+                content: vec![ToolResultContent::text("test failed")],
+                is_error: true,
+            },
+        });
+        assert!(page.focus_activity(true));
+        assert_eq!(page.place, Place::Reveal(Node::Entry(13)));
+        assert!(page.transcript.get(11).unwrap().group_open());
     }
 
     #[test]

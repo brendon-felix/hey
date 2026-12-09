@@ -671,6 +671,12 @@ impl Viewer<'_> {
             }
         }
         let page = &mut self.pages[page_index];
+        if self.focusing_activity {
+            let running = self.run.is_some();
+            if page.focus_activity(running) || !running {
+                self.focusing_activity = false;
+            }
+        }
         page.layout_dirty |= switched;
         self.layout_page = page_index;
         self.layout
