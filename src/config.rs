@@ -319,6 +319,8 @@ pub struct Display {
     pub thinking_output: Output,
     pub tool_output: Output,
     pub subagent_output: Output,
+    /// Seconds an activity runs before its REPL preview can appear.
+    pub preview_after_secs: u64,
     /// Seconds an answer takes before its end is notified; 0 never does.
     pub notify_after_secs: u64,
 }
@@ -334,6 +336,7 @@ impl Default for Display {
             thinking_output: Output::Hidden,
             tool_output: Output::Hidden,
             subagent_output: Output::Preview,
+            preview_after_secs: 5,
             notify_after_secs: 30,
         }
     }
@@ -1091,6 +1094,10 @@ mod tests {
         assert_eq!(
             documented.tools.defer_mcp_above,
             built_in.tools.defer_mcp_above
+        );
+        assert_eq!(
+            documented.display.preview_after_secs,
+            built_in.display.preview_after_secs
         );
         assert_eq!(
             documented.display.notify_after_secs,

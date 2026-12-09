@@ -3,6 +3,7 @@
 /* -------------------------------------------------------------------------- */
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use rig_core::streaming::parse_partial_arguments;
 use textwrap::core::display_width;
@@ -261,6 +262,7 @@ pub fn framed(
 /// model is writing into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
+    pub started: Instant,
     name: String,
     /// Its arguments' raw JSON so far.
     args: String,
@@ -269,6 +271,7 @@ pub struct Call {
 impl Call {
     pub fn new(name: String) -> Self {
         Self {
+            started: Instant::now(),
             name,
             args: String::new(),
         }
@@ -292,7 +295,7 @@ impl Call {
     /// At most `height` rows, none wider than `width` columns, starting
     /// with a blank one as the line the call prints does. The line names
     /// the call by its one-line arguments; longer ones show in the box.
-    pub fn rows(&self, width: usize, height: usize) -> Vec<String> {
+    pub fn rows(&self, width: usize, height: usize, preview: bool) -> Vec<String> {
         let mut args = parse_partial_arguments(&self.args);
         let machine = args.remove(route::ARG);
         args.retain(|_, value| !value.as_str().is_some_and(|text| text.contains('\n')));
@@ -305,8 +308,11 @@ impl Call {
             String::new(),
             call_line(&self.name, machine, &summary, CallStatus::Running, width),
         ];
-        if let Some(text) = writing(&self.args).filter(|text| text.contains('\n')) {
-            let room = height.saturating_sub(rows.len() + 2);
+        let room = height.saturating_sub(rows.len() + 2);
+        if preview
+            && room > 0
+            && let Some(text) = writing(&self.args).filter(|text| text.contains('\n'))
+        {
             rows.extend(boxed(&text, width, room.min(ROWS)));
         }
         rows.truncate(height);

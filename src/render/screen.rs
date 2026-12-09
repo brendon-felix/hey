@@ -50,9 +50,31 @@ pub fn to_stderr() {
     TO_STDERR.store(true, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Captures committed output from this test thread, not transient live rows.
+#[cfg(test)]
+pub fn capture_lines(draw: impl FnOnce()) -> Vec<String> {
+    CAPTURED.with_borrow_mut(|lines| *lines = Some(Vec::new()));
+    draw();
+    CAPTURED.with_borrow_mut(|lines| lines.take().unwrap())
+}
+
 /// Prints `text` and ends its line. Live rows give way until next set.
 pub fn line(text: impl Display) {
     let text = text.to_string();
+    #[cfg(test)]
+    if CAPTURED.with_borrow_mut(|lines| {
+        lines.as_mut().is_some_and(|lines| {
+            lines.push(text.clone());
+            true
+        })
+    }) {
+        return;
+    }
     let to_stderr = TO_STDERR.load(Ordering::Relaxed);
     let terminal = match to_stderr {
         true => io::stderr().is_terminal(),

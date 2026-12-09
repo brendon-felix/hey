@@ -105,6 +105,8 @@ struct CallEntry {
     path: Option<String>,
     /// What it counts as in the summary of hidden activity, when hidden.
     kind: Option<Kind>,
+    started: Instant,
+    streamed: bool,
     state: CallState,
 }
 
@@ -269,13 +271,19 @@ struct AgentPreview {
     id: AgentId,
     label: String,
     preview: Preview,
+    started: Instant,
 }
 
 impl AgentPreview {
     fn new(id: AgentId, label: String) -> Self {
         let mut preview = Preview::new(Source::Agent);
         preview.label(label.clone());
-        Self { id, label, preview }
+        Self {
+            id,
+            label,
+            preview,
+            started: Instant::now(),
+        }
     }
 }
 
@@ -291,6 +299,9 @@ pub struct Stream {
     /// The latest of what the agent does besides answering, while it goes
     /// on. Output that is not a terminal gets it once it ends.
     preview: Option<Preview>,
+    preview_since: Instant,
+    /// The call whose output or changes the live-only preview holds.
+    preview_call: Option<CallId>,
     /// Subagent previews stay live independently of the parent's output.
     agents: Vec<AgentPreview>,
     calls: Calls,
@@ -340,6 +351,10 @@ impl Stream {
         }
     }
 
+    fn preview_due(&self, started: Instant) -> bool {
+        !self.compact || started.elapsed() >= self.style.preview_after
+    }
+
     fn defers_todos(&self, name: &str) -> bool {
         self.compact && self.style.tool_output != Output::Full && name == crate::tools::TODO
     }
@@ -353,6 +368,8 @@ impl Stream {
             compact: false,
             activity: Activity::Waiting,
             preview: None,
+            preview_since: now,
+            preview_call: None,
             agents: Vec::new(),
             calls: Calls::default(),
             todos: Todos::default(),
@@ -391,7 +408,7 @@ impl Stream {
             // collapses to its summary line once it ends.
             Output::Preview | Output::Hidden if !text.is_empty() => {
                 self.think();
-                self.preview(Source::Reasoning, &text);
+                self.preview(Source::Reasoning, &text, self.activity_since, None);
             }
             Output::Preview | Output::Hidden => self.think(),
         }
@@ -474,7 +491,9 @@ impl Stream {
             self.todos.pending.push((id, rows));
             return;
         }
-        self.end_preview(Ending::Interrupted);
+        if !self.compact || self.preview_call.is_none() {
+            self.end_preview(Ending::Interrupted);
+        }
         self.flush();
         self.set_activity(Activity::Running(name.to_owned()));
         let summary = summarize_args(args);
@@ -488,7 +507,12 @@ impl Stream {
             machine,
             argument: summary,
             path: path.clone(),
-            kind: Kind::of_tool(name).filter(|_| self.style.tool_output == Output::Hidden),
+            kind: Kind::of_tool(name).filter(|_| {
+                self.compact && self.style.tool_output != Output::Full
+                    || self.style.tool_output == Output::Hidden
+            }),
+            started: Instant::now(),
+            streamed: false,
             state: CallState::Running,
         };
         // The table is for the user, so it shows whatever tool output does.
@@ -516,10 +540,25 @@ impl Stream {
             });
             return;
         }
-        let Some(changes) = tool::changes(name, args).filter(|_| entry.kind.is_none()) else {
+        let Some(changes) = tool::changes(name, args)
+            .filter(|_| entry.kind.is_none() || self.style.tool_output == Output::Preview)
+        else {
             self.calls.push(entry);
             return;
         };
+        if self.compact && self.style.tool_output == Output::Preview {
+            self.end_preview(Ending::Interrupted);
+            let mut preview = Preview::new(Source::Changes);
+            preview.code_of(self.style.highlight.then_some(path).flatten());
+            for (mark, text) in changes {
+                preview.push(&format!("{}{text}\n", mark.sign()));
+            }
+            self.preview_since = entry.started;
+            self.preview_call = entry.id.clone();
+            self.preview = Some(preview);
+            self.calls.push(entry);
+            return;
+        }
         self.calls.flush_all(width, &mut self.group);
         self.group.close();
         screen::line(format_args!("\n{}", entry.line(CallStatus::Running, width)));
@@ -588,7 +627,12 @@ impl Stream {
             self.calls.drain_ready(&mut self.group);
             return self.flush();
         }
-        self.end_preview(Ending::Interrupted);
+        if !self.compact
+            || self.preview_call.as_ref() == Some(&result.call)
+            || (self.preview_call.is_none() && is_latest)
+        {
+            self.end_preview(Ending::Interrupted);
+        }
         self.flush();
         let width = terminal_width();
         let name = result.name.as_str();
@@ -597,21 +641,18 @@ impl Stream {
             "read" if self.style.highlight => (Source::Returned, super::read_lines(&text)),
             _ => (Source::Returned, text.as_str()),
         };
-        // In the compact REPL, command output is not a reason to omit an
-        // unrelated result-only tool's preview when the two calls overlap.
-        let streamed = self.ran_live
-            && (!self.compact
-                || self.style.tool_output != Output::Preview
-                || source == Source::Command);
+        let entry = index.and_then(|at| self.calls.entries.get(at));
+        let streamed = self.ran_live && (!self.compact || self.style.tool_output == Output::Full)
+            || entry.is_some_and(|entry| entry.streamed);
         let shown = streamed || tool::shows_changes(name) || given.trim().is_empty();
-        let path = index
-            .and_then(|at| self.calls.entries.get(at))
-            .and_then(|entry| entry.path.clone());
+        let preview_due =
+            !self.compact || entry.is_some_and(|entry| self.preview_due(entry.started));
+        let path = entry.and_then(|entry| entry.path.clone());
         let body = if result.is_error {
             Vec::new()
         } else {
             match self.style.tool_output {
-                Output::Preview if !shown && given.lines().count() > 1 => {
+                Output::Preview if preview_due && !shown && given.lines().count() > 1 => {
                     let mut preview = Preview::new(source);
                     if name == "read" && self.style.highlight {
                         preview.code_of(path);
@@ -635,6 +676,9 @@ impl Stream {
         {
             match entry.state {
                 CallState::Running => {
+                    if self.compact && (result.is_error || !body.is_empty()) {
+                        entry.kind = None;
+                    }
                     entry.state = CallState::Finished {
                         line: entry.line(status, width),
                         body,
@@ -658,11 +702,22 @@ impl Stream {
         }
         let room = width.saturating_sub(5);
         if result.is_error {
+            let summary = if self.compact && index.is_none() {
+                format!("{name}: {summary}")
+            } else {
+                summary
+            };
             screen::line(format_args!(
                 "  {} {}",
                 "✗".red(),
                 clip(&summary, room).red()
             ));
+            return;
+        }
+        // If a notice, a prompt, or a reply flushed the batch first, the
+        // call already counted toward its summary. It has no displayed line
+        // for a successful result's footer to belong to.
+        if self.compact && self.style.tool_output != Output::Full && index.is_none() {
             return;
         }
         body.into_iter().for_each(screen::line);
@@ -687,7 +742,23 @@ impl Stream {
                 text.split_inclusive('\n')
                     .for_each(|text| screen::line(line(Mark::Printed, text)));
             }
-            Output::Preview | Output::Hidden => self.preview(Source::Command, &text),
+            Output::Preview | Output::Hidden => {
+                // Output events are not tagged with a call ID. Attach them to
+                // the newest running shell when it is known, not to a read or
+                // another result-only tool that happens to run alongside it.
+                let call = self.calls.entries.iter_mut().rev().find(|entry| {
+                    matches!(entry.state, CallState::Running)
+                        && matches!(entry.tool.as_str(), "shell" | "bash")
+                });
+                let (started, id) = match call {
+                    Some(entry) => {
+                        entry.streamed = true;
+                        (entry.started, entry.id.clone())
+                    }
+                    None => (self.activity_since, None),
+                };
+                self.preview(Source::Command, &text, started, id);
+            }
         }
     }
 
@@ -811,16 +882,20 @@ impl Stream {
 
     /// Adds `text` to the preview of `source`, which begins below what has
     /// arrived before it.
-    fn preview(&mut self, source: Source, text: &str) {
+    fn preview(&mut self, source: Source, text: &str, started: Instant, call: Option<CallId>) {
         if !self.backlog.is_empty() {
             self.flush();
         }
         if self
             .preview
             .as_ref()
-            .is_some_and(|preview| preview.source() != source)
+            .is_some_and(|preview| preview.source() != source || self.preview_call != call)
         {
             self.end_preview(Ending::Interrupted);
+        }
+        if self.preview.is_none() {
+            self.preview_since = started;
+            self.preview_call = call;
         }
         self.preview
             .get_or_insert_with(|| Preview::new(source))
@@ -832,6 +907,7 @@ impl Stream {
         let Some(mut preview) = self.preview.take() else {
             return;
         };
+        self.preview_call = None;
         self.hide_status();
         // Hidden output shows only while it goes on.
         if self.preview_output(preview.source()) == Output::Hidden {
@@ -958,13 +1034,23 @@ impl Stream {
                 .chain(self.group.rows())
                 .collect(),
         };
-        rows.extend(self.calls.live_rows(terminal_width(), room));
-        if let Some(preview) = &self.preview {
-            rows.extend(preview.framed(self.preview_width(), ""));
+        let spinning = room > 0 && self.quiet_since.elapsed() >= SPINNER_DELAY;
+        let room = room.saturating_sub(usize::from(spinning));
+        rows.truncate(room);
+        rows.extend(
+            self.calls
+                .live_rows(terminal_width(), room.saturating_sub(rows.len())),
+        );
+        if let Some(preview) = &self.preview
+            && self.preview_due(self.preview_since)
+        {
+            let framed = preview.framed(self.preview_width(), "");
+            if framed.len() <= room.saturating_sub(rows.len()) {
+                rows.extend(framed);
+            }
         }
         rows.extend(self.written(room.saturating_sub(rows.len())));
-        let spinning = self.quiet_since.elapsed() >= SPINNER_DELAY;
-        let spare = room.saturating_sub(rows.len() + usize::from(spinning));
+        let spare = room.saturating_sub(rows.len());
         rows.extend(self.agent_rows(self.preview_width(), spare));
         if spinning {
             rows.push(self.spinner());
@@ -981,6 +1067,7 @@ impl Stream {
         let mut boxes: Vec<_> = self
             .agents
             .iter()
+            .filter(|agent| self.preview_due(agent.started))
             .take(height / 2)
             .map(|agent| agent.preview.framed(width, ""))
             .collect();
@@ -1003,7 +1090,7 @@ impl Stream {
             if self.defers_todos(call.name()) {
                 continue;
             }
-            let rows = call.rows(self.preview_width(), height);
+            let rows = call.rows(self.preview_width(), height, self.preview_due(call.started));
             height -= rows.len();
             calls.push(rows);
         }
@@ -1048,6 +1135,7 @@ mod tests {
             thinking_output: Output::Hidden,
             tool_output,
             subagent_output: Output::Hidden,
+            preview_after: Duration::ZERO,
             notify_after: None,
         }
     }
@@ -1234,6 +1322,87 @@ mod tests {
             assert!(stream.todos.pending.is_empty());
             assert!(matches!(stream.calls.entries[0].state, CallState::Printed));
         }
+    }
+
+    #[test]
+    fn compact_repl_buffers_reasoning_and_slow_command_output_until_due() {
+        let mut style = test_style(Output::Hidden);
+        style.preview_after = Duration::from_secs(5);
+        let mut stream = Stream::with_mode(&style, Mode::Live);
+        stream.compact = true;
+        let shows = |stream: &Stream, text: &str| stream.status(0).iter().any(|r| r.contains(text));
+
+        stream.reasoning("buffered thought".to_owned());
+        assert!(!shows(&stream, "buffered thought"));
+        stream.preview_since = Instant::now() - style.preview_after;
+        assert!(shows(&stream, "buffered thought"));
+        stream.thought(Some(style.preview_after));
+        assert!(!shows(&stream, "buffered thought"));
+
+        stream.call(
+            "shell",
+            r#"{"command":"ls"}"#,
+            None,
+            Some(CallId::from_wire("1")),
+        );
+        stream.output("buffered output\n".to_owned());
+        assert!(shows(&stream, "shell ls"));
+        assert!(!shows(&stream, "buffered output"));
+        stream.preview_since = Instant::now() - style.preview_after;
+        assert!(shows(&stream, "buffered output"));
+        stream.result(&tool_result("1", "shell", "buffered output\n", false));
+        assert!(!shows(&stream, "buffered output"));
+        assert_eq!(stream.group.text(), "Thought, ran a command");
+    }
+
+    #[test]
+    fn compact_repl_delays_previews_per_call_not_from_the_first_output() {
+        let mut style = test_style(Output::Preview);
+        style.preview_after = Duration::from_secs(5);
+        let mut stream = Stream::with_mode(&style, Mode::Live);
+        stream.compact = true;
+        stream.call("shell", "{}", None, Some(CallId::from_wire("1")));
+        stream.calls.entries[0].started = Instant::now() - style.preview_after;
+        stream.call("read", "{}", None, Some(CallId::from_wire("2")));
+        stream.output("late output\n".to_owned());
+        stream.result(&tool_result(
+            "2",
+            "read",
+            "fast first\nfast second\n",
+            false,
+        ));
+        assert!(matches!(
+            &stream.calls.entries[1].state,
+            CallState::Finished { body, .. } if body.is_empty()
+        ));
+        assert!(
+            stream
+                .status(0)
+                .iter()
+                .any(|row| row.contains("late output"))
+        );
+        stream.result(&tool_result("1", "shell", "late output\n", false));
+        assert_eq!(stream.group.text(), "Ran a command, read a file");
+    }
+
+    #[test]
+    fn compact_repl_does_not_print_a_success_footer_for_a_flushed_call() {
+        let mut stream = Stream::with_mode(&test_style(Output::Hidden), Mode::Live);
+        stream.compact = true;
+        let lines = screen::capture_lines(|| {
+            stream.call("list", "{}", None, Some(CallId::from_wire("1")));
+            stream.call("shell", "{}", None, Some(CallId::from_wire("2")));
+            stream.settle(); // An approval or a notice can interrupt the batch.
+            stream.result(&tool_result("1", "list", &"entry\n".repeat(22), false));
+            stream.result(&tool_result("2", "shell", "permission denied", true));
+        });
+        let drawn = lines.join("\n");
+        assert!(
+            drawn.contains("Listed a directory, ran a command"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("╰─"), "{drawn}");
+        assert!(drawn.contains("shell: permission denied"), "{drawn}");
     }
 
     #[test]

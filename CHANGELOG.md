@@ -32,6 +32,9 @@ Versions follow [Semantic Versioning](https://semver.org). See
   waiting for another user message.
 - Ask Copilot GPT models on the Responses API for reasoning summaries. In Outline,
   explain when no summary is available instead of showing an empty `0ms` block.
+- Delay terminal REPL preview boxes for five seconds by default
+  (`[display] preview_after_secs`) and fold quick activity into the summary
+  without printing stray result footers.
 
 ## 0.4.0
 

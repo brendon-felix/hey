@@ -947,6 +947,7 @@ mod tests {
             thinking_output: crate::config::Output::Preview,
             tool_output: crate::config::Output::Preview,
             subagent_output: crate::config::Output::Preview,
+            preview_after: Duration::ZERO,
             notify_after: None,
         }
     }

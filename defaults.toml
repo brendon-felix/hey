@@ -64,8 +64,8 @@ animations = true
 # How much shows of what the agent does besides answering. "full" shows all
 # of it, "preview" a few lines in a box, "hidden" a summary. In the interactive
 # REPL, preview boxes for reasoning, streaming command output, file changes,
-# and subagent steps stay live only. Result-only tools keep their usual
-# output. Ctrl+X opens the outline to inspect the details.
+# and subagent steps stay live only. Short calls fold into the activity
+# summary. Ctrl+X opens the outline to inspect the details.
 #
 # The model's reasoning, under "Thought for 12s". In full it streams dimmed,
 # like the reply.
@@ -76,6 +76,11 @@ thinking_output = "hidden"
 tool_output = "hidden"
 # Subagent activity, with a separate preview for each subagent.
 subagent_output = "preview"
+# Seconds each activity runs before the REPL shows a preview box. 0 shows
+# previews immediately. Explicit "full" output, tables and errors are not
+# delayed. With tool_output = "preview", slow result-only calls show a box
+# when their output arrives.
+preview_after_secs = 5
 # Once an answer took longer than this many seconds, or whenever a tool call
 # waits for approval, ring the terminal's bell and ask it for a desktop
 # notification (OSC 9, or OSC 777 in VTE terminals, foot and urxvt). The

@@ -76,6 +76,8 @@ pub struct Style {
     pub thinking_output: Output,
     pub tool_output: Output,
     pub subagent_output: Output,
+    /// How long an activity runs before its REPL preview can appear.
+    pub preview_after: std::time::Duration,
     /// How long an answer goes before its end is notified.
     pub notify_after: Option<std::time::Duration>,
 }
@@ -88,6 +90,7 @@ impl From<&Display> for Style {
             thinking_output: display.thinking_output,
             tool_output: display.tool_output,
             subagent_output: display.subagent_output,
+            preview_after: std::time::Duration::from_secs(display.preview_after_secs),
             notify_after: (display.notify_after_secs > 0)
                 .then(|| std::time::Duration::from_secs(display.notify_after_secs)),
         }
