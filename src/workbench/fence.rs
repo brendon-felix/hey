@@ -24,6 +24,9 @@ impl Fenced {
     }
 
     fn check(&self, path: &Path) -> io::Result<()> {
+        if self.excluded.is_empty() {
+            return Ok(());
+        }
         let canonical = Local.canonical(path);
         match self.fence(&canonical) {
             Some(excluded) => Err(io::Error::new(
@@ -59,6 +62,11 @@ impl Workspace for Fenced {
     }
 
     fn read_files(&self, paths: &[PathBuf], limit: u64) -> Vec<Option<Vec<u8>>> {
+        // Search reads in batches. With no exclusions, skip the per-file
+        // canonicalization and singleton reads used to enforce them.
+        if self.excluded.is_empty() {
+            return Local.read_files(paths, limit);
+        }
         paths
             .iter()
             .map(|path| {
@@ -116,6 +124,9 @@ impl Workspace for Fenced {
     }
 
     fn files(&self, root: &Path, glob: Option<&str>, listing: Listing) -> io::Result<Vec<PathBuf>> {
+        if self.excluded.is_empty() {
+            return Local.files(root, glob, listing);
+        }
         self.check(root)?;
         let canonical_root = Local.canonical(root);
         let files = Local.files(root, glob, listing)?;
@@ -168,6 +179,21 @@ mod tests {
 
         let listed = fenced.files(&root, None, Listing::Visible).unwrap();
         assert_eq!(listed, [root.join("open.txt")]);
+
+        let paths = [root.join("open.txt"), root.join("secret/key.txt")];
+        assert_eq!(
+            fenced.read_files(&paths, 100),
+            [Some(b"open".to_vec()), None]
+        );
+        let unfenced = Fenced::new(Vec::new());
+        assert_eq!(
+            unfenced.read_files(&paths, 100),
+            Local.read_files(&paths, 100)
+        );
+        assert_eq!(
+            unfenced.files(&root, None, Listing::Visible).unwrap(),
+            Local.files(&root, None, Listing::Visible).unwrap(),
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }
