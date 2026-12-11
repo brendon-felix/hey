@@ -21,7 +21,7 @@ use crate::host::{Host, ThreadError};
 use crate::protocol::{
     Ask, ClientAction, Decision, Ending, Event, RunRequest, Surface, Task, ThreadInfo,
 };
-use crate::sessions::SessionId;
+use crate::sessions::{SessionId, ThreadOrigin};
 use crate::steer::Steer;
 use crate::transcript;
 
@@ -133,9 +133,10 @@ fn describe(thread: &ThreadInfo, current: &SessionId) -> String {
     };
     let archived = if thread.archived { ", archived" } else { "" };
     format!(
-        "{}  [{}{archived}]  {}{here}",
+        "{}  [{}{archived}, {}]  {}{here}",
         thread.summary.id,
         format!("{:?}", thread.status).to_lowercase(),
+        thread.origin.label(),
         thread.summary.title
     )
 }
@@ -253,7 +254,7 @@ impl Tool for Threads {
                 let id =
                     self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
                 let copy = host
-                    .fork(&id, None)
+                    .fork_as(&id, None, ThreadOrigin::Agent)
                     .map_err(|error| failed(format!("{error:#}")))?;
                 match self.show(copy.clone(), &format!("Forked {id} as")) {
                     Ok(told) => Ok(told),
@@ -263,7 +264,17 @@ impl Tool for Threads {
                     )),
                 }
             }
-            Action::New => self.show(SessionId::new(), "Starting a new conversation,"),
+            Action::New => {
+                if self.ctx.surface != Surface::Repl {
+                    return Err(failed(
+                        "starting a blank conversation needs hey's interactive terminal",
+                    ));
+                }
+                let id = host
+                    .new_agent_thread()
+                    .map_err(|error| failed(format!("{error:#}")))?;
+                self.show(id, "Starting a new conversation,")
+            }
             Action::Export => {
                 let id =
                     self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
@@ -435,7 +446,12 @@ impl Tool for ThreadMessage {
             goal: None,
             surface: Surface::Thread,
         };
-        match host.start(target.clone(), request, None).await {
+        let origin = if existing {
+            ThreadOrigin::Unknown
+        } else {
+            ThreadOrigin::Agent
+        };
+        match host.start_as(target.clone(), request, None, origin).await {
             Ok(events) => match wait {
                 true => self.wait(&host, &target, events).await,
                 false => {
@@ -487,6 +503,7 @@ mod tests {
             },
             status: ThreadStatus::Idle,
             archived: false,
+            origin: ThreadOrigin::Unknown,
         }
     }
 

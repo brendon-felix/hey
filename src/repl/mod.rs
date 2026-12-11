@@ -710,6 +710,7 @@ impl Session {
             messages,
             running,
             plan,
+            ..
         } = opened.snapshot;
         self.note_plan(plan);
         let new = match self.displayed {

@@ -50,7 +50,7 @@ use crate::render;
 use crate::results::ResultLimit;
 use crate::retry::{self, Attempts, Backoff};
 use crate::route::Kit;
-use crate::sessions::{Mark, SessionId, Sessions, Summary};
+use crate::sessions::{Mark, SessionId, Sessions, Summary, ThreadOrigin};
 use crate::skills::{self, Found};
 use crate::steer::{self, Delivery, Steer};
 use crate::subagents::Kinds;
@@ -302,8 +302,8 @@ impl Host {
     /// answer is still running.
     pub fn threads(&self) -> Result<Vec<ThreadInfo>> {
         let mut summaries = self.sessions.list()?;
-        let marks = self.sessions.marks()?;
         let threads = self.lock();
+        let marks = self.sessions.marks()?;
         let unsaved: Vec<Summary> = threads
             .iter()
             .filter_map(|(id, thread)| Some((id, thread.run.as_ref()?)))
@@ -326,6 +326,7 @@ impl Host {
                     summary,
                     status: status(run, mark),
                     archived: mark.archived,
+                    origin: mark.origin,
                 }
             })
             .collect())
@@ -393,7 +394,10 @@ impl Host {
                 goal: None,
                 surface,
             };
-            match self.start(id.clone(), request, None).await {
+            match self
+                .start_as(id.clone(), request, None, ThreadOrigin::Unknown)
+                .await
+            {
                 Ok(events) => {
                     tracing::info!(
                         thread = id.as_str(),
@@ -433,9 +437,26 @@ impl Host {
     /// Starts a new thread as a copy of what `id` saved, all of it or only
     /// its first `keep` messages, returning its id.
     pub fn fork(&self, id: &SessionId, keep: Option<usize>) -> Result<SessionId> {
-        let copy = self.sessions.fork(id, keep)?;
+        self.fork_as(id, keep, ThreadOrigin::User)
+    }
+
+    pub fn fork_as(
+        &self,
+        id: &SessionId,
+        keep: Option<usize>,
+        origin: ThreadOrigin,
+    ) -> Result<SessionId> {
+        let _threads = self.lock();
+        let copy = self.sessions.fork(id, keep, origin)?;
         _ = std::fs::copy(self.notes_file(id), self.notes_file(&copy));
         Ok(copy)
+    }
+
+    /// Reserves a thread the agent opens for the user to type in.
+    pub fn new_agent_thread(&self) -> Result<SessionId> {
+        let id = SessionId::new();
+        self.sessions.record_origin(&id, ThreadOrigin::Agent)?;
+        Ok(id)
     }
 
     /// Takes thread `id` back to its first `keep` messages, unless it is
@@ -530,6 +551,12 @@ impl Host {
                 messages,
                 running: run.as_ref().map(|run| run.running()),
                 plan,
+                origin: self
+                    .sessions
+                    .marks()
+                    .unwrap_or_default()
+                    .get(id)
+                    .map_or(ThreadOrigin::Unknown, |mark| mark.origin),
             },
             events: run.map(|run| run.events(machine, 0).boxed()),
         })
@@ -561,8 +588,20 @@ impl Host {
     pub async fn start(
         self: &Arc<Self>,
         id: SessionId,
+        request: RunRequest,
+        machine: Option<String>,
+    ) -> Result<Events, ThreadError> {
+        self.start_as(id, request, machine, ThreadOrigin::User)
+            .await
+    }
+
+    /// `origin` is only used for a new thread, not for follow-up messages.
+    pub async fn start_as(
+        self: &Arc<Self>,
+        id: SessionId,
         mut request: RunRequest,
         machine: Option<String>,
+        origin: ThreadOrigin,
     ) -> Result<Events, ThreadError> {
         // A client on this machine lends tools the host has already.
         if let Some(client) = &mut request.client
@@ -597,6 +636,17 @@ impl Host {
             ));
         }
         let basis = self.sessions.basis(&id).map_err(ThreadError::Other)?;
+        // A saved thread without a starter predates this metadata. Even if
+        // it was rewound to zero messages, a later sender is not its starter.
+        if request.task == Task::Answer
+            && origin != ThreadOrigin::Unknown
+            && basis.messages.is_empty()
+            && self.sessions.find(id.as_str()).is_none()
+        {
+            self.sessions
+                .record_origin(&id, origin)
+                .map_err(ThreadError::Other)?;
+        }
         // Whether a tool call waits shows in the activity, as it changes.
         let host = Arc::downgrade(self);
         let asking = move || {

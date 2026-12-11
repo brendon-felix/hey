@@ -21,7 +21,7 @@ use super::{Note, REFRESH, SPINNER, fit};
 use crate::backend::Backend;
 use crate::protocol::{ThreadInfo, ThreadStatus};
 use crate::render::{Style, palette};
-use crate::sessions::SessionId;
+use crate::sessions::{SessionId, ThreadOrigin};
 use crate::ui::Screen;
 
 const FRAME: Duration = Duration::from_millis(80);
@@ -228,7 +228,10 @@ impl Browser<'_> {
             .iter()
             .enumerate()
             .filter(|(_, thread)| thread.archived == self.archived)
-            .filter(|(_, thread)| thread.summary.title.to_lowercase().contains(&filter))
+            .filter(|(_, thread)| {
+                thread.summary.title.to_lowercase().contains(&filter)
+                    || thread.origin.label().to_lowercase().contains(&filter)
+            })
             .map(|(index, _)| index)
             .collect()
     }
@@ -415,18 +418,40 @@ impl Browser<'_> {
             ThreadStatus::Idle if current => (" ".new(), palette.muted.paint("current")),
             ThreadStatus::Idle => (" ".new(), "".new()),
         };
-        let when = format!("{:<WHEN_WIDTH$}", when(&thread.summary.id));
-        let fixed = 1 + 1 + 2 + WHEN_WIDTH + 2 + 2 + label.value.chars().count() + 1;
-        let title = fit(&thread.summary.title, width.saturating_sub(fixed));
-        let gap = width.saturating_sub(fixed + title.chars().count());
+        let starter = match (thread.origin, width) {
+            (origin, 60..) => origin.label(),
+            (ThreadOrigin::User, _) => "User",
+            (ThreadOrigin::Agent, _) => "Agent",
+            (ThreadOrigin::Unknown, _) => "Unknown",
+        };
+        let origin = match thread.origin {
+            ThreadOrigin::User => starter.cyan(),
+            ThreadOrigin::Agent => starter.magenta(),
+            ThreadOrigin::Unknown => palette.muted.paint(starter),
+        };
+        let when = if width >= 50 {
+            format!("{:<WHEN_WIDTH$}  ", when(&thread.summary.id))
+        } else {
+            String::new()
+        };
+        let label = if width >= 35 { label } else { "".new() };
+        let fixed = 1 + 1 + 2 + starter.len() + 2 + when.len() + 2 + label.value.len() + 1;
+        let available = width.saturating_sub(fixed);
+        let title = if available > 0 {
+            fit(&thread.summary.title, available)
+        } else {
+            String::new()
+        };
+        let gap = available.saturating_sub(title.chars().count());
         let pointer = if selected { "›" } else { " " };
         let padding = " ".repeat(gap + 2);
         let spans = [
             pointer.new(),
             glyph,
             "  ".new(),
-            palette.muted.paint(when.as_str()),
+            origin,
             "  ".new(),
+            palette.muted.paint(when.as_str()),
             title.as_str().new(),
             padding.as_str().new(),
             label,

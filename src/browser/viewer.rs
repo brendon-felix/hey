@@ -28,7 +28,7 @@ use super::{Note, SPINNER};
 use crate::backend::{ActivityStream, Backend, Events};
 use crate::protocol::{Activities, AgentId, ApprovalId, Event, RunId, ThreadStatus};
 use crate::render::{Style, palette};
-use crate::sessions::SessionId;
+use crate::sessions::{SessionId, ThreadOrigin};
 use crate::transcript;
 use crate::ui::Screen;
 
@@ -110,6 +110,7 @@ struct Viewer<'a> {
     backend: &'a Backend,
     thread: SessionId,
     title: String,
+    origin: ThreadOrigin,
     style: Style,
     /// Whether `o` opens the conversation in the session.
     openable: bool,
@@ -340,6 +341,7 @@ impl<'a> Viewer<'a> {
             backend,
             thread: thread.clone(),
             title: title.to_owned(),
+            origin: ThreadOrigin::Unknown,
             style: style.clone(),
             openable,
             pages: vec![Page::new(Subject::Thread)],
@@ -429,6 +431,7 @@ impl<'a> Viewer<'a> {
     /// Opens the thread again, as it is now, keeping what was unfolded.
     async fn reload(&mut self) -> Result<()> {
         let opened = self.backend.view(&self.thread).await?;
+        self.origin = opened.snapshot.origin;
         let messages = opened.snapshot.messages;
         let root = &mut self.pages[0];
         // The window stays where it was while the thread only grew.

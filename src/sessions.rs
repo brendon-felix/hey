@@ -100,6 +100,30 @@ impl fmt::Display for Summary {
     }
 }
 
+/// Who started the thread, independently of who sends later messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadOrigin {
+    User,
+    Agent,
+    #[default]
+    Unknown,
+}
+
+impl ThreadOrigin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::User => "User-started",
+            Self::Agent => "Agent-started",
+            Self::Unknown => "Unknown starter",
+        }
+    }
+
+    fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+}
+
 /// What a listing shows of a conversation beside its messages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -109,6 +133,8 @@ pub struct Mark {
     /// An answer ended that no client has shown yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
+    #[serde(skip_serializing_if = "ThreadOrigin::is_unknown")]
+    pub origin: ThreadOrigin,
 }
 
 /// A conversation as a compaction of it builds on: its messages, and how
@@ -370,7 +396,12 @@ impl Sessions {
     /// Starts a new conversation as a copy of what `id` saved, with a
     /// lineage of its own so the two go on apart: all of it, or only its
     /// first `keep` messages.
-    pub fn fork(&self, id: &SessionId, keep: Option<usize>) -> Result<SessionId> {
+    pub fn fork(
+        &self,
+        id: &SessionId,
+        keep: Option<usize>,
+        origin: ThreadOrigin,
+    ) -> Result<SessionId> {
         let mut messages = self.messages(id)?;
         if let Some(keep) = keep {
             anyhow::ensure!(
@@ -388,6 +419,7 @@ impl Sessions {
         let mut conversation = Conversation::from_messages(messages);
         rig_memory::save(&self.store, copy.as_str(), &mut conversation)
             .with_context(|| format!("cannot save the copy of {id}"))?;
+        self.record_origin(&copy, origin)?;
         if let Some(name) = self.names()?.get(id) {
             self.set_name(&copy, name)?;
         }
@@ -428,6 +460,15 @@ impl Sessions {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
         }
+    }
+
+    /// Records a new thread's starter without changing a known starter.
+    pub fn record_origin(&self, id: &SessionId, origin: ThreadOrigin) -> Result<()> {
+        self.mark(id, |mark| {
+            if mark.origin == ThreadOrigin::Unknown {
+                mark.origin = origin;
+            }
+        })
     }
 
     /// Changes the mark of `id`. The file is read just before it is
@@ -506,6 +547,26 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_keeps_its_starter_across_reopen_and_status_changes() {
+        let dir = std::env::temp_dir().join(format!("hey-origin-test-{}", std::process::id()));
+        let id: SessionId = "new".parse().unwrap();
+        let legacy: SessionId = "old".parse().unwrap();
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        crate::fsio::write_atomic(&dir.join(MARKS), r#"{"old":{"archived":true}}"#).unwrap();
+        sessions.record_origin(&id, ThreadOrigin::Agent).unwrap();
+
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        sessions.record_origin(&id, ThreadOrigin::User).unwrap();
+        sessions.mark(&id, |mark| mark.unseen = true).unwrap();
+        sessions.mark(&id, |mark| mark.unseen = false).unwrap();
+        let marks = sessions.marks().unwrap();
+        assert_eq!(marks[&id].origin, ThreadOrigin::Agent);
+        assert_eq!(marks[&legacy].origin, ThreadOrigin::Unknown);
+        assert!(marks[&legacy].archived);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn forks_go_on_apart_and_deletes_take_the_mark() {
         let dir = std::env::temp_dir().join(format!("hey-sessions-test-{}", std::process::id()));
         let sessions = Sessions::open(dir.clone(), None).unwrap();
@@ -513,7 +574,13 @@ mod tests {
         let mut conversation = Conversation::from_messages([Message::user("first question")]);
         rig_memory::save(&sessions.store, original.as_str(), &mut conversation).unwrap();
 
-        let copy = sessions.fork(&original, None).unwrap();
+        sessions
+            .record_origin(&original, ThreadOrigin::User)
+            .unwrap();
+        let copy = sessions.fork(&original, None, ThreadOrigin::Agent).unwrap();
+        let marks = sessions.marks().unwrap();
+        assert_eq!(marks[&original].origin, ThreadOrigin::User);
+        assert_eq!(marks[&copy].origin, ThreadOrigin::Agent);
         let mut copied = rig_memory::load(&sessions.store, copy.as_str()).unwrap();
         copied.push(Message::user("only in the copy"));
         rig_memory::save(&sessions.store, copy.as_str(), &mut copied).unwrap();
@@ -545,10 +612,14 @@ mod tests {
         ]);
         rig_memory::save(&sessions.store, id.as_str(), &mut conversation).unwrap();
 
-        let copy = sessions.fork(&id, Some(2)).unwrap();
+        let copy = sessions.fork(&id, Some(2), ThreadOrigin::User).unwrap();
         assert_eq!(sessions.messages(&copy).unwrap().len(), 2);
-        assert!(sessions.fork(&id, Some(9)).is_err());
-        assert!(sessions.fork(&id, Some(0)).is_err(), "nothing to copy");
+        assert!(sessions.fork(&id, Some(9), ThreadOrigin::User).is_err());
+        assert!(
+            sessions.fork(&id, Some(0), ThreadOrigin::User).is_err(),
+            "nothing to copy"
+        );
+        assert_eq!(sessions.marks().unwrap()[&copy].origin, ThreadOrigin::User);
 
         sessions.rewind(&id, 2).unwrap();
         assert_eq!(sessions.messages(&id).unwrap().len(), 2);

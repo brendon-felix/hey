@@ -740,7 +740,10 @@ impl Viewer<'_> {
         let spinner = SPINNER[self.frame % SPINNER.len()];
         let page = &self.pages[self.pages.len() - 1];
         let (view, working) = match &page.subject {
-            Subject::Thread => (format!("Outline of “{}”", self.title), self.run.is_some()),
+            Subject::Thread => (
+                format!("{} · Outline of “{}”", self.origin.label(), self.title),
+                self.run.is_some(),
+            ),
             Subject::Agent { label, working, .. } => {
                 (format!("Subagent “{label}” of “{}”", self.title), *working)
             }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Thinking;
 use crate::permissions::Permission;
-use crate::sessions::{SessionId, Summary};
+use crate::sessions::{SessionId, Summary, ThreadOrigin};
 
 /// What happens during a run, in order. Every client following a thread
 /// draws the same events, whichever of them started the run.
@@ -594,6 +594,8 @@ pub struct Snapshot {
     /// Whether the thread is in plan mode.
     #[serde(default)]
     pub plan: bool,
+    #[serde(default)]
+    pub origin: ThreadOrigin,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -634,6 +636,8 @@ pub struct ThreadInfo {
     pub status: ThreadStatus,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub origin: ThreadOrigin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
