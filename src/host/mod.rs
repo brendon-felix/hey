@@ -134,6 +134,8 @@ struct Thread {
     /// due to compact; unknown once it was compacted after.
     context: Option<u64>,
     run: Option<Arc<Run>>,
+    /// The last saved message before the active run began.
+    before_run_message_at: Option<u64>,
     /// The run that last ended, for a client that lost its stream to see
     /// the end of, for [`RESUMABLE`].
     ended: Option<Ended>,
@@ -505,6 +507,7 @@ impl Host {
                 instructions: None,
                 context: None,
                 run: None,
+                before_run_message_at: None,
                 ended: None,
                 last: None,
             }
@@ -541,7 +544,10 @@ impl Host {
         let thread = self.thread(&mut threads, id);
         let run = thread.run.clone();
         let plan = thread.notes.planning();
-        let mut messages = self.sessions.messages(id)?;
+        let (mut messages, last_message_at) = match &run {
+            Some(_) => (self.sessions.messages(id)?, thread.before_run_message_at),
+            None => self.sessions.timed_messages(id)?,
+        };
         if let Some(run) = &run {
             // The run may have saved already, but its events tell of it until it ends.
             messages.truncate(run.history());
@@ -557,6 +563,7 @@ impl Host {
                     .unwrap_or_default()
                     .get(id)
                     .map_or(ThreadOrigin::Unknown, |mark| mark.origin),
+                last_message_at,
             },
             events: run.map(|run| run.events(machine, 0).boxed()),
         })
@@ -636,6 +643,7 @@ impl Host {
             ));
         }
         let basis = self.sessions.basis(&id).map_err(ThreadError::Other)?;
+        let last_message_at = basis.last_message_at;
         // A saved thread without a starter predates this metadata. Even if
         // it was rewound to zero messages, a later sender is not its starter.
         if request.task == Task::Answer
@@ -703,6 +711,7 @@ impl Host {
             }
         };
         thread.run = Some(run.clone());
+        thread.before_run_message_at = last_message_at;
         thread.last = Some(run.id());
         self.publish(&threads);
         drop(threads);
@@ -1569,10 +1578,7 @@ impl Host {
                 tracing::info!(thread = id.as_str(), run = ?run.id(), ?ending, "run ended")
             }
         }
-        let saved = self
-            .sessions
-            .messages(id)
-            .map_or(run.history(), |messages| messages.len());
+        let snapshot = self.sessions.timed_messages(id);
         // Under the lock, so `open` sees either the run or all it saved,
         // and the thread is marked before any client hears it ended.
         let mut threads = self.lock();
@@ -1586,7 +1592,20 @@ impl Host {
                 text: format!("not marked as new: {error:#}"),
             });
         }
-        run.emit(Event::End { ending, saved });
+        let (saved, last_message_at) = snapshot.map_or_else(
+            |_| {
+                let prior = threads
+                    .get(id)
+                    .and_then(|thread| thread.before_run_message_at);
+                (run.history(), prior)
+            },
+            |(messages, last_message_at)| (messages.len(), last_message_at),
+        );
+        run.emit(Event::End {
+            ending,
+            saved,
+            last_message_at,
+        });
         for thread in threads.values_mut() {
             thread.ended.take_if(|ended| ended.at.elapsed() > RESUMABLE);
         }

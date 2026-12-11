@@ -652,6 +652,11 @@ impl Viewer<'_> {
         let (width, height) = screen::size()?;
         let spinner = SPINNER[self.frame % SPINNER.len()];
         let page_index = self.pages.len() - 1;
+        let metadata = if page_index == 0 {
+            self.thread_times(width)
+        } else {
+            Vec::new()
+        };
         let switched = self.layout_page != page_index;
         // Read the old viewport before changing history or wrapping, but
         // never use another page's layout to anchor this page.
@@ -681,7 +686,7 @@ impl Viewer<'_> {
         self.layout_page = page_index;
         self.layout
             .refresh(page, width.saturating_sub(2), &self.style);
-        self.layout.height = height.saturating_sub(CHROME).max(1);
+        self.layout.height = height.saturating_sub(CHROME + metadata.len()).max(1);
         if std::mem::take(&mut self.editing) {
             let page = self.page();
             let latest = (0..page.transcript.len()).rev().find(|&at| {
@@ -711,6 +716,7 @@ impl Viewer<'_> {
         // Chrome may contain wide characters and long titles. Never let a
         // row wrap onto the next line (especially from the bottom row).
         let mut lines = vec![clipped(&self.header(width), width.saturating_sub(1))];
+        lines.extend(metadata);
         lines.extend(
             (top..self.layout.rows.len())
                 .take(self.layout.height)
@@ -734,6 +740,31 @@ impl Viewer<'_> {
             self.painted = frame;
         }
         Ok(())
+    }
+
+    fn thread_times(&self, width: usize) -> Vec<String> {
+        let format = "%Y-%m-%d %H:%M";
+        let started = self
+            .thread
+            .started()
+            .map(|time| time.format(format).to_string());
+        let last = self
+            .last_message_at
+            .and_then(|millis| i64::try_from(millis).ok())
+            .and_then(DateTime::from_timestamp_millis)
+            .map(|time| time.with_timezone(&Local).format(format).to_string());
+        let started = format!(" Started: {}", started.as_deref().unwrap_or("—"));
+        let last = format!(" Last message: {}", last.as_deref().unwrap_or("—"));
+        let pair = format!("{started} ·{last}");
+        let width = width.saturating_sub(1);
+        let rows = if display_width(&pair) <= width {
+            vec![pair]
+        } else {
+            vec![started, last]
+        };
+        rows.into_iter()
+            .map(|row| clipped(&palette().muted.paint(&row).to_string(), width))
+            .collect()
     }
 
     fn header(&self, width: usize) -> String {

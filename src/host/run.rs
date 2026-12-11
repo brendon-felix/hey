@@ -656,6 +656,7 @@ mod tests {
         run.emit(Event::End {
             ending: Ending::Answered,
             saved: 2,
+            last_message_at: None,
         });
 
         let rest: Vec<Event> = early.collect().await;
@@ -706,6 +707,7 @@ mod tests {
         run.emit(Event::End {
             ending: Ending::Answered,
             saved: 2,
+            last_message_at: None,
         });
         let again = positions(run.events(None, 3).collect().await);
         let expected = [("began", 3), ("ask tool 1", 4), ("b", 5), ("end", 6)];

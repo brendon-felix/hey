@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Local};
 use crossterm::event::{
     DisableMouseCapture, EnableMouseCapture, Event as Input, EventStream, KeyCode, KeyEvent,
     KeyEventKind, KeyModifiers, MouseEventKind,
@@ -111,6 +112,7 @@ struct Viewer<'a> {
     thread: SessionId,
     title: String,
     origin: ThreadOrigin,
+    last_message_at: Option<u64>,
     style: Style,
     /// Whether `o` opens the conversation in the session.
     openable: bool,
@@ -342,6 +344,7 @@ impl<'a> Viewer<'a> {
             thread: thread.clone(),
             title: title.to_owned(),
             origin: ThreadOrigin::Unknown,
+            last_message_at: None,
             style: style.clone(),
             openable,
             pages: vec![Page::new(Subject::Thread)],
@@ -432,6 +435,7 @@ impl<'a> Viewer<'a> {
     async fn reload(&mut self) -> Result<()> {
         let opened = self.backend.view(&self.thread).await?;
         self.origin = opened.snapshot.origin;
+        self.last_message_at = opened.snapshot.last_message_at;
         let messages = opened.snapshot.messages;
         let root = &mut self.pages[0];
         // The window stays where it was while the thread only grew.
@@ -491,7 +495,10 @@ impl<'a> Viewer<'a> {
             Event::AgentStarted { agent, .. }
             | Event::Agent { agent, .. }
             | Event::AgentEnded { agent, .. } => self.stale_agents(Some(agent)),
-            Event::End { .. } => {
+            Event::End {
+                last_message_at, ..
+            } => {
+                self.last_message_at = *last_message_at;
                 HashSet::clear(&mut self.asking);
                 self.run = None;
                 self.stale_agents(None);

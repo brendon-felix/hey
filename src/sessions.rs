@@ -143,6 +143,7 @@ pub struct Basis {
     pub messages: Vec<Arc<Message>>,
     pub from: usize,
     pub state: SummaryState,
+    pub last_message_at: Option<u64>,
 }
 
 /// Saved conversations: the agent appends to a session's log after every
@@ -183,13 +184,48 @@ impl Sessions {
     }
 
     pub fn messages(&self, id: &SessionId) -> Result<Vec<Message>> {
-        let conversation = rig_memory::load(&self.store, id.as_str())
-            .with_context(|| format!("cannot read session {id}"))?;
-        Ok(conversation
-            .messages()
-            .iter()
-            .map(|message| Message::clone(message))
-            .collect())
+        Ok(owned_messages(&self.conversation(id)?))
+    }
+
+    /// The saved messages and the timestamp of the last one spoken.
+    pub fn timed_messages(&self, id: &SessionId) -> Result<(Vec<Message>, Option<u64>)> {
+        let conversation = self.conversation(id)?;
+        let last_message_at = self.last_message_at(id, &conversation);
+        Ok((owned_messages(&conversation), last_message_at))
+    }
+
+    fn last_message_at(&self, id: &SessionId, conversation: &Conversation) -> Option<u64> {
+        use crate::transcript::is_exchange;
+
+        if let Some(entry) = conversation
+            .entries()
+            .rfind(|entry| is_exchange(entry.message))
+        {
+            return Some(entry.made);
+        }
+        // If only summaries remain, look up what they replaced. Start from
+        // summaries still in the thread, not from ones dropped by a rewind.
+        let mut summaries: Vec<_> = conversation
+            .entries()
+            .filter_map(|entry| is_summary(entry.message).then_some(entry.id))
+            .collect();
+        if summaries.is_empty() {
+            return None;
+        }
+        let mut replaced = rig_memory::summarized_in_log(&self.store, id.as_str())
+            .ok()?
+            .replaced;
+        let mut latest = None;
+        while let Some(summary) = summaries.pop() {
+            for entry in replaced.remove(&summary).into_iter().flatten() {
+                if is_exchange(&entry.message) {
+                    latest = latest.max(entry.made);
+                } else if let Some(id) = entry.id.filter(|_| is_summary(&entry.message)) {
+                    summaries.push(id);
+                }
+            }
+        }
+        latest
     }
 
     /// Every message the conversation `id` ever held, in the order they were
@@ -255,6 +291,7 @@ impl Sessions {
             messages: conversation.messages().to_vec(),
             from: rig_memory::summarized_prefix(&conversation),
             state: rig_memory::summary_state(&conversation),
+            last_message_at: self.last_message_at(id, &conversation),
         })
     }
 
@@ -491,6 +528,14 @@ impl Sessions {
     }
 }
 
+fn owned_messages(conversation: &Conversation) -> Vec<Message> {
+    conversation
+        .messages()
+        .iter()
+        .map(|message| Message::clone(message))
+        .collect()
+}
+
 /// The start of the first thing the user typed.
 fn title(messages: &[Message]) -> Option<String> {
     messages.iter().find_map(|message| match message {
@@ -630,6 +675,32 @@ mod tests {
         );
         sessions.rewind(&id, 0).unwrap();
         assert!(sessions.messages(&id).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_message_time_ignores_internal_entries_and_compaction() {
+        let dir = std::env::temp_dir().join(format!("hey-timestamp-test-{}", std::process::id()));
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        let id = "timed".parse().unwrap();
+        let mut conversation = sessions.conversation(&id).unwrap();
+        conversation.dated(1000, |log| log.push(Message::user("question")));
+        conversation.dated(2000, |log| log.push(Message::assistant("answer")));
+        conversation.dated(3000, |log| log.push(Message::system("internal")));
+        sessions.save(&id, &mut conversation).unwrap();
+        assert_eq!(sessions.timed_messages(&id).unwrap().1, Some(2000));
+        assert_eq!(sessions.basis(&id).unwrap().last_message_at, Some(2000));
+        let summary = SummaryState {
+            summary: "We answered the question.".into(),
+            ..SummaryState::default()
+        };
+        for _ in 0..2 {
+            rig_memory::apply_summary(&mut conversation, None, &summary).unwrap();
+            sessions.save(&id, &mut conversation).unwrap();
+            assert_eq!(sessions.timed_messages(&id).unwrap().1, Some(2000));
+        }
+        sessions.rewind(&id, 0).unwrap();
+        assert_eq!(sessions.timed_messages(&id).unwrap().1, None);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -139,6 +139,9 @@ pub enum Event {
         ending: Ending,
         /// How many messages the thread holds now, its answer saved.
         saved: usize,
+        /// The last saved message's timestamp, in Unix milliseconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_message_at: Option<u64>,
     },
 }
 
@@ -596,6 +599,10 @@ pub struct Snapshot {
     pub plan: bool,
     #[serde(default)]
     pub origin: ThreadOrigin,
+    /// When the last saved message was made, in Unix milliseconds. While a
+    /// run is active, this is the last message from before that run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1313,6 +1313,7 @@ mod tests {
         transcript.advance(&Event::End {
             ending: Ending::Interrupted,
             saved: 0,
+            last_message_at: None,
         });
         let Kind::Agent(find) = &transcript.entries[3].kind else {
             unreachable!()

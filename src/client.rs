@@ -979,6 +979,7 @@ mod tests {
             let end = Event::End {
                 ending: Ending::Answered,
                 saved: 2,
+                last_message_at: Some(1_800_000_000_000),
             };
             let lines = [
                 began(1),
@@ -1041,5 +1042,12 @@ mod tests {
             })
             .collect();
         assert_eq!(told, ["began", "a", "began", "b", "end"]);
+        assert!(matches!(
+            events.last(),
+            Some(Event::End {
+                last_message_at: Some(1_800_000_000_000),
+                ..
+            })
+        ));
     }
 }

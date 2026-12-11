@@ -238,6 +238,27 @@ pub fn last_reply(messages: &[Message]) -> Option<String> {
     Some(texts.join("\n\n"))
 }
 
+/// A message someone sent, not generated context, a summary or tool traffic.
+pub fn is_exchange(message: &Message) -> bool {
+    let has_media = match message {
+        Message::User { content } => content.iter().any(|part| {
+            matches!(
+                part,
+                UserContent::Image(_)
+                    | UserContent::Audio(_)
+                    | UserContent::Video(_)
+                    | UserContent::Document(_)
+            )
+        }),
+        Message::Assistant(reply) => reply
+            .content
+            .iter()
+            .any(|part| matches!(part, AssistantContent::Image(_))),
+        Message::System { .. } => false,
+    };
+    has_media || said(message).is_some_and(|(speaker, _)| speaker != Speaker::Summary)
+}
+
 /// Who spoke in `message` and what they said, unless it says nothing, as one
 /// carrying only tool results does; those results may carry what the user
 /// sent while the model worked.
