@@ -726,8 +726,7 @@ impl Session {
         }
     }
 
-    /// On exit: a remote answer goes on, with what was steering it; one in
-    /// this process stops.
+    /// On exit, detach from an independent host without stopping its run.
     async fn leave(&mut self) {
         let Some(mut current) = self.current.take() else {
             return;
@@ -737,6 +736,12 @@ impl Session {
             Some(remote) => {
                 self.outbox.unsteered();
                 render::notice(&format!("the answer goes on on `{remote}`"));
+            }
+            None if self.backend.keeps_running() => {
+                self.outbox.unsteered();
+                render::notice(
+                    "the answer goes on in the background; reopen it with hey --local --threads",
+                );
             }
             None => {
                 current.follow.stop(&self.backend, &self.thread).await;
@@ -1455,7 +1460,7 @@ impl Session {
         }
         let config = Config::load(self.config_path.as_deref())?;
         let remote = (name != LOCAL).then_some(name.as_str());
-        let backend = crate::connect(remote, &config).await?;
+        let backend = crate::connect(remote, &config, self.config_path.as_deref()).await?;
         let defaults = backend.defaults().await?;
         let model = backend.model(&defaults.model).await?;
         self.backend = backend;
@@ -1901,7 +1906,7 @@ mod tests {
             mut session,
             mut editor,
         } = Repl::new(Setup {
-            backend: Backend::Remote(client, workbench),
+            backend: Backend::Connected(client, Some(workbench)),
             thread,
             model: ModelInfo {
                 reference: "test/model".into(),

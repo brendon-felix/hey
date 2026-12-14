@@ -415,7 +415,12 @@ impl Catalog {
         }
         writeln!(out, "This conversation: {}", self.ctx.thread).ok();
         writeln!(out, "Version: hey {}", env!("CARGO_PKG_VERSION")).ok();
-        if let Some(client) = &self.ctx.client {
+        if let Some(client) = self
+            .ctx
+            .client
+            .as_ref()
+            .filter(|client| !client.remote.is_empty())
+        {
             writeln!(
                 out,
                 "The user's client: {} ({}, {}) reaching the host as `{}` at {}",

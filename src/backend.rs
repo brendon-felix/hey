@@ -37,8 +37,10 @@ pub struct Opened {
 /// remote host, which this machine runs tool calls for.
 #[derive(Clone)]
 pub enum Backend {
+    #[cfg_attr(unix, allow(dead_code))] // the fallback on platforms without a worker
     Local(Arc<Host>),
-    Remote(Client, Arc<Workbench>),
+    /// An independent host: a local worker has no need to borrow tools.
+    Connected(Client, Option<Arc<Workbench>>),
 }
 
 impl Backend {
@@ -46,21 +48,26 @@ impl Backend {
     pub fn remote(&self) -> Option<&str> {
         match self {
             Backend::Local(_) => None,
-            Backend::Remote(client, _) => Some(client.name()),
+            Backend::Connected(client, _) if !client.is_local() => Some(client.name()),
+            Backend::Connected(..) => None,
         }
+    }
+
+    pub fn keeps_running(&self) -> bool {
+        matches!(self, Backend::Connected(..))
     }
 
     pub async fn defaults(&self) -> Result<Defaults> {
         match self {
             Backend::Local(host) => Ok(host.defaults()),
-            Backend::Remote(client, _) => client.defaults().await,
+            Backend::Connected(client, _) => client.defaults().await,
         }
     }
 
     pub async fn model(&self, reference: &str) -> Result<ModelInfo> {
         match self {
             Backend::Local(host) => host.model(reference),
-            Backend::Remote(client, _) => client.model(reference).await,
+            Backend::Connected(client, _) => client.model(reference).await,
         }
     }
 
@@ -69,7 +76,7 @@ impl Backend {
     pub async fn models(&self) -> Result<Models> {
         match self {
             Backend::Local(host) => Ok(host.models().await),
-            Backend::Remote(client, _) => client.models().await,
+            Backend::Connected(client, _) => client.models().await,
         }
     }
 
@@ -77,7 +84,7 @@ impl Backend {
     pub async fn threads(&self) -> Result<Vec<ThreadInfo>> {
         match self {
             Backend::Local(host) => host.threads(),
-            Backend::Remote(client, _) => client.threads().await,
+            Backend::Connected(client, _) => client.threads().await,
         }
     }
 
@@ -85,14 +92,14 @@ impl Backend {
     pub async fn viewed(&self, id: &SessionId) -> Result<()> {
         match self {
             Backend::Local(host) => host.viewed(id),
-            Backend::Remote(client, _) => client.viewed(id).await,
+            Backend::Connected(client, _) => client.viewed(id).await,
         }
     }
 
     pub async fn archive(&self, id: &SessionId, archived: bool) -> Result<()> {
         match self {
             Backend::Local(host) => host.archive(id, archived),
-            Backend::Remote(client, _) => client.archive(id, archived).await,
+            Backend::Connected(client, _) => client.archive(id, archived).await,
         }
     }
 
@@ -100,7 +107,7 @@ impl Backend {
     pub async fn fork(&self, id: &SessionId) -> Result<SessionId> {
         match self {
             Backend::Local(host) => host.fork(id, None),
-            Backend::Remote(client, _) => client.fork(id).await,
+            Backend::Connected(client, _) => client.fork(id).await,
         }
     }
 
@@ -108,7 +115,7 @@ impl Backend {
     pub async fn fork_at(&self, id: &SessionId, keep: usize) -> Result<SessionId> {
         match self {
             Backend::Local(host) => host.fork(id, Some(keep)),
-            Backend::Remote(client, _) => client.fork_at(id, keep).await,
+            Backend::Connected(client, _) => client.fork_at(id, keep).await,
         }
     }
 
@@ -117,7 +124,7 @@ impl Backend {
     pub async fn rewind(&self, id: &SessionId, keep: usize) -> Result<()> {
         match self {
             Backend::Local(host) => Ok(host.rewind(id, keep)?),
-            Backend::Remote(client, _) => client.rewind(id, keep).await,
+            Backend::Connected(client, _) => client.rewind(id, keep).await,
         }
     }
 
@@ -126,7 +133,7 @@ impl Backend {
     pub fn markdown(&self, id: &SessionId) -> Option<std::path::PathBuf> {
         match self {
             Backend::Local(host) => host.markdown(id),
-            Backend::Remote(..) => None,
+            Backend::Connected(client, _) => client.markdown(id),
         }
     }
 
@@ -134,7 +141,7 @@ impl Backend {
     pub async fn delete(&self, id: &SessionId) -> Result<()> {
         match self {
             Backend::Local(host) => Ok(host.delete(id)?),
-            Backend::Remote(client, _) => client.delete(id).await,
+            Backend::Connected(client, _) => client.delete(id).await,
         }
     }
 
@@ -142,7 +149,7 @@ impl Backend {
     pub async fn activity(&self) -> Result<ActivityStream> {
         match self {
             Backend::Local(host) => Ok(host.activity().map(Ok).boxed()),
-            Backend::Remote(client, _) => client.activity().await,
+            Backend::Connected(client, _) => client.activity().await,
         }
     }
 
@@ -150,7 +157,7 @@ impl Backend {
     pub async fn shared(&self) -> Result<Vec<String>> {
         match self {
             Backend::Local(host) => Ok(host.shared()),
-            Backend::Remote(client, _) => client.shared().await,
+            Backend::Connected(client, _) => client.shared().await,
         }
     }
 
@@ -158,7 +165,10 @@ impl Backend {
     pub async fn skills(&self) -> Result<Found> {
         match self {
             Backend::Local(host) => Ok(host.skills()),
-            Backend::Remote(client, _) => client.skills().await,
+            Backend::Connected(client, _) if client.is_local() => {
+                Ok(crate::skills::find(&crate::agent::working_directory()))
+            }
+            Backend::Connected(client, _) => client.skills().await,
         }
     }
 
@@ -167,7 +177,10 @@ impl Backend {
     pub async fn agents(&self) -> Result<Kinds> {
         match self {
             Backend::Local(host) => Ok(host.agents()),
-            Backend::Remote(client, _) => client.agents().await,
+            Backend::Connected(client, _) if client.is_local() => {
+                Ok(crate::subagents::kinds(&crate::agent::working_directory()))
+            }
+            Backend::Connected(client, _) => client.agents().await,
         }
     }
 
@@ -175,7 +188,7 @@ impl Backend {
     pub async fn prompts(&self) -> Result<Vec<crate::mcp::Prompt>> {
         match self {
             Backend::Local(host) => Ok(host.prompts()),
-            Backend::Remote(client, _) => client.prompts().await,
+            Backend::Connected(client, _) => client.prompts().await,
         }
     }
 
@@ -188,7 +201,7 @@ impl Backend {
                     events: events.map(|events| events.map(|logged| Ok(logged.event)).boxed()),
                 })
             }
-            Backend::Remote(client, _) => client.open(id).await,
+            Backend::Connected(client, _) => client.open(id).await,
         }
     }
 
@@ -197,7 +210,7 @@ impl Backend {
     pub async fn view(&self, id: &SessionId) -> Result<Opened> {
         match self {
             Backend::Local(_) => self.open(id).await,
-            Backend::Remote(client, _) => client.view(id).await,
+            Backend::Connected(client, _) => client.view(id).await,
         }
     }
 
@@ -205,7 +218,7 @@ impl Backend {
     pub async fn subagents(&self, id: &SessionId) -> Result<Vec<AgentInfo>> {
         match self {
             Backend::Local(host) => Ok(host.subagents(id)),
-            Backend::Remote(client, _) => client.subagents(id).await,
+            Backend::Connected(client, _) => client.subagents(id).await,
         }
     }
 
@@ -214,17 +227,23 @@ impl Backend {
     pub async fn subagent(&self, id: &SessionId, agent: &AgentId) -> Result<Option<AgentSnapshot>> {
         match self {
             Backend::Local(host) => Ok(host.subagent(id, agent)),
-            Backend::Remote(client, _) => client.subagent(id, agent).await,
+            Backend::Connected(client, _) => client.subagent(id, agent).await,
         }
     }
 
-    pub async fn start(&self, id: &SessionId, request: RunRequest) -> Result<Events> {
+    pub async fn start(&self, id: &SessionId, mut request: RunRequest) -> Result<Events> {
         match self {
             Backend::Local(host) => {
                 let events = host.start(id.clone(), request, None).await?;
                 Ok(events.map(|logged| Ok(logged.event)).boxed())
             }
-            Backend::Remote(client, workbench) => {
+            Backend::Connected(client, None) => client.start(id, request, None, Vec::new()).await,
+            Backend::Connected(client, Some(workbench)) => {
+                // Older network hosts do not know the local worker's surface.
+                // They already support a frontend detaching from any run.
+                if request.surface == crate::protocol::Surface::Background {
+                    request.surface = crate::protocol::Surface::Repl;
+                }
                 // What this machine lends is what its MCP servers have
                 // offered by now, which is not known when it connects.
                 let lent = workbench.lent_settled().await;
@@ -246,7 +265,7 @@ impl Backend {
         call: Call,
     ) -> Option<impl Future<Output = ()> + Send + 'static> {
         match self {
-            Backend::Remote(client, workbench) if call.machine == workbench.machine() => {
+            Backend::Connected(client, Some(workbench)) if call.machine == workbench.machine() => {
                 let (client, workbench) = (client.clone(), workbench.clone());
                 Some(workbench::take_up(
                     client,
@@ -270,7 +289,7 @@ impl Backend {
     ) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.answer(id, approval, decision)),
-            Backend::Remote(client, _) => client.answer(id, approval, decision).await,
+            Backend::Connected(client, _) => client.answer(id, approval, decision).await,
         }
     }
 
@@ -281,7 +300,7 @@ impl Backend {
     ) -> Result<crate::protocol::LatestEdit> {
         match self {
             Backend::Local(host) => host.edit_latest(id, request).await,
-            Backend::Remote(client, _) => client.edit_latest(id, request).await,
+            Backend::Connected(client, _) => client.edit_latest(id, request).await,
         }
     }
 
@@ -289,7 +308,7 @@ impl Backend {
     pub async fn stop(&self, id: &SessionId) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.stop(id)),
-            Backend::Remote(client, _) => client.stop(id).await,
+            Backend::Connected(client, _) => client.stop(id).await,
         }
     }
 
@@ -298,7 +317,7 @@ impl Backend {
     pub async fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.set_running_goal(id, goal)),
-            Backend::Remote(client, _) => client.set_running_goal(id, goal).await,
+            Backend::Connected(client, _) => client.set_running_goal(id, goal).await,
         }
     }
 
@@ -307,7 +326,7 @@ impl Backend {
     pub async fn steer(&self, id: &SessionId, steer: &Steer) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.steer(id, steer.clone()).await),
-            Backend::Remote(client, _) => client.steer(id, steer).await,
+            Backend::Connected(client, _) => client.steer(id, steer).await,
         }
     }
 
@@ -316,7 +335,7 @@ impl Backend {
     pub async fn unsteer(&self, id: &SessionId, prompt: &str) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.unsteer(id, prompt)),
-            Backend::Remote(client, _) => client.unsteer(id, prompt).await,
+            Backend::Connected(client, _) => client.unsteer(id, prompt).await,
         }
     }
 
@@ -326,7 +345,7 @@ impl Backend {
     pub async fn compact(&self, id: &SessionId, focus: &str) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.compact_running(id, focus)),
-            Backend::Remote(client, _) => client.compact(id, focus).await,
+            Backend::Connected(client, _) => client.compact(id, focus).await,
         }
     }
 
@@ -335,7 +354,7 @@ impl Backend {
     pub async fn undo(&self, id: &SessionId) -> Result<Option<Undone>> {
         match self {
             Backend::Local(host) => Ok(host.undo(id)?),
-            Backend::Remote(client, _) => client.undo(id).await,
+            Backend::Connected(client, _) => client.undo(id).await,
         }
     }
 
@@ -346,14 +365,14 @@ impl Backend {
                 host.set_plan(id, on);
                 Ok(())
             }
-            Backend::Remote(client, _) => client.set_plan(id, on).await,
+            Backend::Connected(client, _) => client.set_plan(id, on).await,
         }
     }
 
     pub async fn tools(&self, id: &SessionId) -> Result<Tools> {
         match self {
             Backend::Local(host) => Ok(host.tools(id)),
-            Backend::Remote(client, _) => client.tools(id).await,
+            Backend::Connected(client, _) => client.tools(id).await,
         }
     }
 
@@ -361,7 +380,7 @@ impl Backend {
     pub async fn memories(&self) -> Result<Vec<String>> {
         match self {
             Backend::Local(host) => host.memories(),
-            Backend::Remote(client, _) => client.memories().await,
+            Backend::Connected(client, _) => client.memories().await,
         }
     }
 
@@ -371,7 +390,7 @@ impl Backend {
     ) -> Result<std::collections::BTreeMap<String, crate::projects::Project>> {
         match self {
             Backend::Local(host) => Ok(host.projects()),
-            Backend::Remote(client, _) => client.projects().await,
+            Backend::Connected(client, _) => client.projects().await,
         }
     }
 
@@ -383,7 +402,7 @@ impl Backend {
     ) -> Result<bool> {
         match self {
             Backend::Local(host) => host.change_project(name, change),
-            Backend::Remote(client, _) => client.change_project(name, change).await,
+            Backend::Connected(client, _) => client.change_project(name, change).await,
         }
     }
 
@@ -391,7 +410,7 @@ impl Backend {
     pub async fn remove_project(&self, name: &str) -> Result<bool> {
         match self {
             Backend::Local(host) => host.remove_project(name),
-            Backend::Remote(client, _) => client.remove_project(name).await,
+            Backend::Connected(client, _) => client.remove_project(name).await,
         }
     }
 
@@ -399,7 +418,7 @@ impl Backend {
     pub async fn forget(&self, memory: &str) -> Result<bool> {
         match self {
             Backend::Local(host) => host.forget(memory),
-            Backend::Remote(client, _) => client.forget(memory).await,
+            Backend::Connected(client, _) => client.forget(memory).await,
         }
     }
 
@@ -407,7 +426,7 @@ impl Backend {
     pub async fn remember(&self, memory: &str) -> Result<bool> {
         match self {
             Backend::Local(host) => host.remember(memory),
-            Backend::Remote(client, _) => client.remember(memory).await,
+            Backend::Connected(client, _) => client.remember(memory).await,
         }
     }
 
@@ -415,7 +434,7 @@ impl Backend {
     pub async fn revise(&self, revision: &Revision) -> Result<()> {
         match self {
             Backend::Local(host) => host.revise(revision),
-            Backend::Remote(client, _) => client.revise(revision).await,
+            Backend::Connected(client, _) => client.revise(revision).await,
         }
     }
 

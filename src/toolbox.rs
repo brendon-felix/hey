@@ -239,6 +239,11 @@ impl Place {
         Self::on(Arc::new(crate::workbench::Fenced::new(Vec::new())), live)
     }
 
+    pub fn in_directory(mut self, directory: Option<PathBuf>) -> Self {
+        self.base = directory;
+        self
+    }
+
     /// Anywhere `workspace` lets them, from the working directory.
     pub fn on(workspace: Arc<dyn Workspace>, live: Option<Live>) -> Self {
         Self {

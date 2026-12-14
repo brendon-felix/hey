@@ -290,7 +290,22 @@ pub async fn summarize(model: &Model, transcript: &str) -> Result<String> {
     Ok(summary.output())
 }
 
-/// This process's working directory, or `unknown`.
+tokio::task_local! {
+    static RUN_DIRECTORY: Option<PathBuf>;
+}
+
+/// The directory of a run submitted to the local worker, if set.
+pub fn run_directory() -> Option<PathBuf> {
+    RUN_DIRECTORY.try_with(Clone::clone).ok().flatten()
+}
+
+pub async fn in_directory<T>(dir: Option<PathBuf>, work: impl Future<Output = T>) -> T {
+    RUN_DIRECTORY.scope(dir, work).await
+}
+
+/// A local worker run's directory, else this process's directory or `unknown`.
 pub fn working_directory() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("unknown"))
+    run_directory()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("unknown"))
 }

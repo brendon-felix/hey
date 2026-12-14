@@ -219,7 +219,10 @@ impl Crew {
             agent: turn.agent.clone(),
             label: turn.label.to_owned(),
         };
-        let cwd = agent::working_directory();
+        let cwd = kit
+            .directory
+            .clone()
+            .unwrap_or_else(agent::working_directory);
         let host_skills = skills::find(&cwd);
         let (mut tools, routes) = kit.tools(
             &host_skills,

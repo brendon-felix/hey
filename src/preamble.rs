@@ -23,7 +23,11 @@ const DEFAULTS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/default
 #[derive(Debug, Clone, Copy)]
 pub enum Hosting {
     /// In the user's own `hey`, on their machine.
+    #[cfg_attr(unix, allow(dead_code))]
     Local,
+    /// A detached worker on the user's own machine.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Background,
     /// Behind `hey --serve`, for clients on other machines.
     Served { listen: SocketAddr },
 }
@@ -206,9 +210,9 @@ impl Setting<'_> {
         let host = describe(self.host);
         let cwd = self.host.cwd.as_deref().unwrap_or("an unknown directory");
         match self.hosting {
-            Hosting::Local => format!(
-                "You run in the user's terminal on their machine, {host}. Your tools act on it, \
-                 from {cwd}. That is the user's current working directory: the project or files \
+            Hosting::Local | Hosting::Background => format!(
+                "You run on the user's machine, {host}. Your tools act on it, from {cwd}. \
+                 That is the user's working directory for this request: the project or files \
                  they mean by \"here\" or \"this\" are likely in it, so look there (list, read, \
                  search, run commands) when a request may depend on local files; relative paths \
                  resolve against it."
@@ -273,7 +277,7 @@ impl Setting<'_> {
                 "The user reaches the host from another machine, which their client did not \
                  describe. {unreachable}"
             )),
-            (Hosting::Local, None) => None,
+            (Hosting::Local | Hosting::Background, None) => None,
         }
     }
 
@@ -295,6 +299,9 @@ impl Setting<'_> {
             Surface::Json => "hey runs non-interactively (`--json`): a program reads your \
                               reply as a stream of JSON events, and no one can answer \
                               questions, so decide sensibly."
+                .into(),
+            Surface::Background => "This prompt was submitted in the background. The user can \
+                                    open the thread later to read the reply or answer approvals."
                 .into(),
             Surface::Thread => "Another conversation's agent started this run by sending you \
                                 a message with `thread_message`; no user is reading as you \
@@ -354,7 +361,7 @@ impl Setting<'_> {
             false => " (not created yet, so every option has its default)",
         };
         let (whose, restart) = match self.hosting {
-            Hosting::Local => ("hey's", "in the next answer"),
+            Hosting::Local | Hosting::Background => ("hey's", "in the next answer"),
             Hosting::Served { .. } => ("The host's", "in the next answer"),
         };
         format!(

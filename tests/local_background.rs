@@ -1,0 +1,191 @@
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use axum::{Json, Router, routing::post};
+use serde_json::{Value, json};
+use tokio::process::Command;
+use tokio::sync::Notify;
+
+struct Store(PathBuf);
+
+impl Store {
+    fn command(&self, cwd: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hey"));
+        command
+            .args(["--config"])
+            .arg(self.0.join("hey.toml"))
+            .current_dir(cwd)
+            .env("HOME", &self.0)
+            .env("XDG_DATA_HOME", self.0.join("data"))
+            .env("XDG_CACHE_HOME", self.0.join("cache"))
+            .env("HEY_LOG", "off")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(env!("CARGO_BIN_EXE_hey"))
+            .args(["--stop-local", "--config"])
+            .arg(self.0.join("hey.toml"))
+            .env("HOME", &self.0)
+            .env("XDG_DATA_HOME", self.0.join("data"))
+            .env("XDG_CACHE_HOME", self.0.join("cache"))
+            .output();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
+    let run = async {
+        let root = Store(Path::new("/tmp").join(format!("hey-bg-{:x}", getrandom::u64().unwrap())));
+        fs::create_dir(&root.0).unwrap();
+        let first = root.0.join("first");
+        let hook = root.0.join("hook");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&hook).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let finish = Arc::new(Notify::new());
+        let resume = finish.clone();
+        let seen = Arc::new(AtomicBool::new(false));
+        let saw_hook = seen.clone();
+        let hook = hook.canonicalize().unwrap();
+        let hook_path = hook.display().to_string();
+        let model = Router::new().fallback(post(move |uri: axum::http::Uri, Json(body): Json<Value>| async move {
+            assert!(uri.path().ends_with("/chat/completions"), "unexpected provider request: {uri}");
+            if body["stream"] == true && body.to_string().contains("scheduled check") {
+                // The worker started in `first`; the hook and tool context
+                // must still come from the submitter's working directory.
+                saw_hook.store(body.to_string().contains(&format!("hook in {hook_path}")), Ordering::SeqCst);
+                resume.notified().await;
+            }
+            if body["stream"] != true {
+                return ([("content-type", "application/json")], json!({
+                    "id": "test", "object": "chat.completion", "created": 0, "model": "test",
+                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Scheduled check"}}]
+                }).to_string());
+            }
+            let chunk = json!({"id":"test", "object":"chat.completion.chunk", "created":0, "model":"test",
+                "choices":[{"index":0,"delta":{"role":"assistant","content":"finished after detach"},"finish_reason":"stop"}]});
+            ([("content-type", "text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+        }));
+        let provider = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+        let sessions = root.0.join("sessions");
+        fs::write(
+            root.0.join("hey.toml"),
+            format!(
+                r#"
+model = "ollama/test"
+[sessions]
+dir = {sessions:?}
+markdown = false
+[providers.ollama]
+base_url = {url:?}
+[memory]
+enabled = false
+[checkpoints]
+enabled = false
+[[hooks.UserPromptSubmit]]
+command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
+"#
+            ),
+        )
+        .unwrap();
+
+        let warm = root
+            .command(&first)
+            .args(["--local", "--print", "warm up"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            warm.status.success(),
+            "{}",
+            String::from_utf8_lossy(&warm.stderr)
+        );
+        let submitted = root
+            .command(&hook)
+            .args(["--local", "--background", "scheduled check"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            submitted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&submitted.stderr)
+        );
+        let id = String::from_utf8(submitted.stdout).unwrap();
+        let id = id.trim();
+        assert!(!id.is_empty());
+
+        let second_host = root.command(&first).arg("--serve").output().await.unwrap();
+        assert!(!second_host.status.success());
+        assert!(
+            String::from_utf8_lossy(&second_host.stderr)
+                .contains("another hey host is already using this conversation store")
+        );
+
+        let http = reqwest::Client::builder()
+            .unix_socket(sessions.join(".worker/agent.sock"))
+            .no_proxy()
+            .build()
+            .unwrap();
+        let threads: Value = http
+            .get("http://localhost/v1/threads")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let active = threads
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|thread| thread["id"] == id)
+            .expect("submitted thread is visible");
+        assert_eq!(active["status"], "running");
+        let events = http
+            .get(format!("http://localhost/v1/threads/{id}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        finish.notify_one();
+        let events = events.text().await.unwrap();
+        let snapshot: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
+        assert_eq!(snapshot["running"]["prompt"], "scheduled check");
+        assert!(events.contains("finished after detach"), "{events}");
+        assert!(seen.load(Ordering::SeqCst));
+
+        let stopped = root
+            .command(&first)
+            .arg("--stop-local")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            stopped.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stopped.stderr)
+        );
+        assert!(!sessions.join(".worker/agent.sock").exists());
+        provider.abort();
+    };
+    tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .unwrap();
+}

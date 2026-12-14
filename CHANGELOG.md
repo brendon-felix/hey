@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Keep local runs alive after the REPL closes on macOS and Linux. Submit work
+  from scripts and scheduled hooks with `--background`, and reopen it in `--threads`.
 - A host and its clients announce a protocol version (`x-hey-protocol`) and
   refuse one that differs, with a message saying which side to update.
   Peers from 0.4 and before announce none and are still accepted.

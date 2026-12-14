@@ -23,6 +23,8 @@ mod hooks;
 mod host;
 mod instructions;
 mod lenient;
+#[cfg(unix)]
+mod local_worker;
 mod log;
 mod mcp;
 mod memory;
@@ -139,6 +141,17 @@ struct Args {
     #[arg(long, conflicts_with = "remote")]
     local: bool,
 
+    /// Submit MESSAGE (or stdin), print the thread ID and exit without following it
+    #[arg(long, conflicts_with_all = ["threads", "memories", "interactive", "serve", "login", "print", "json", "yes", "acp", "check_config"])]
+    background: bool,
+
+    /// Stop the local background worker; its work can resume the next time hey runs
+    #[arg(long, conflicts_with_all = ["prompt_path", "model", "think", "resume", "threads", "memories", "interactive", "remote", "serve", "login", "print", "json", "yes", "plan", "message", "acp", "check_config", "background"])]
+    stop_local: bool,
+
+    #[arg(long, hide = true, conflicts_with_all = ["serve", "stop_local", "background", "message"])]
+    local_worker: bool,
+
     /// Host the agent for remote clients, as `[server]` configures
     #[arg(
         long,
@@ -201,7 +214,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<ExitCode> {
-    if args.print || args.json || args.acp {
+    if args.print || args.json || args.acp || args.background {
         render::screen::to_stderr();
     }
     let config = Config::load(args.config.as_deref())?;
@@ -244,6 +257,19 @@ async fn shutdown() -> Result<()> {
 }
 
 async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
+    if args.local_worker || args.stop_local {
+        #[cfg(unix)]
+        {
+            if args.stop_local {
+                local_worker::stop(&config).await?;
+            } else {
+                local_worker::run(&config).await?;
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        #[cfg(not(unix))]
+        anyhow::bail!("the local background worker is not supported on this platform");
+    }
     if let Some(login) = args.login {
         match login {
             Login::Copilot => copilot::login().await?,
@@ -251,6 +277,8 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args.serve {
+        #[cfg(unix)]
+        let _lock = local_worker::lock_host(&config)?;
         let hosting = Hosting::Served {
             listen: config.server.listen,
         };
@@ -278,6 +306,8 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
     };
     protocol::Surface::set(if args.acp {
         protocol::Surface::Acp
+    } else if args.background {
+        protocol::Surface::Background
     } else if args.json {
         protocol::Surface::Json
     } else if args.print {
@@ -296,7 +326,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
             .as_deref()
             .filter(|name| *name != toolbox::machine_name())),
     };
-    let backend = connect(remote, &config).await?;
+    let backend = connect(remote, &config, args.config.as_deref()).await?;
     if args.memories {
         browser::memories::browse(&backend).await?;
         return Ok(ExitCode::SUCCESS);
@@ -313,18 +343,31 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let message = (!args.message.is_empty()).then(|| args.message.join(" "));
-    if args.print || args.json {
+    if args.print || args.json || args.background {
+        if args.background && !backend.keeps_running() {
+            anyhow::bail!("--background needs a local worker or a configured remote");
+        }
         let prompt = match message {
             Some(prompt) => prompt,
             None => std::io::read_to_string(std::io::stdin())
                 .context("cannot read the message from stdin")?,
         };
         if prompt.trim().is_empty() {
-            anyhow::bail!("--print needs a message, as arguments or on stdin");
+            anyhow::bail!(
+                "{} needs a message, as arguments or on stdin",
+                if args.background {
+                    "--background"
+                } else {
+                    "--print"
+                }
+            );
         }
-        let thread = match args.resume {
-            true => latest(&backend).await?,
-            false => SessionId::new(),
+        let thread = if args.resume {
+            latest(&backend).await?
+        } else if args.background {
+            SessionId::background()
+        } else {
+            SessionId::new()
         };
         let mut request = turn::request(
             String::new(),
@@ -336,6 +379,16 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         );
         request.attachments = headless::attachments(&prompt);
         request.prompt = prompt;
+        if args.background {
+            if args.plan {
+                backend.set_plan(&thread, true).await?;
+            }
+            // Start acknowledges only once the host owns the run. Dropping
+            // its stream does not cancel it or grant any tool approvals.
+            drop(backend.start(&thread, request).await?);
+            println!("{}", thread.as_str());
+            return Ok(ExitCode::SUCCESS);
+        }
         let options = headless::Options {
             json: args.json,
             yes: args.yes,
@@ -435,9 +488,13 @@ async fn latest(backend: &Backend) -> Result<SessionId> {
     }))
 }
 
-/// The remote that `--remote` or the config names, unless `--local`; else a
-/// host in this process.
-async fn connect(remote: Option<&str>, config: &Config) -> Result<Backend> {
+/// The remote that `--remote` or the config names, unless `--local`;
+/// otherwise the host on this machine.
+async fn connect(
+    remote: Option<&str>,
+    config: &Config,
+    #[cfg_attr(not(unix), allow(unused_variables))] config_path: Option<&std::path::Path>,
+) -> Result<Backend> {
     match remote {
         Some(name) => {
             let remote = config
@@ -452,8 +509,14 @@ async fn connect(remote: Option<&str>, config: &Config) -> Result<Backend> {
                 let entries = sync::entries(&config.sync.paths)?;
                 sync::spawn(client.clone(), entries, config.sync.interval());
             }
-            Ok(Backend::Remote(client, Arc::new(workbench)))
+            Ok(Backend::Connected(client, Some(Arc::new(workbench))))
         }
+        #[cfg(unix)]
+        None => Ok(Backend::Connected(
+            local_worker::connect(config, config_path).await?,
+            None,
+        )),
+        #[cfg(not(unix))]
         None => Ok(Backend::Local(Arc::new(
             Host::new(config, Hosting::Local).await?,
         ))),

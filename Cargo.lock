@@ -1768,6 +1768,7 @@ dependencies = [
  "http",
  "ignore",
  "keyring",
+ "libc",
  "mime",
  "nu-ansi-term",
  "reedline",

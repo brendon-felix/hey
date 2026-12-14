@@ -41,13 +41,24 @@ impl SessionId {
         Self(Local::now().format(ID_FORMAT).to_string())
     }
 
+    /// Background hooks can submit concurrently in the same millisecond.
+    pub fn background() -> Self {
+        let suffix = getrandom::u64().unwrap_or_else(|_| u64::from(std::process::id()));
+        let time = Local::now().format(ID_FORMAT);
+        Self(format!("{time}_{suffix:016x}"))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// When the conversation started, for an id hey made.
     pub fn started(&self) -> Option<NaiveDateTime> {
-        NaiveDateTime::parse_from_str(&self.0, ID_FORMAT).ok()
+        let time = self
+            .0
+            .split_once('_')
+            .map_or(self.as_str(), |(time, _)| time);
+        NaiveDateTime::parse_from_str(time, ID_FORMAT).ok()
     }
 }
 

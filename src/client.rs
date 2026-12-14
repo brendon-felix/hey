@@ -37,6 +37,8 @@ pub struct Client {
     base: Url,
     token: String,
     http: reqwest::Client,
+    local: bool,
+    markdown_dir: Option<std::path::PathBuf>,
     /// This machine and the host as it names it, told with every run.
     info: Arc<ClientInfo>,
 }
@@ -79,6 +81,8 @@ impl Client {
             name: name.to_owned(),
             token: String::new(),
             http,
+            local: false,
+            markdown_dir: None,
             info: Arc::new(ClientInfo {
                 machine,
                 remote: name.to_owned(),
@@ -118,6 +122,74 @@ impl Client {
             }
             render::notice(&format!("remote `{name}` refused the token"));
         }
+    }
+
+    #[cfg(unix)]
+    pub fn local(socket: &std::path::Path, config: &config::Config) -> Result<Self> {
+        let base = Url::parse("http://localhost/")?;
+        let mut headers = header::HeaderMap::new();
+        headers.insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
+        let http = reqwest::Client::builder()
+            .unix_socket(socket)
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(2))
+            .default_headers(headers)
+            .redirect(redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            name: "local worker".into(),
+            base,
+            token: String::new(),
+            http,
+            local: true,
+            markdown_dir: config.sessions.markdown_dir()?,
+            info: Arc::new(ClientInfo {
+                machine: Machine::here(config.file.as_deref()),
+                remote: String::new(),
+                url: String::new(),
+                lent: None,
+                skills: Vec::new(),
+                project: None,
+                theme: None,
+            }),
+        })
+    }
+
+    #[cfg(unix)]
+    pub async fn local_profile(&self) -> Result<Option<Option<String>>> {
+        let response = match self
+            .get("v1/local")?
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => return Ok(None),
+            Err(error) => return Err(error).context("the local worker did not respond"),
+        };
+        Ok(Some(self.check(response).await?.json().await?))
+    }
+
+    #[cfg(unix)]
+    pub async fn stop_local(&self) -> Result<()> {
+        self.ok(self
+            .http
+            .post(self.url("v1/local/stop")?)
+            .timeout(Duration::from_secs(2)))
+            .await
+            .map(drop)
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local
+    }
+
+    pub fn markdown(&self, id: &SessionId) -> Option<std::path::PathBuf> {
+        let path = self
+            .markdown_dir
+            .as_ref()?
+            .join(format!("{}.md", id.as_str()));
+        path.exists().then_some(path)
     }
 
     fn ask(&self) -> Result<String> {
@@ -276,7 +348,12 @@ impl Client {
             info.lent = lent;
         }
         info.skills = skills;
-        info.project = crate::projects::detect(&crate::agent::working_directory());
+        info.machine.cwd = std::env::current_dir()
+            .ok()
+            .map(|dir| dir.display().to_string());
+        if !self.local {
+            info.project = crate::projects::detect(&crate::agent::working_directory());
+        }
         info.theme =
             Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
         let request = RunRequest {
@@ -629,7 +706,12 @@ impl Client {
 
     /// Sends `request`, again while it fails without reaching the host.
     async fn send(&self, request: RequestBuilder) -> Result<Response> {
-        let request = request.bearer_auth(&self.token).build()?;
+        let request = if self.local {
+            request
+        } else {
+            request.bearer_auth(&self.token)
+        }
+        .build()?;
         let mut attempts = Attempts::new(Backoff::REQUEST);
         loop {
             let copy = request
@@ -1010,6 +1092,8 @@ mod tests {
             base: base.clone(),
             token: String::new(),
             http: reqwest::Client::new(),
+            local: false,
+            markdown_dir: None,
             info: Arc::new(ClientInfo {
                 machine: Machine::here(None),
                 remote: "test".into(),

@@ -34,6 +34,8 @@ pub struct Kit {
     /// The skills on the client's machine, which its agents load there.
     pub client_skills: Vec<crate::skills::Skill>,
     pub run: Arc<Run>,
+    /// The local worker run's working directory, also used by its subagents.
+    pub directory: Option<std::path::PathBuf>,
     /// Where the answer keeps the files its calls on the host change, for
     /// `/undo`; `None` when checkpoints are off.
     pub turn: Option<Arc<Turn>>,
@@ -57,9 +59,11 @@ impl Kit {
         tag: Option<Tag>,
         permissions: Arc<crate::permissions::Permissions>,
     ) -> (Vec<DynamicTool>, Arc<Routes>) {
-        let mut own = self
-            .toolbox
-            .tools(seen, Place::here(live), Some(permissions));
+        let mut own = self.toolbox.tools(
+            seen,
+            Place::here(live).in_directory(self.directory.clone()),
+            Some(permissions),
+        );
         let loader = host_skills.loader();
         // Even an empty host catalog needs a loader when the client lends one,
         // so `skill` can name any machine following the run.
@@ -78,7 +82,7 @@ impl Kit {
                 .into_iter()
                 .map(|tool| match tool.name().as_str() {
                     "write" | "edit" | "move" | "delete" => {
-                        checkpoint::files(tool, turn.clone(), None)
+                        checkpoint::files(tool, turn.clone(), self.directory.clone())
                     }
                     "shell" | "bash" => checkpoint::shell(tool, turn.clone()),
                     _ => tool,

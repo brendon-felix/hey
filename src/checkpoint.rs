@@ -110,12 +110,17 @@ impl Checkpoints {
     }
 
     /// A new answer's checkpoint in thread `id`, saved once it keeps a file.
+    #[cfg(test)]
     pub fn turn(&self, id: &SessionId) -> Arc<Turn> {
+        self.turn_in(id, None)
+    }
+
+    pub fn turn_in(&self, id: &SessionId, directory: Option<PathBuf>) -> Arc<Turn> {
         let thread = self.dir.join(id.as_str());
         let next = answers(&thread).last().map_or(0, |(number, _)| number + 1);
         Arc::new(Turn {
             dir: thread.join(format!("{next:06}")),
-            root: self.root.clone(),
+            root: directory.unwrap_or_else(|| self.root.clone()),
             keep: self.keep.clone(),
             kept: Mutex::default(),
             newest: Mutex::default(),

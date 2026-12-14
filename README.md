@@ -399,6 +399,39 @@ hey -P -y "run the tests and summarize failures" > report.md
 hey --json what changed today? | jq -r 'select(.event == "text") | .text'
 ```
 
+### Local background work
+
+On macOS and Linux, hey automatically starts a local worker when no remote is selected.
+It uses a private Unix socket, not a network listener, and continues answering after the
+REPL closes. `/threads` or `hey --threads` shows running, waiting and completed threads;
+open a running thread to follow it or answer any pending approval. Ctrl+C while following
+an answer still stops the answer explicitly.
+
+For cron, launchd, or an unattended dotfiles hook, submit a prompt without waiting for its reply:
+
+```sh
+hey --local --background 'Review the latest test failures and summarize them.'
+hey --local --threads
+```
+
+A Nushell scheduled-hook list can include a closure such as
+`{ ^hey --local --background 'Summarize changes in this checkout.' }`.
+Use an absolute path to `hey` if the scheduler does not have it on `PATH`, and set the hook's
+working directory to the project you want the agent to work in. From a systemd user timer,
+hey starts a new worker in its own user scope so the timer can exit without killing it.
+`--background` also accepts stdin and prints the thread ID after submission. It does not
+grant tool permissions: calls requiring
+confirmation wait for you to open the thread. Use `--print` instead if the script needs the reply
+or exit status of the answer itself.
+
+`--local` overrides a configured remote; use it for both submission and browsing if your default
+is a remote. The worker inherits the environment of the command that first starts it, so make
+sure scheduled invocations can access your provider credentials. `hey --stop-local` shuts down
+the worker; interrupted answers resume when hey next starts it. Alternate configurations sharing
+a `sessions.dir` use the same conversation store and cannot run separate hosts over it; set a
+distinct `sessions.dir` for independent profiles. Windows still uses an in-process local agent;
+background submission there requires a remote host.
+
 ### Compaction
 
 A long conversation is compacted: its older messages are replaced by a summary the model writes of

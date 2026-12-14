@@ -135,6 +135,7 @@ impl Verdict {
 pub struct Scope {
     pub hooks: Arc<Hooks>,
     pub conversation: String,
+    pub directory: Option<std::path::PathBuf>,
 }
 
 impl Scope {
@@ -153,7 +154,7 @@ impl Scope {
         let mut payload = json!({
             "event": format!("{event:?}"),
             "conversation_id": self.conversation,
-            "cwd": crate::agent::working_directory(),
+            "cwd": self.directory.clone().unwrap_or_else(crate::agent::working_directory),
         });
         if let (Some(payload), Value::Object(fields)) = (payload.as_object_mut(), fields) {
             payload.extend(fields);
@@ -165,7 +166,7 @@ impl Scope {
         });
         let mut blocks = Vec::new();
         for entry in runs {
-            match execute(entry, &payload).await {
+            match execute(entry, &payload, self.directory.as_deref()).await {
                 Ok(Reply { block, context }) => {
                     blocks.extend(block);
                     verdict.context.extend(context);
@@ -203,10 +204,17 @@ struct Said {
 
 const BLOCKED: &str = "blocked by a hook";
 
-async fn execute(entry: &Entry, payload: &str) -> Result<Reply> {
+async fn execute(
+    entry: &Entry,
+    payload: &str,
+    directory: Option<&std::path::Path>,
+) -> Result<Reply> {
     let (program, args) = crate::sh::command_line(&entry.command);
     let mut command = tokio::process::Command::new(program);
     command.args(args);
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
     #[cfg(windows)]
     command.creation_flags(crate::sh::CREATE_NO_WINDOW);
     let mut child = command
@@ -411,6 +419,7 @@ mod tests {
         Scope {
             hooks: Arc::new(Hooks::new(&config["hooks"]).unwrap()),
             conversation: "c1".into(),
+            directory: None,
         }
     }
 

@@ -460,6 +460,8 @@ pub enum Surface {
     Json,
     /// `--acp`: an editor drives hey through the Agent Client Protocol.
     Acp,
+    /// A script or user submitted work without following the run.
+    Background,
     /// Another conversation's agent sent the message, which no one reads as
     /// it goes.
     Thread,

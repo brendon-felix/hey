@@ -31,7 +31,44 @@ use crate::{config, token};
 
 pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
     let token: Arc<str> = token::host(&config.token)?.into();
-    let app = Router::new()
+    let app = routes()
+        .layer(middleware::from_fn_with_state(token, authorize))
+        .with_state(host);
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .with_context(|| format!("cannot listen on {}", config.listen))?;
+    println!("hey is hosting on http://{}", listener.local_addr()?);
+    axum::serve(listener, app)
+        .await
+        .context("the server stopped")
+}
+
+#[cfg(unix)]
+pub async fn local(
+    listener: tokio::net::UnixListener,
+    host: Arc<Host>,
+    profile: Option<String>,
+    stop: Arc<tokio::sync::Notify>,
+) -> Result<()> {
+    // The socket lives in a private directory. No bearer token or TCP listener.
+    let app = routes()
+        .route("/v1/local", get(move || async move { Json(profile) }))
+        .route(
+            "/v1/local/stop",
+            post(move || async move {
+                stop.notify_one();
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .layer(middleware::from_fn(protocol))
+        .with_state(host);
+    axum::serve(listener, app)
+        .await
+        .context("the local worker stopped")
+}
+
+fn routes() -> Router<Arc<Host>> {
+    Router::new()
         .route("/v1/defaults", get(defaults))
         .route("/v1/models", get(models))
         .route("/v1/model", get(model))
@@ -88,15 +125,6 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
             "/v1/projects/{name}",
             put(change_project).delete(remove_project),
         )
-        .layer(middleware::from_fn_with_state(token, authorize))
-        .with_state(host);
-    let listener = tokio::net::TcpListener::bind(config.listen)
-        .await
-        .with_context(|| format!("cannot listen on {}", config.listen))?;
-    println!("hey is hosting on http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .await
-        .context("the server stopped")
 }
 
 async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
@@ -107,28 +135,7 @@ async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) 
         .and_then(|value| value.strip_prefix("Bearer "));
     match presented {
         Some(presented) if same(presented.as_bytes(), token.as_bytes()) => {
-            let announced = request
-                .headers()
-                .get(PROTOCOL_HEADER)
-                .map(|value| value.to_str().unwrap_or(""));
-            if !speaks_protocol(announced) {
-                return (
-                    StatusCode::UPGRADE_REQUIRED,
-                    [(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())],
-                    format!(
-                        "this host speaks hey protocol {PROTOCOL_VERSION}, hey {} \
-                         announced {}: update the older of the two",
-                        env!("CARGO_PKG_VERSION"),
-                        announced.unwrap_or("none"),
-                    ),
-                )
-                    .into_response();
-            }
-            let mut response = next.run(request).await;
-            response
-                .headers_mut()
-                .insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
-            response
+            protocol(request, next).await
         }
         _ => (
             StatusCode::UNAUTHORIZED,
@@ -137,6 +144,31 @@ async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) 
         )
             .into_response(),
     }
+}
+
+async fn protocol(request: Request, next: Next) -> Response {
+    let announced = request
+        .headers()
+        .get(PROTOCOL_HEADER)
+        .map(|value| value.to_str().unwrap_or(""));
+    if !speaks_protocol(announced) {
+        return (
+            StatusCode::UPGRADE_REQUIRED,
+            [(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())],
+            format!(
+                "this host speaks hey protocol {PROTOCOL_VERSION}, hey {} \
+                 announced {}: update the older of the two",
+                env!("CARGO_PKG_VERSION"),
+                announced.unwrap_or("none"),
+            ),
+        )
+            .into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
+    response
 }
 
 /// Compares in time independent of where the inputs differ, so the token

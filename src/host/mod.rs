@@ -678,6 +678,26 @@ impl Host {
     pub async fn start_as(
         self: &Arc<Self>,
         id: SessionId,
+        request: RunRequest,
+        machine: Option<String>,
+        origin: ThreadOrigin,
+    ) -> Result<Events, ThreadError> {
+        let directory = if matches!(self.hosting, Hosting::Background) {
+            request
+                .client
+                .as_ref()
+                .and_then(|client| client.machine.cwd.as_deref())
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        } else {
+            None
+        };
+        agent::in_directory(directory, self.start_scoped(id, request, machine, origin)).await
+    }
+
+    async fn start_scoped(
+        self: &Arc<Self>,
+        id: SessionId,
         mut request: RunRequest,
         machine: Option<String>,
         origin: ThreadOrigin,
@@ -705,6 +725,9 @@ impl Host {
         let compactor = compactor.keeping(thread.notes.clone());
         if thread.run.is_some() {
             return Err(ThreadError::Busy);
+        }
+        if self.closing.load(Ordering::Acquire) {
+            return Err(ThreadError::Other(anyhow::anyhow!("hey is shutting down")));
         }
         // Whoever speaks in the conversation now has taken over from the note.
         self.wakes.forget(&id);
@@ -787,8 +810,9 @@ impl Host {
         thread.before_run_message_at = last_message_at;
         thread.last = Some(run.id());
         self.publish(&threads);
+        self.tasks
+            .spawn(agent::in_directory(agent::run_directory(), work));
         drop(threads);
-        self.tasks.spawn(work);
         Ok(events)
     }
 
@@ -804,15 +828,20 @@ impl Host {
         &self.name
     }
 
-    /// This machine, as the model is told of it.
-    pub fn machine(&self) -> &Machine {
-        &self.machine
+    /// This machine and the working directory for the current run.
+    pub fn machine(&self) -> Machine {
+        let mut machine = self.machine.clone();
+        if let Some(dir) = agent::run_directory() {
+            machine.cwd = Some(dir.display().to_string());
+        }
+        machine
     }
 
     /// How the host is run, in words.
     pub fn hosting_description(&self) -> String {
         match self.hosting {
             Hosting::Local => "in the user's own terminal process".into(),
+            Hosting::Background => "in a background worker on the user's machine".into(),
             Hosting::Served { listen } => format!("`hey --serve`, listening on {listen}"),
         }
     }
@@ -1161,10 +1190,12 @@ impl Host {
             .as_deref()
             .unwrap_or(&conf.system_prompt);
         let spill = agent::spill_dir();
+        let local = matches!(self.hosting, Hosting::Background);
+        let machine = self.machine();
         let setting = Setting {
             hosting: self.hosting,
-            host: &self.machine,
-            client: request.client.as_ref(),
+            host: &machine,
+            client: request.client.as_ref().filter(|_| !local),
             surface: request.surface,
             model: &request.options.model,
             started: id.started(),
@@ -1189,6 +1220,7 @@ impl Host {
                 .map(|client| client.skills.clone())
                 .unwrap_or_default(),
             run: run.clone(),
+            directory: agent::run_directory(),
             turn: self.turn(id),
         };
         let kit_turn = kit.turn.clone();
@@ -1403,7 +1435,7 @@ impl Host {
         self.conf()
             .checkpoints
             .as_ref()
-            .map(|checkpoints| checkpoints.turn(id))
+            .map(|checkpoints| checkpoints.turn_in(id, agent::run_directory()))
     }
 
     /// The tool that starts subagents with the run's tools, sharing the
@@ -1442,6 +1474,7 @@ impl Host {
         Scope {
             hooks: self.conf().hooks.clone(),
             conversation: id.as_str().to_owned(),
+            directory: agent::run_directory(),
         }
     }
 
