@@ -21,6 +21,7 @@ pub enum Kind {
     Memory,
     Skill,
     Project,
+    SubagentBatch,
     ToolLookup,
     Mcp,
     Other,
@@ -84,6 +85,7 @@ impl Kind {
             Self::Edit => ("edited", "file", "files"),
             Self::Fetch => ("fetched", "page", "pages"),
             Self::Skill => ("loaded", "skill", "skills"),
+            Self::SubagentBatch => ("ran", "subagent batch", "subagent batches"),
             Self::Other => ("used", "tool", "tools"),
         };
         match count {

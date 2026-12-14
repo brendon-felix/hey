@@ -411,6 +411,12 @@ impl Stream {
         self.compact && self.style.tool_output != Output::Full && name == crate::tools::TODO
     }
 
+    fn groups_subagents(&self) -> bool {
+        self.compact
+            && self.style.tool_output != Output::Full
+            && self.style.subagent_output != Output::Full
+    }
+
     fn with_mode(style: &Style, mode: Mode) -> Self {
         let now = Instant::now();
         Self {
@@ -553,19 +559,25 @@ impl Stream {
         let path = call_path(args);
         self.ran_live = false;
         let width = terminal_width();
+        let subagent_batch = name == crate::subagents::TOOL && self.groups_subagents();
         let entry = CallEntry {
             id,
             tool: name.to_owned(),
             machine,
             argument: summary,
             path: path.clone(),
-            kind: Kind::of_tool(name).filter(|_| {
-                self.compact && self.style.tool_output != Output::Full
-                    || self.style.tool_output == Output::Hidden
-            }),
-            keep_outcome: self.compact
-                && self.style.tool_output != Output::Full
-                && tool::keeps_outcome(name),
+            kind: if subagent_batch {
+                Some(Kind::SubagentBatch)
+            } else {
+                Kind::of_tool(name).filter(|_| {
+                    self.compact && self.style.tool_output != Output::Full
+                        || self.style.tool_output == Output::Hidden
+                })
+            },
+            keep_outcome: subagent_batch
+                || (self.compact
+                    && self.style.tool_output != Output::Full
+                    && tool::keeps_outcome(name)),
             started: Instant::now(),
             streamed: false,
             state: CallState::Running,
@@ -748,9 +760,11 @@ impl Stream {
             true => CallStatus::Failed(&summary),
             false => CallStatus::Done(&summary),
         };
-        if let Some(entry) = settled {
-            self.group.close();
-            screen::line(format_args!("\n{}", entry.line(status, width)));
+        if let Some(mut entry) = settled {
+            if failed || !body.is_empty() {
+                entry.kind = None;
+            }
+            entry.emit(entry.line(status, width), body, &mut self.group);
             return;
         }
         if let Some(at) = index
@@ -852,8 +866,10 @@ impl Stream {
     }
 
     pub fn agent_started(&mut self, id: AgentId, label: String) {
-        self.settle();
-        super::agent_started(&label);
+        if !self.groups_subagents() {
+            self.settle();
+            super::agent_started(&label);
+        }
         self.agents.push(AgentPreview::new(id, label));
     }
 
@@ -888,17 +904,24 @@ impl Stream {
     }
 
     pub fn agent_ended(&mut self, id: &AgentId, error: Option<&str>) {
-        self.settle();
+        // In the compact REPL the batch result stands for routine starts
+        // and completions. Don't flush the pending batch at each one.
+        let show = !self.groups_subagents() || error.is_some();
+        if show {
+            self.settle();
+        }
         let agent = self
             .agents
             .iter()
             .position(|agent| agent.id == *id)
             .map(|at| self.agents.remove(at));
-        if let Some(agent) = &agent {
-            self.keep_agent_preview(agent);
+        if show {
+            if let Some(agent) = &agent {
+                self.keep_agent_preview(agent);
+            }
+            let label = agent.as_ref().map_or(id.as_str(), |agent| &agent.label);
+            super::agent_ended(label, error);
         }
-        let label = agent.as_ref().map_or(id.as_str(), |agent| &agent.label);
-        super::agent_ended(label, error);
     }
 
     fn keep_agent_preview(&self, agent: &AgentPreview) {
@@ -1621,6 +1644,77 @@ mod tests {
         stream.result(&tool_result("1", "shell", "live command output\n", false));
         assert!(stream.calls.entries.is_empty());
         assert!(stream.preview.is_none());
+    }
+
+    #[test]
+    fn compact_repl_groups_subagent_batches_with_other_activity() {
+        let mut style = test_style(Output::Preview);
+        style.subagent_output = Output::Preview;
+        let mut stream = Stream::with_mode(&style, Mode::Live);
+        stream.compact = true;
+        let lines = screen::capture_lines(|| {
+            for call in ["1", "2"] {
+                stream.call(
+                    "spawn_agents",
+                    r#"{"agents":[{"label":"Review"}]}"#,
+                    None,
+                    Some(CallId::from_wire(call)),
+                );
+                let worker = AgentId("worker".into());
+                stream.agent_started(worker.clone(), "Review".into());
+                assert!(stream.agent_rows(80, 24)[0].contains("Review"));
+                stream.agent_ended(&worker, None);
+                assert!(stream.agent_rows(80, 24).is_empty());
+                stream.result(&tool_result(
+                    call,
+                    "spawn_agents",
+                    r#"[{"agent":"worker","label":"Review","output":"Looks good"}]"#,
+                    false,
+                ));
+            }
+            stream.call("read", "{}", None, Some(CallId::from_wire("3")));
+            stream.result(&tool_result("3", "read", "source", false));
+            stream.finish();
+        });
+        let lines: Vec<_> = lines
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Ran 2 subagent batches, read a file"));
+    }
+
+    #[test]
+    fn compact_repl_keeps_subagent_errors_visible_after_a_notice() {
+        let mut style = test_style(Output::Preview);
+        style.subagent_output = Output::Preview;
+        let mut stream = Stream::with_mode(&style, Mode::Live);
+        stream.compact = true;
+        let lines = screen::capture_lines(|| {
+            stream.call("spawn_agents", "{}", None, Some(CallId::from_wire("1")));
+            let worker = AgentId("worker".into());
+            stream.agent_started(worker.clone(), "Review".into());
+            stream.agent_step(
+                worker.clone(),
+                &Event::Notice {
+                    text: "retrying".into(),
+                },
+            );
+            stream.agent_ended(&worker, Some("timed out"));
+            stream.result(&tool_result("1", "spawn_agents", "request failed", true));
+            stream.finish();
+        });
+        let drawn = lines.join("\n");
+        assert!(drawn.contains("Review › retrying"), "{drawn}");
+        assert!(
+            drawn.contains("Review") && drawn.contains("timed out"),
+            "{drawn}"
+        );
+        assert!(
+            drawn.contains("spawn_agents") && drawn.contains("request failed"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("Ran a subagent batch"), "{drawn}");
     }
 
     #[test]
