@@ -201,11 +201,23 @@ impl Editor {
                 status,
                 outbox,
                 colors,
+                project: String::new(),
                 right: config.right_prompt,
                 above: Cell::new(0),
             },
             wake,
             repaint,
+        }
+    }
+
+    /// Sets the registered project at this terminal, if any.
+    pub fn set_project(&mut self, name: Option<&str>) {
+        if let HeyPrompt::Editing { project, .. } = &mut self.prompt {
+            *project = name
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
         }
     }
 
@@ -235,7 +247,14 @@ impl Editor {
             Ok(Signal::HostCommand(command)) => self.host_command(&command),
             Ok(Signal::ExternalBreak(_)) => Read::Woken,
             Ok(Signal::CtrlC(typed)) => {
-                erase(self.above() + rows(&typed, render::terminal_width().max(1)));
+                erase(
+                    self.above()
+                        + rows(
+                            &typed,
+                            render::terminal_width().max(1),
+                            self.project_width(),
+                        ),
+                );
                 Read::Interrupted(typed)
             }
             Ok(_) => Read::Exit,
@@ -248,7 +267,8 @@ impl Editor {
 
     /// Takes `line`, submitted with Enter, off the screen.
     pub fn unprint(&self, line: &str) {
-        erase(rows(line, render::terminal_width().max(1)));
+        // Submitted lines have no project prefix.
+        erase(rows(line, render::terminal_width().max(1), 0));
     }
 
     /// Types `text` at the cursor.
@@ -307,14 +327,23 @@ impl Editor {
         let (lines, last) = before
             .rsplit_once('\n')
             .map_or((None, before), |(lines, last)| (Some(lines), last));
-        let above_cursor = self.above() + lines.map_or(0, |lines| rows(lines, width));
-        erase(above_cursor + (INDICATOR + display_width(last)) / width);
+        let project = self.project_width();
+        let above_cursor = self.above() + lines.map_or(0, |lines| rows(lines, width, project));
+        let prefix = if lines.is_none() { project } else { 0 };
+        erase(above_cursor + (prefix + INDICATOR + display_width(last)) / width);
     }
 
     /// Rows the prompt showed above the input when last drawn.
     fn above(&self) -> usize {
         match &self.prompt {
             HeyPrompt::Editing { above, .. } => above.get(),
+            HeyPrompt::Submitted => 0,
+        }
+    }
+
+    fn project_width(&self) -> usize {
+        match &self.prompt {
+            HeyPrompt::Editing { project, .. } => display_width(project),
             HeyPrompt::Submitted => 0,
         }
     }
@@ -326,11 +355,16 @@ impl Editor {
     }
 }
 
-/// Rows `text` takes as typed after the prompt indicator, each of its lines
-/// starting a row and wrapping at `width` columns.
-fn rows(text: &str, width: usize) -> usize {
+/// Rows `text` takes after the prompt, with the project on its first line only.
+fn rows(text: &str, width: usize, project: usize) -> usize {
     text.split('\n')
-        .map(|line| (INDICATOR + display_width(line)).div_ceil(width).max(1))
+        .enumerate()
+        .map(|(index, line)| {
+            let prefix = if index == 0 { project } else { 0 };
+            (prefix + INDICATOR + display_width(line))
+                .div_ceil(width)
+                .max(1)
+        })
         .sum()
 }
 
@@ -916,15 +950,15 @@ impl InputHelp {
 /// being typed over.
 const LEFT: &str = "\x1b[0m";
 
-/// While editing: what an answer in progress redraws and the messages
-/// waiting for it, above a bare indicator, and the status on the right edge
-/// of the input's row, as in nushell; reedline drops the status once the
-/// input reaches it.
+/// While editing, the live answer and queued messages sit above the project
+/// and indicator. Status sits at the right edge of the input row; Reedline
+/// drops it once the input reaches it.
 enum HeyPrompt {
     Editing {
         status: SharedStatus,
         outbox: Outbox,
         colors: bool,
+        project: String,
         right: RightPrompt,
         /// Rows drawn above the input last time, to erase them.
         above: Cell<usize>,
@@ -945,7 +979,14 @@ fn status_line(status: &SharedStatus, colors: bool, summary: fn(&Status) -> Stri
 
 impl Prompt for HeyPrompt {
     fn render_prompt_left(&self) -> Cow<'_, str> {
-        let Self::Editing { outbox, above, .. } = self else {
+        let Self::Editing {
+            outbox,
+            above,
+            project,
+            colors,
+            ..
+        } = self
+        else {
             return Cow::Borrowed(LEFT);
         };
         // Each row from a reset, against the prompt colour reedline sets.
@@ -962,10 +1003,20 @@ impl Prompt for HeyPrompt {
             rows.drain(..rows.len() - most);
         }
         above.set(rows.len());
-        match rows.is_empty() {
-            true => Cow::Borrowed(LEFT),
-            false => Cow::Owned(format!("{}\n{LEFT}", rows.join("\n"))),
+        if rows.is_empty() && project.is_empty() {
+            return Cow::Borrowed(LEFT);
         }
+        let mut left = rows.join("\n");
+        if !rows.is_empty() {
+            left.push('\n');
+        }
+        left.push_str(LEFT);
+        if *colors && !project.is_empty() {
+            left.push_str(&palette().name.paint(project).to_string());
+        } else {
+            left.push_str(project);
+        }
+        Cow::Owned(left)
     }
 
     fn right_prompt_on_last_line(&self) -> bool {
@@ -1022,5 +1073,36 @@ impl Prompt for HeyPrompt {
 
     fn get_prompt_right_color(&self) -> Color {
         palette().muted.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_prefix_is_only_on_the_editing_prompt() {
+        let prompt = |project: &str, colors| HeyPrompt::Editing {
+            status: SharedStatus::default(),
+            outbox: Outbox::default(),
+            colors,
+            project: project.into(),
+            right: RightPrompt::Off,
+            above: Cell::new(0),
+        };
+        let plain = prompt("subthread", false);
+        assert_eq!(plain.render_prompt_left(), format!("{LEFT}subthread"));
+        assert_eq!(plain.render_prompt_indicator(PromptEditMode::Default), "> ");
+        let colored = prompt("subthread", true);
+        let name = palette().name.paint("subthread").to_string();
+        assert_eq!(colored.render_prompt_left(), format!("{LEFT}{name}"));
+        assert_eq!(prompt("", true).render_prompt_left(), LEFT);
+        assert_eq!(HeyPrompt::Submitted.render_prompt_left(), LEFT);
+    }
+
+    #[test]
+    fn only_the_first_input_line_wraps_with_the_project_prefix() {
+        assert_eq!(rows("12345\n12345", 10, 0), 2);
+        assert_eq!(rows("12345\n12345", 10, display_width("話題")), 3);
     }
 }

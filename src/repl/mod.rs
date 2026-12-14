@@ -10,7 +10,8 @@ mod outbox;
 mod theme_picker;
 mod watch;
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ use crate::config::{Config, Setting, Thinking};
 use crate::mention;
 use crate::permissions::Permission;
 use crate::program_status::Reporter;
+use crate::projects::Project;
 use crate::protocol::{
     AgentId, ApprovalId, Ask, ClientAction, ModelInfo, RunId, RunOptions, RunRequest, Snapshot,
 };
@@ -261,14 +263,14 @@ impl Session {
         match self.indexed {
             None if !self.index_tried => {
                 self.index_tried = true;
-                if tokio::time::timeout(FIRST_INDEX, self.refresh_index())
+                if tokio::time::timeout(FIRST_INDEX, self.refresh_index(editor))
                     .await
                     .is_err()
                 {
                     tracing::debug!("completions still loading; the prompt goes first");
                 }
             }
-            _ => self.refresh_index().await,
+            _ => self.refresh_index(editor).await,
         }
         if self.current.is_none() {
             self.catch_up().await;
@@ -772,19 +774,27 @@ impl Session {
         self.show_status(None, None);
     }
 
-    /// Fetches the host's conversations, shared files, skills and this
-    /// conversation's subagents for completion, unless what was fetched is
-    /// still fresh. Tells of skills that newly failed to load.
-    async fn refresh_index(&mut self) {
+    /// Refreshes completions and the prompt's project, unless what was
+    /// fetched is still fresh. Tells of skills that newly failed to load.
+    async fn refresh_index(&mut self, editor: &mut Editor) {
         if self.indexed.is_some_and(|at| at.elapsed() < STALE_AFTER) {
             return;
         }
-        let (threads, shared, skills, prompts, agents) = tokio::join!(
+        let project = async {
+            if let Ok(Ok(projects)) =
+                tokio::time::timeout(FIRST_INDEX, self.backend.projects()).await
+                && let Ok(cwd) = std::env::current_dir()
+            {
+                editor.set_project(project_in(&projects, &crate::toolbox::machine_name(), &cwd));
+            }
+        };
+        let (threads, shared, skills, prompts, agents, ()) = tokio::join!(
             self.backend.threads(),
             self.backend.shared(),
             self.all_skills(),
             self.backend.prompts(),
-            self.backend.subagents(&self.thread)
+            self.backend.subagents(&self.thread),
+            project,
         );
         let mut index = mentions::lock(&self.index);
         // A host older than subagent listing has none to complete; saying so
@@ -916,14 +926,17 @@ impl Session {
             }
             Command::Goal(condition) => self.change_goal(condition).await?,
             Command::Model(reference) => self.switch_model(reference).await?,
-            Command::Host(name) => self.switch_host(name).await?,
+            Command::Host(name) => self.switch_host(name, editor).await?,
             Command::Think(level) => self.set_thinking(level)?,
             Command::Theme(theme) => self.switch_theme(theme, editor)?,
             Command::Tools => self.list_tools().await?,
             Command::Skills => self.list_skills().await?,
             Command::Agents => self.list_agents().await?,
             Command::Memories => browser::memories::browse(&self.backend).await?,
-            Command::Projects => browser::projects::browse(&self.backend).await?,
+            Command::Projects => {
+                browser::projects::browse(&self.backend).await?;
+                self.indexed = None;
+            }
             Command::Init => {
                 self.message(crate::instructions::INIT_PROMPT.to_owned(), Way::Steer)
                     .await
@@ -1333,7 +1346,7 @@ impl Session {
     /// Shows the host the agent runs on and picks from the known ones, or
     /// switches to `name`. The conversation stays on the host it was on, so
     /// a new one starts on the other.
-    async fn switch_host(&mut self, name: Option<String>) -> Result<()> {
+    async fn switch_host(&mut self, name: Option<String>, editor: &mut Editor) -> Result<()> {
         let hosts = known_hosts(self.config_path.as_deref());
         let current = self.backend.remote().unwrap_or(LOCAL).to_owned();
         let name = match name {
@@ -1372,6 +1385,7 @@ impl Session {
         let defaults = backend.defaults().await?;
         let model = backend.model(&defaults.model).await?;
         self.backend = backend;
+        editor.set_project(None);
         self.watch.listen_to(self.backend.clone());
         models::fetch(self.backend.clone(), self.index.clone());
         self.options.model = model.reference;
@@ -1731,11 +1745,28 @@ fn skill_is_local(skill: &crate::skills::Skill) -> bool {
         .is_some_and(|mine| mine.dir == skill.dir)
 }
 
+/// The most specific registered project containing this terminal's directory.
+fn project_in<'a>(
+    projects: &'a BTreeMap<String, Project>,
+    machine: &str,
+    cwd: &Path,
+) -> Option<&'a str> {
+    projects
+        .iter()
+        .filter_map(|(name, project)| {
+            let root = Path::new(project.locations.get(machine)?);
+            (!root.as_os_str().is_empty() && cwd.starts_with(root))
+                .then(|| (root.components().count(), name.as_str()))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, name)| name)
+}
+
 #[cfg(test)]
 mod tests {
     use axum::{
         Json, Router,
-        extract::Path,
+        extract::Path as RoutePath,
         http::StatusCode,
         routing::{get, put},
     };
@@ -1744,6 +1775,24 @@ mod tests {
     use super::*;
     use crate::{client::Client, config::Remote, protocol::Machine, workbench::Workbench};
 
+    #[test]
+    fn prompt_project_matches_the_deepest_location_on_this_machine() {
+        let at = |machine: &str, path: &str| Project {
+            locations: BTreeMap::from([(machine.into(), path.into())]),
+            ..Project::default()
+        };
+        let projects = BTreeMap::from([
+            ("parent".into(), at("laptop", "/work/parent")),
+            ("subthread".into(), at("laptop", "/work/parent/checkout")),
+            ("other".into(), at("host", "/work/parent/checkout/src")),
+        ]);
+        let here = |cwd| project_in(&projects, "laptop", Path::new(cwd));
+        assert_eq!(here("/work/parent/checkout"), Some("subthread"));
+        assert_eq!(here("/work/parent/checkout/src"), Some("subthread"));
+        assert_eq!(here("/work/parent/checkout-new"), Some("parent"));
+        assert_eq!(here("/work/parent-new"), None);
+    }
+
     #[tokio::test]
     async fn goal_command_updates_the_current_answer_without_sending_another_message() {
         let thread = SessionId::new();
@@ -1751,7 +1800,7 @@ mod tests {
         let goal = {
             let thread = thread.clone();
             let received = received.clone();
-            move |Path(id): Path<SessionId>, Json(goal): Json<Option<String>>| async move {
+            move |RoutePath(id): RoutePath<SessionId>, Json(goal): Json<Option<String>>| async move {
                 assert_eq!(id, thread);
                 received.lock().unwrap().push(goal);
                 StatusCode::NO_CONTENT
