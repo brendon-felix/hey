@@ -354,7 +354,9 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
     let mut draft = None;
     let thread = match (args.threads, args.resume) {
         (true, _) => {
-            let browsed = browser::threads::browse(&backend, None, &style).await?;
+            let browsed =
+                browser::threads::browse(&backend, None, &style, config.editor.outline_edit)
+                    .await?;
             draft = browsed.draft;
             match browsed.open {
                 Some(thread) => thread,

@@ -93,6 +93,22 @@ pub async fn confirm(ask: &Ask) -> Decision {
     }
 }
 
+/// Confirms a destructive edit; Enter defaults to keeping the response.
+pub async fn confirm_edit_latest(reason: &str) -> bool {
+    let answer = async {
+        Menu::open(
+            format!("{reason} Discard the response and edit the message?"),
+            vec![
+                "Keep the response".into(),
+                "Discard (files and other changes stay as they are)".into(),
+            ],
+        )?
+        .answer()
+        .await
+    };
+    matches!(answer.await, Ok(Answer::Picked(1)))
+}
+
 /// How a message typed during an answer should be sent: `Some(true)` to
 /// steer the answer, `Some(false)` to queue it for after; `None` when
 /// dismissed with Esc or Ctrl+C.

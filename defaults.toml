@@ -105,6 +105,8 @@ right_prompt = "short"
 # next tool result, "queue" sends it once the answer ends. Ctrl+Q always
 # queues and Ctrl+S always sends at once.
 send_while_answering = "ask"
+# Enter on a user message in the outline: "in_place" or "fork".
+outline_edit = "in_place"
 
 [sessions]
 # Where conversations are saved. Every answer is saved as it finishes;

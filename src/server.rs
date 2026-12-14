@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::{HEARTBEAT, Host, ThreadError};
 use crate::protocol::{
-    AgentId, ApprovalId, Ask, CallId, CallResult, Decision, Event, FollowerId, MACHINE_HEADER,
-    PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest, speaks_protocol,
+    AgentId, ApprovalId, Ask, CallId, CallResult, Decision, EditLatest, Event, FollowerId,
+    LatestEdit, MACHINE_HEADER, PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest,
+    speaks_protocol,
 };
 use crate::sessions::SessionId;
 use crate::steer::Steer;
@@ -61,6 +62,7 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .route("/v1/threads/{id}/fork", post(fork))
         .route("/v1/threads/{id}/fork-at", post(fork_at))
         .route("/v1/threads/{id}/rewind", post(rewind))
+        .route("/v1/threads/{id}/edit-latest", post(edit_latest))
         .route("/v1/threads/{id}/plan", put(plan))
         .route("/v1/threads/{id}/approvals/{approval}", post(answer))
         .route("/v1/threads/{id}/calls/{call}", post(finish))
@@ -463,6 +465,17 @@ async fn rewind(
         ThreadError::Other(_) => Failure(StatusCode::BAD_REQUEST, error.to_string()),
     })?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn edit_latest(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(request): Json<EditLatest>,
+) -> Reply<Json<LatestEdit>> {
+    host.edit_latest(&id, request)
+        .await
+        .map(Json)
+        .map_err(|error| Failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")))
 }
 
 async fn delete(State(host): State<Arc<Host>>, Path(id): Path<SessionId>) -> Reply<StatusCode> {

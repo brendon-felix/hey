@@ -115,6 +115,8 @@ pub enum Read {
     Paste,
     /// Ctrl+X: show the conversation as an outline, full-screen.
     Outline,
+    /// Ctrl+G: reopen the latest user message for editing.
+    EditLatest,
     /// Ctrl+C, with what was typed.
     Interrupted(String),
     /// Something outside the editor needs the terminal. What was typed
@@ -129,6 +131,7 @@ const NOW: &str = "now";
 const MANAGE: &str = "manage";
 const PASTE: &str = "paste";
 const OUTLINE: &str = "outline";
+const EDIT_LATEST: &str = "edit_latest";
 
 pub struct Editor {
     line_editor: Reedline,
@@ -271,6 +274,10 @@ impl Editor {
         erase(rows(line, render::terminal_width().max(1), 0));
     }
 
+    pub fn has_draft(&self) -> bool {
+        !self.line_editor.current_buffer_contents().is_empty()
+    }
+
     /// Types `text` at the cursor.
     pub fn type_text(&mut self, text: &str) {
         self.line_editor
@@ -299,6 +306,7 @@ impl Editor {
             MANAGE => return Read::Manage,
             PASTE => return Read::Paste,
             OUTLINE => return Read::Outline,
+            EDIT_LATEST => return Read::EditLatest,
             _ => return Read::Woken,
         };
         let typed = self.line_editor.current_buffer_contents().to_owned();
@@ -491,6 +499,7 @@ fn with_menu_bindings(mut keybindings: Keybindings) -> Keybindings {
         (KeyModifiers::ALT, KeyCode::Up, MANAGE),
         (KeyModifiers::CONTROL, KeyCode::Char('v'), PASTE),
         (KeyModifiers::CONTROL, KeyCode::Char('x'), OUTLINE),
+        (KeyModifiers::CONTROL, KeyCode::Char('g'), EDIT_LATEST),
     ] {
         keybindings.add_binding(
             modifiers,

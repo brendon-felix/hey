@@ -256,6 +256,10 @@ impl Permissions {
 pub trait Reporter: Send + Sync + 'static {
     fn emit(&self, event: Event) -> impl Future<Output = ()> + Send;
 
+    fn begin_tool(&self) -> bool {
+        true
+    }
+
     /// Waits for a client to decide `ask`.
     fn ask(&self, ask: Ask) -> impl Future<Output = Decision> + Send;
 
@@ -264,6 +268,10 @@ pub trait Reporter: Send + Sync + 'static {
 }
 
 impl Reporter for Run {
+    fn begin_tool(&self) -> bool {
+        self.begin_edit_sensitive_work()
+    }
+
     async fn emit(&self, event: Event) {
         Run::emit(self, event);
     }
@@ -274,6 +282,19 @@ impl Reporter for Run {
 
     async fn stop(&self) {
         Run::stop(self);
+    }
+}
+
+/// Claims tool work before any pre-tool hook can run. When a fresh answer
+/// is being discarded, even its first tool must not begin.
+pub struct ToolAdmission<R>(pub Arc<R>);
+
+impl<R: Reporter> AgentHook for ToolAdmission<R> {
+    async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        if event.tool_name().is_some() && !self.0.begin_tool() {
+            return DispatchAction::stop("The user discarded this answer.");
+        }
+        DispatchAction::proceed()
     }
 }
 

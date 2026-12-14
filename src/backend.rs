@@ -274,6 +274,17 @@ impl Backend {
         }
     }
 
+    pub async fn edit_latest(
+        &self,
+        id: &SessionId,
+        request: crate::protocol::EditLatest,
+    ) -> Result<crate::protocol::LatestEdit> {
+        match self {
+            Backend::Local(host) => host.edit_latest(id, request).await,
+            Backend::Remote(client, _) => client.edit_latest(id, request).await,
+        }
+    }
+
     /// False when the thread was not answering.
     pub async fn stop(&self, id: &SessionId) -> Result<bool> {
         match self {

@@ -351,6 +351,33 @@ pub struct Lent {
 #[serde(transparent)]
 pub struct RunId(pub u64);
 
+/// The exact response or saved revision the user agreed to discard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EditTarget {
+    Running {
+        run: RunId,
+    },
+    Saved {
+        count: usize,
+        last_message_at: Option<u64>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EditLatest {
+    pub target: Option<EditTarget>,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LatestEdit {
+    Confirm { target: EditTarget, reason: String },
+    Draft { text: String },
+    Unavailable { reason: String },
+}
+
 /// What a thread is doing, as the activity stream tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {

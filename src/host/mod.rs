@@ -43,8 +43,9 @@ use crate::permissions::Permissions;
 use crate::preamble::{Hosting, Setting};
 use crate::protocol::{
     Activities, Activity, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult,
-    ClientInfo, Decision, Defaults, Ending, Event, FollowerId, Logged, Machine, ModelInfo, Models,
-    Revision, RunId, RunRequest, Snapshot, Task, ThreadInfo, ThreadStatus, Tools, Undone,
+    ClientInfo, Decision, Defaults, EditLatest, EditTarget, Ending, Event, FollowerId, LatestEdit,
+    Logged, Machine, ModelInfo, Models, Revision, RunId, RunRequest, Snapshot, Task, ThreadInfo,
+    ThreadStatus, Tools, Undone,
 };
 use crate::render;
 use crate::results::ResultLimit;
@@ -61,6 +62,7 @@ use crate::transcript;
 use crate::wake::{self, Wake, Wakes};
 
 use conf::Conf;
+use run::Discard;
 pub use run::Run;
 
 pub type Events = BoxStream<'static, Logged>;
@@ -170,8 +172,9 @@ struct Answering {
 /// What `work` came to, unless `run` was stopped first.
 async fn until_stopped<T>(run: &Run, work: impl Future<Output = T>) -> Option<T> {
     tokio::select! {
-        done = work => Some(done),
+        biased;
         () = run.stopped() => None,
+        done = work => Some(done),
     }
 }
 
@@ -473,6 +476,75 @@ impl Host {
         Ok(())
     }
 
+    /// Reopens the latest prompt. The host checks age and tool admission
+    /// under the run's lock, and discards under the thread lock before a
+    /// different answer can start. Confirmation is for one specific target.
+    pub async fn edit_latest(&self, id: &SessionId, request: EditLatest) -> Result<LatestEdit> {
+        let same_target = |target| match request.target {
+            Some(expected) => expected == target,
+            None => !request.confirmed,
+        };
+        let changed = || LatestEdit::Unavailable {
+            reason: "The latest response changed; press Ctrl+G again to edit it.".into(),
+        };
+        let (done, text) = {
+            let mut threads = self.lock();
+            if let Some(run) = threads.get(id).and_then(|thread| thread.run.as_ref()) {
+                let target = EditTarget::Running { run: run.id() };
+                if !same_target(target) {
+                    return Ok(changed());
+                }
+                if !run.editable() {
+                    return Ok(LatestEdit::Unavailable {
+                        reason: "This run cannot be edited; wait for it to end.".into(),
+                    });
+                }
+                match run.discard(request.confirmed) {
+                    Discard::Accepted(done) => (done, run.prompt().to_owned()),
+                    Discard::Unavailable => return Ok(changed()),
+                    Discard::Confirm(reason) => {
+                        return Ok(LatestEdit::Confirm {
+                            target,
+                            reason: reason.into(),
+                        });
+                    }
+                }
+            } else {
+                let (messages, last_message_at) = self.sessions.timed_messages(id)?;
+                let target = EditTarget::Saved {
+                    count: messages.len(),
+                    last_message_at,
+                };
+                if !same_target(target) {
+                    return Ok(changed());
+                }
+                let Some((at, text)) = transcript::latest_prompt(&messages) else {
+                    return Ok(LatestEdit::Unavailable {
+                        reason: "No message to edit yet.".into(),
+                    });
+                };
+                if !request.confirmed && at + 1 < messages.len() {
+                    return Ok(LatestEdit::Confirm {
+                        target,
+                        reason: "The latest message already has a saved response.".into(),
+                    });
+                }
+                self.sessions.rewind(id, at)?;
+                if let Some(thread) = threads.get_mut(id) {
+                    thread.context = None;
+                    thread.ended = None;
+                }
+                self.wakes.forget(id);
+                // No saved answer is new after reopening its prompt.
+                let _ = self.sessions.mark(id, |mark| mark.unseen = false);
+                self.publish(&threads);
+                return Ok(LatestEdit::Draft { text });
+            }
+        };
+        done.await.context("answer ended without discarding it")??;
+        Ok(LatestEdit::Draft { text })
+    }
+
     /// Puts thread `id` in plan mode or takes it out, telling the run
     /// answering in it, if any.
     pub fn set_plan(&self, id: &SessionId, on: bool) {
@@ -673,6 +745,7 @@ impl Host {
                 basis.messages.len(),
                 asking,
             )
+            .with_task(request.task)
             .with_goal(request.goal.clone()),
         );
         if let Some(failure) = self.take_memory_failure() {
@@ -1399,6 +1472,10 @@ impl Host {
             .await
             .unwrap_or(Ending::Interrupted);
         run.close_steers();
+        if !run.seal_edit() {
+            self.end(&id, &run, Ending::Interrupted, None);
+            return;
+        }
         self.keep(&id, &run, &ending);
         // A restart cut the run off: the next host starts it again.
         if matches!(ending, Ending::Interrupted)
@@ -1578,11 +1655,19 @@ impl Host {
                 tracing::info!(thread = id.as_str(), run = ?run.id(), ?ending, "run ended")
             }
         }
-        let snapshot = self.sessions.timed_messages(id);
         // Under the lock, so `open` sees either the run or all it saved,
         // and the thread is marked before any client hears it ended.
         let mut threads = self.lock();
-        if let Err(error) = self.sessions.mark(id, |mark| mark.unseen = true) {
+        let discard = run.take_discard().map(|done| {
+            let result = self.sessions.rewind(id, run.history());
+            if result.is_ok() {
+                self.wakes.forget(id);
+            }
+            (done, result)
+        });
+        let discarded = discard.as_ref().is_some_and(|(_, result)| result.is_ok());
+        let snapshot = self.sessions.timed_messages(id);
+        if let Err(error) = self.sessions.mark(id, |mark| mark.unseen = !discarded) {
             tracing::warn!(
                 thread = id.as_str(),
                 error = format!("{error:#}"),
@@ -1611,13 +1696,16 @@ impl Host {
         }
         if let Some(thread) = threads.get_mut(id) {
             let ended = thread.run.take();
-            thread.ended = ended.map(|run| Ended {
+            thread.ended = ended.filter(|_| !discarded).map(|run| Ended {
                 run,
                 at: Instant::now(),
             });
             thread.context = context;
         }
         self.publish(&threads);
+        if let Some((done, result)) = discard {
+            let _ = done.send(result);
+        }
     }
 
     /// Saves what a run that did not answer said, which the agent leaves
@@ -1680,6 +1768,13 @@ impl Host {
             ..
         } = request;
         let scope = self.scope(id);
+        // These hooks can invoke arbitrary commands before tool admission.
+        let has_hooks = (run.history() == 0 && scope.has(HookEvent::SessionStart))
+            || scope.has(HookEvent::UserPromptSubmit)
+            || scope.has(HookEvent::PreCompact);
+        if has_hooks && !run.begin_edit_sensitive_work() {
+            return Ending::Interrupted;
+        }
         let mut added = Vec::new();
         if run.history() == 0 && scope.has(HookEvent::SessionStart) {
             let verdict = scope
@@ -1721,6 +1816,9 @@ impl Host {
                 Ending::Interrupted | Ending::Failed { .. } => Vec::new(),
             };
             if !waiting.is_empty() {
+                if !run.begin_edit_sensitive_work() {
+                    return Ending::Interrupted;
+                }
                 for steering in &waiting {
                     run.emit(Event::Steered {
                         prompt: steering.prompt.clone(),
@@ -1763,7 +1861,7 @@ impl Host {
         reply: &str,
         stops: &mut usize,
     ) -> Option<String> {
-        if !scope.has(HookEvent::Stop) {
+        if !scope.has(HookEvent::Stop) || !run.begin_edit_sensitive_work() {
             return None;
         }
         let fields = serde_json::json!({ "last_reply": reply, "stop_hook_active": *stops > 0 });

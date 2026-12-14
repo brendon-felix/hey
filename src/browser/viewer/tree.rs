@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::browser as screen;
+use crate::config::OutlineEdit;
 
 impl Viewer<'_> {
     /// Handles a key; `Some` closes the viewer. The keys follow Zed's project
@@ -21,9 +22,6 @@ impl Viewer<'_> {
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SUPER);
         self.note = None;
-        if let Some(asking) = self.asking_user.take() {
-            return self.answer(asking, key).await;
-        }
         if let Some(pending) = self.pending.take() {
             match (pending, key.code) {
                 ('z', KeyCode::Char('o' | 'l')) => self.open_selected(false),
@@ -88,11 +86,16 @@ impl Viewer<'_> {
             KeyCode::Char(' ') | KeyCode::Tab => self.toggle(),
             KeyCode::Char('{' | '[' | 'p') => self.jump_prompt(false),
             KeyCode::Char('}' | ']' | 'n') => self.jump_prompt(true),
-            KeyCode::Char('i') => self.ask_edit(),
+            KeyCode::Char('i') => return self.edit_prompt(self.outline_edit).await,
+            KeyCode::Char('r') if self.selected_prompt().is_some() => {
+                return self.edit_prompt(OutlineEdit::InPlace).await;
+            }
             KeyCode::Char('F') => return self.fork_here().await,
             KeyCode::Enter => match self.selected_agent() {
                 Some(agent) => self.open_agent(agent).await,
-                None if self.selected_prompt().is_some() => self.ask_edit(),
+                None if self.selected_prompt().is_some() => {
+                    return self.edit_prompt(self.outline_edit).await;
+                }
                 None => self.toggle(),
             },
             KeyCode::Char('e') => self.open_selected(true),
@@ -502,34 +505,24 @@ impl Viewer<'_> {
         Some((entry.at()?, entry.prompt()?.to_owned()))
     }
 
-    /// Asks how to edit the selected prompt.
-    fn ask_edit(&mut self) {
-        if self.pages.len() > 1 {
-            self.note = Some(Note::said("go back to the thread to edit its messages"));
-            return;
-        }
-        match self.selected_prompt() {
-            Some((at, text)) => self.asking_user = Some(Asking::Edit { at, text }),
-            None => {
-                let why = match self.run.is_some() {
-                    true => {
-                        "select a message you sent; the one being answered can be edited once its answer ends"
-                    }
-                    false => "select a message you sent to edit it: { and } move between them",
-                };
-                self.note = Some(Note::said(why));
-            }
-        }
-    }
-
-    /// Acts on the key that answers `asking`.
-    async fn answer(&mut self, asking: Asking, key: KeyEvent) -> Option<Closed> {
-        let Asking::Edit { at, text } = asking;
-        let result = match key.code {
+    /// Edits the selected prompt in this thread or in a fork.
+    async fn edit_prompt(&mut self, how: OutlineEdit) -> Option<Closed> {
+        let Some((at, text)) = self.selected_prompt() else {
+            let why = if self.pages.len() > 1 {
+                "go back to the thread to edit its messages"
+            } else if self.run.is_some() {
+                "select a saved message; Ctrl+G edits the latest from the input"
+            } else {
+                "select a message you sent to edit it: { and } move between them"
+            };
+            self.note = Some(Note::said(why));
+            return None;
+        };
+        let result = match how {
             // Nothing comes before the first message: a fork of it is a new thread.
-            KeyCode::Char('f' | 'F') if at == 0 => Ok(SessionId::new()),
-            KeyCode::Char('f' | 'F') => self.backend.fork_at(&self.thread, at).await,
-            KeyCode::Char('r' | 'R' | 'e' | 'E') => {
+            OutlineEdit::Fork if at == 0 => Ok(SessionId::new()),
+            OutlineEdit::Fork => self.backend.fork_at(&self.thread, at).await,
+            OutlineEdit::InPlace => {
                 if self.run.is_some() {
                     self.note = Some(Note::said(
                         "the thread is answering: stop it or fork instead",
@@ -541,7 +534,6 @@ impl Viewer<'_> {
                     .await
                     .map(|()| self.thread.clone())
             }
-            _ => return None,
         };
         match result {
             Ok(thread) => Some(Closed::Continue {
@@ -563,6 +555,9 @@ impl Viewer<'_> {
             self.note = Some(Note::said("go back to the thread to fork it"));
             return None;
         }
+        if self.selected_prompt().is_some() {
+            return self.edit_prompt(OutlineEdit::Fork).await;
+        }
         let (item, _) = self.position()?;
         let node = self.layout.items[item].node;
         let last = match (node, &self.layout.items[item].response) {
@@ -570,13 +565,6 @@ impl Viewer<'_> {
             _ => node.entry(),
         };
         let page = self.page();
-        let prompt = match node {
-            Node::Entry(at) => page
-                .transcript
-                .get(at)
-                .and_then(|entry| entry.prompt().map(str::to_owned)),
-            Node::Response(_) => None,
-        };
         let at = (node.entry()..=last)
             .rev()
             .find_map(|at| page.transcript.get(at).and_then(|entry| entry.at()));
@@ -586,10 +574,7 @@ impl Viewer<'_> {
             ));
             return None;
         };
-        let keep = match &prompt {
-            Some(_) => at,
-            None => transcript::fork_point(&page.messages, at),
-        };
+        let keep = transcript::fork_point(&page.messages, at);
         if keep == 0 {
             self.note = Some(Note::said(
                 "nothing comes before the first message: edit it to start over",
@@ -599,7 +584,7 @@ impl Viewer<'_> {
         match self.backend.fork_at(&self.thread, keep).await {
             Ok(thread) => Some(Closed::Continue {
                 thread,
-                draft: prompt,
+                draft: None,
             }),
             Err(error) => {
                 self.note = Some(Note::failed(error));
@@ -814,10 +799,6 @@ impl Viewer<'_> {
     }
 
     fn footer(&mut self, width: usize) -> String {
-        if let Some(Asking::Edit { .. }) = &self.asking_user {
-            let keys = " Edit this message: f in a fork, keeping this thread · r here, dropping what follows (files stay as they are) · esc cancel";
-            return screen::footer(None, keys, width);
-        }
         if let Some(pending) = self.pending {
             let keys = match pending {
                 'z' => {
@@ -842,7 +823,10 @@ impl Viewer<'_> {
             keys.push("⏎ open subagent");
         }
         if prompt {
-            keys.push("⏎ edit");
+            keys.push(match self.outline_edit {
+                OutlineEdit::InPlace => "⏎ edit here",
+                OutlineEdit::Fork => "⏎ edit in fork · r edit here",
+            });
         }
         if thread {
             keys.push("F fork");

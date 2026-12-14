@@ -340,6 +340,16 @@ impl Client {
         .await
     }
 
+    pub async fn edit_latest(
+        &self,
+        id: &SessionId,
+        request: crate::protocol::EditLatest,
+    ) -> Result<crate::protocol::LatestEdit> {
+        let path = format!("v1/threads/{}/edit-latest", id.as_str());
+        self.json(self.http.post(self.url(&path)?).json(&request))
+            .await
+    }
+
     pub async fn stop(&self, id: &SessionId) -> Result<bool> {
         let path = format!("v1/threads/{}/run", id.as_str());
         self.done(self.http.delete(self.url(&path)?), StatusCode::NOT_FOUND)

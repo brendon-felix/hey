@@ -258,8 +258,10 @@ pub fn builder<R: Reporter>(
     let builder = AgentBuilder::new(model.inner.clone())
         .record_content_telemetry(crate::log::content())
         .tool_server_handle(server);
+    // Guard before hooks that can have effects of their own.
+    let builder = builder.add_hook(crate::permissions::ToolAdmission(reporter.clone()));
     // Before the approval, so a call a hook blocks is never asked about.
-    let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter.clone()));
+    let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter));
     let builder = match hooks {
         Some(hooks) => builder.add_hook(hooks.with_routes(routes)),
         None => builder,

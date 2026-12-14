@@ -26,6 +26,19 @@ fn starts_turn(message: &Message) -> bool {
     }
 }
 
+/// The latest ordinary user prompt, not a summary, wake, or message
+/// embedded in a tool result (cutting there would orphan the tool call).
+pub fn latest_prompt(messages: &[Message]) -> Option<(usize, String)> {
+    messages.iter().enumerate().rev().find_map(|(at, message)| {
+        if !starts_turn(message) {
+            return None;
+        }
+        let (speaker, text) = said(message)?;
+        let text = text.join("\n");
+        (speaker == Speaker::User && !crate::wake::is_prompt(&text)).then_some((at, text))
+    })
+}
+
 /// Where to start showing `messages` so about `keep` of the latest show,
 /// without cutting a turn in the middle: the turn start at or before
 /// `messages.len() - keep`, or the first after it when that turn is far
@@ -349,6 +362,26 @@ mod tests {
         assert_eq!(fork_point(&messages, 3), 4);
         assert_eq!(fork_point(&messages, 0), 1);
         assert_eq!(fork_point(&messages, 4), 5);
+    }
+
+    #[test]
+    fn latest_prompt_skips_the_response_and_tool_results() {
+        let messages = [
+            Message::user("earlier prompt"),
+            Message::assistant("earlier answer"),
+            Message::user("correct this\non two lines"),
+            Message::tool_result(
+                CallId::from_wire("1"),
+                ToolName::new("read").unwrap(),
+                "file contents",
+            ),
+            Message::assistant("latest answer"),
+        ];
+        assert_eq!(
+            latest_prompt(&messages),
+            Some((2, "correct this\non two lines".into()))
+        );
+        assert_eq!(latest_prompt(&messages[3..]), None);
     }
 
     #[test]

@@ -317,6 +317,14 @@ impl Follow {
         }
     }
 
+    pub fn run_id(&self) -> Option<RunId> {
+        self.seen.run
+    }
+
+    pub fn discard_display(&mut self) {
+        self.stream.finish();
+    }
+
     pub fn stopping(&self) -> bool {
         self.stopping
     }

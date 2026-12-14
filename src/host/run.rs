@@ -12,13 +12,14 @@ use rig_agent::agent::MultiTurnStreamItem;
 use rig_core::completion::Usage;
 use rig_core::message::AssistantContent;
 use rig_core::streaming::{Item, PartKind, StreamEvent};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use super::record::Record;
 use crate::compaction;
 use crate::protocol::{
     AgentId, ApprovalId, Ask, Call, CallId, CallResult, Decision, Event, FollowerId, Logged, RunId,
-    Running,
+    Running, Task,
 };
 use crate::steer::{self, Steering, Waiting};
 
@@ -30,6 +31,7 @@ pub struct Run {
     id: RunId,
     started: Instant,
     prompt: String,
+    task: Task,
     /// The model answering, as `vendor/model`.
     model: String,
     /// How many messages the thread held when the run began.
@@ -45,7 +47,8 @@ pub struct Run {
     approvals: Mutex<HashMap<ApprovalId, oneshot::Sender<Decision>>>,
     calls: Mutex<Calls>,
     next_id: AtomicU64,
-    stop: Notify,
+    stop: CancellationToken,
+    edit: Mutex<Edit>,
     /// What the run said, for when it ends without saving it.
     record: Record,
     /// Called when whether the run waits for a client changes.
@@ -53,6 +56,24 @@ pub struct Run {
     /// How long a call for a machine no client follows waits for one, for a
     /// run the host started as a client was only just connecting.
     patience: std::sync::OnceLock<Duration>,
+}
+
+/// Tool admission and quick discard share a lock: a tool cannot slip in
+/// after the host decided that the answer was still safe to discard.
+#[derive(Default)]
+struct Edit {
+    worked: bool,
+    sealed: bool,
+    discarding: bool,
+    discard: Option<oneshot::Sender<anyhow::Result<()>>>,
+}
+
+const QUICK_EDIT_WINDOW: Duration = Duration::from_secs(10);
+
+pub enum Discard {
+    Accepted(oneshot::Receiver<anyhow::Result<()>>),
+    Confirm(&'static str),
+    Unavailable,
 }
 
 /// The tool calls clients run, and the clients that can: under one lock,
@@ -101,6 +122,7 @@ impl Run {
             id,
             started: Instant::now(),
             prompt,
+            task: Task::Answer,
             model,
             history,
             steers: Mutex::default(),
@@ -110,7 +132,8 @@ impl Run {
             approvals: Mutex::default(),
             calls: Mutex::default(),
             next_id: AtomicU64::new(0),
-            stop: Notify::new(),
+            stop: CancellationToken::new(),
+            edit: Mutex::default(),
             record: Record::default(),
             asking_changed: Box::new(asking_changed),
             patience: std::sync::OnceLock::new(),
@@ -155,6 +178,15 @@ impl Run {
         machines.sort();
         machines.dedup();
         machines
+    }
+
+    pub fn with_task(mut self, task: Task) -> Self {
+        self.task = task;
+        self
+    }
+
+    pub fn editable(&self) -> bool {
+        self.task == Task::Answer && !crate::wake::is_prompt(&self.prompt)
     }
 
     pub fn running(&self) -> Running {
@@ -343,12 +375,57 @@ impl Run {
             .is_some_and(|pending| pending.done.send(result).is_ok())
     }
 
+    /// Marks work that may have effects outside the transcript. False if a
+    /// discard has already been accepted and no more work should start.
+    pub fn begin_edit_sensitive_work(&self) -> bool {
+        let mut edit = lock(&self.edit);
+        if edit.discarding {
+            return false;
+        }
+        edit.worked = true;
+        true
+    }
+
+    pub fn discard(&self, confirmed: bool) -> Discard {
+        let mut edit = lock(&self.edit);
+        if edit.sealed || edit.discarding {
+            return Discard::Unavailable;
+        }
+        if !confirmed {
+            if edit.worked {
+                return Discard::Confirm(
+                    "The answer has started tool or hook work, or taken a follow-up message.",
+                );
+            }
+            if self.started.elapsed() >= QUICK_EDIT_WINDOW {
+                return Discard::Confirm("The answer has been running for at least 10 seconds.");
+            }
+        }
+        let (done, result) = oneshot::channel();
+        edit.discarding = true;
+        edit.discard = Some(done);
+        self.stop();
+        Discard::Accepted(result)
+    }
+
+    /// Once the answer finishes, no discard may race saving a compaction
+    /// that changes the message index where this answer started.
+    pub fn seal_edit(&self) -> bool {
+        let mut edit = lock(&self.edit);
+        edit.sealed = true;
+        !edit.discarding
+    }
+
+    pub fn take_discard(&self) -> Option<oneshot::Sender<anyhow::Result<()>>> {
+        lock(&self.edit).discard.take()
+    }
+
     pub fn stop(&self) {
-        self.stop.notify_one();
+        self.stop.cancel();
     }
 
     pub async fn stopped(&self) {
-        self.stop.notified().await;
+        self.stop.cancelled().await;
     }
 
     /// The events after the first `after`, then each as it happens, until
@@ -593,7 +670,7 @@ fn tokens(usage: &Usage) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt};
 
     use super::*;
     use crate::protocol::Ending;
@@ -616,6 +693,39 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn quick_edit_stops_the_run_and_prevents_new_tool_work() {
+        let run = Run::new("typo".into(), "test/model".into(), 0, || {});
+        let Discard::Accepted(done) = run.discard(false) else {
+            panic!("a fresh response should not need confirmation");
+        };
+        run.stopped().await;
+        assert!(run.stopped().now_or_never().is_some());
+        assert!(!run.begin_edit_sensitive_work());
+        assert!(!run.seal_edit());
+        assert!(matches!(run.discard(true), Discard::Unavailable));
+        run.take_discard().unwrap().send(Ok(())).unwrap();
+        done.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn edit_confirmation_checks_elapsed_time_and_tool_admission() {
+        let mut old = Run::new("typo".into(), "test/model".into(), 0, || {});
+        old.started -= QUICK_EDIT_WINDOW;
+        assert!(
+            matches!(old.discard(false), Discard::Confirm(reason) if reason.contains("10 seconds"))
+        );
+        assert!(matches!(old.discard(true), Discard::Accepted(_)));
+
+        let worked = Run::new("typo".into(), "test/model".into(), 0, || {});
+        assert!(worked.begin_edit_sensitive_work());
+        assert!(
+            matches!(worked.discard(false), Discard::Confirm(reason) if reason.contains("tool"))
+        );
+        assert!(worked.seal_edit());
+        assert!(matches!(worked.discard(true), Discard::Unavailable));
     }
 
     #[tokio::test]

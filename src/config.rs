@@ -377,6 +377,16 @@ pub struct Editor {
     pub history_size: usize,
     pub right_prompt: RightPrompt,
     pub send_while_answering: WhileAnswering,
+    pub outline_edit: OutlineEdit,
+}
+
+/// How the outline edits a selected user message.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineEdit {
+    #[default]
+    InPlace,
+    Fork,
 }
 
 /// What Enter does with a message typed while an answer is in progress.
@@ -397,6 +407,7 @@ impl Default for Editor {
             history_size: 1000,
             right_prompt: RightPrompt::Short,
             send_while_answering: WhileAnswering::Ask,
+            outline_edit: OutlineEdit::default(),
         }
     }
 }
@@ -1039,6 +1050,14 @@ mod tests {
     }
 
     #[test]
+    fn outline_edits_in_place_unless_configured_to_fork() {
+        let defaults: Config = toml::from_str("").unwrap();
+        let fork: Config = toml::from_str("[editor]\noutline_edit = 'fork'").unwrap();
+        assert_eq!(defaults.editor.outline_edit, OutlineEdit::InPlace);
+        assert_eq!(fork.editor.outline_edit, OutlineEdit::Fork);
+    }
+
+    #[test]
     fn documented_defaults_match_the_code() {
         let documented: Config = toml::from_str(include_str!("../defaults.toml")).unwrap();
         let built_in = Config::default();
@@ -1063,6 +1082,7 @@ mod tests {
             documented.editor.send_while_answering,
             built_in.editor.send_while_answering
         );
+        assert_eq!(documented.editor.outline_edit, built_in.editor.outline_edit);
         assert_eq!(documented.memory.enabled, built_in.memory.enabled);
         assert_eq!(documented.memory.recall, built_in.memory.recall);
         assert_eq!(

@@ -65,13 +65,6 @@ pub enum Closed {
     },
 }
 
-/// What the viewer asks before it acts.
-enum Asking {
-    /// Whether editing the message `at`, which said `text`, forks the
-    /// thread or takes this one back to it.
-    Edit { at: usize, text: String },
-}
-
 /// Shows `thread`, titled `title`, full-screen until closed: opened on its
 /// subagent `agent` if named, its latest prompt if editing, and otherwise
 /// on the latest turn's activity when there is any.
@@ -82,9 +75,10 @@ pub async fn view(
     agent: Option<AgentId>,
     edit: bool,
     style: &Style,
+    outline_edit: crate::config::OutlineEdit,
 ) -> Result<Closed> {
     super::ensure_terminal("the conversation viewer")?;
-    let mut viewer = Viewer::new(backend, thread, title, style, false).await?;
+    let mut viewer = Viewer::new(backend, thread, title, style, false, outline_edit).await?;
     if let Some(agent) = agent {
         viewer.open_agent(agent).await;
     }
@@ -102,8 +96,9 @@ pub(super) async fn show(
     title: &str,
     style: &Style,
     input: &mut EventStream,
+    outline_edit: crate::config::OutlineEdit,
 ) -> Result<Closed> {
-    let mut viewer = Viewer::new(backend, thread, title, style, true).await?;
+    let mut viewer = Viewer::new(backend, thread, title, style, true, outline_edit).await?;
     viewer.run(input).await
 }
 
@@ -131,8 +126,7 @@ struct Viewer<'a> {
     layout: Layout,
     layout_page: usize,
     painted: Vec<String>,
-    /// A question waiting for its key.
-    asking_user: Option<Asking>,
+    outline_edit: crate::config::OutlineEdit,
     /// Opened to pick a prompt to edit: the first draw selects the latest.
     editing: bool,
     /// The direct outline opens the latest activity once replay reaches it.
@@ -327,6 +321,7 @@ impl<'a> Viewer<'a> {
         title: &str,
         style: &Style,
         openable: bool,
+        outline_edit: crate::config::OutlineEdit,
     ) -> Result<Self> {
         let mut activity = backend.activity().await.ok();
         let baseline = match &mut activity {
@@ -358,7 +353,7 @@ impl<'a> Viewer<'a> {
             layout: Layout::default(),
             layout_page: 0,
             painted: Vec::new(),
-            asking_user: None,
+            outline_edit,
             editing: false,
             focusing_activity: false,
             pending: None,

@@ -30,7 +30,8 @@ use crate::permissions::Permission;
 use crate::program_status::Reporter;
 use crate::projects::Project;
 use crate::protocol::{
-    AgentId, ApprovalId, Ask, ClientAction, ModelInfo, RunId, RunOptions, RunRequest, Snapshot,
+    AgentId, ApprovalId, Ask, ClientAction, EditLatest, EditTarget, LatestEdit, ModelInfo, RunId,
+    RunOptions, RunRequest, Snapshot,
 };
 use crate::render::{self, Reply, Style, Theme, palette, screen, snailprint};
 use crate::sessions::SessionId;
@@ -62,6 +63,7 @@ struct Session {
     window: Option<u32>,
     style: Style,
     while_answering: crate::config::WhileAnswering,
+    outline_edit: crate::config::OutlineEdit,
     greetings: bool,
     /// Where settings changed here are saved.
     config_file: Option<PathBuf>,
@@ -187,6 +189,7 @@ impl Repl {
             window: setup.model.context_window,
             style: setup.style,
             while_answering: setup.editor.send_while_answering,
+            outline_edit: setup.editor.outline_edit,
             greetings: setup.greetings,
             config_file: setup.config_file,
             status,
@@ -320,6 +323,7 @@ impl Session {
             | Read::Manage
             | Read::Paste
             | Read::Outline
+            | Read::EditLatest
             | Read::Woken => {}
         }
         (editor, read)
@@ -356,6 +360,13 @@ impl Session {
             Read::Now(typed) => return self.input(&typed, Way::Now, editor).await,
             Read::Outline => {
                 if let Err(error) = self.view(None).await {
+                    render::error(&format!("{error:#}"));
+                }
+            }
+            Read::EditLatest => {
+                editor.erase_prompt();
+                screen::direct();
+                if let Err(error) = self.edit_latest(editor).await {
                     render::error(&format!("{error:#}"));
                 }
             }
@@ -514,6 +525,63 @@ impl Session {
         if !typed.trim().is_empty() {
             self.returned.push(typed);
         }
+    }
+
+    /// Ctrl+G: discard the latest response and reopen its prompt, after
+    /// confirmation if the host says the response is no longer fresh.
+    async fn edit_latest(&mut self, editor: &Editor) -> Result<()> {
+        if editor.has_draft() || !self.returned.is_empty() {
+            render::notice("clear or save your current draft before editing the latest message");
+            return Ok(());
+        }
+        let run = self
+            .current
+            .as_ref()
+            .and_then(|current| current.follow.run_id());
+        let mut result = self
+            .backend
+            .edit_latest(
+                &self.thread,
+                EditLatest {
+                    target: run.map(|run| EditTarget::Running { run }),
+                    confirmed: false,
+                },
+            )
+            .await?;
+        if let LatestEdit::Confirm { target, reason } = result {
+            if !ui::confirm_edit_latest(&reason).await {
+                return Ok(());
+            }
+            result = self
+                .backend
+                .edit_latest(
+                    &self.thread,
+                    EditLatest {
+                        target: Some(target),
+                        confirmed: true,
+                    },
+                )
+                .await?;
+        }
+        match result {
+            LatestEdit::Draft { text } => {
+                if let Some(current) = &mut self.current {
+                    current.follow.discard_display();
+                    if let Some(run) = current.follow.run_id() {
+                        self.shown = Some(run);
+                    }
+                }
+                self.asking = None;
+                // Keep queued messages separate from the prompt being edited.
+                let queued = self.outbox.take();
+                self.continue_in(self.thread.clone(), Some(text)).await;
+                self.outbox.set_queued(queued);
+            }
+            LatestEdit::Unavailable { reason } | LatestEdit::Confirm { reason, .. } => {
+                render::notice(&reason);
+            }
+        }
+        Ok(())
     }
 
     /// The run followed ended with `outcome`: the next queued message is
@@ -957,8 +1025,13 @@ impl Session {
     /// Lists the host's conversations to open one, and leaves this one if
     /// it was deleted there.
     async fn browse(&mut self) -> Result<()> {
-        let browsed =
-            browser::threads::browse(&self.backend, Some(&self.thread), &self.style).await?;
+        let browsed = browser::threads::browse(
+            &self.backend,
+            Some(&self.thread),
+            &self.style,
+            self.outline_edit,
+        )
+        .await?;
         match browsed.open {
             Some(thread) if browsed.draft.is_some() || thread == self.thread => {
                 self.continue_in(thread, browsed.draft).await
@@ -1064,6 +1137,7 @@ impl Session {
             agent,
             edit,
             &self.style,
+            self.outline_edit,
         )
         .await?;
         self.indexed = None;
@@ -1728,6 +1802,10 @@ fn help() {
         (
             "Ctrl+X",
             "outline: the conversation full-screen, to fold, edit and fork",
+        ),
+        (
+            "Ctrl+G",
+            "edit the latest message in place, discarding its response",
         ),
         ("Ctrl+C", "stop a running answer, or exit"),
         ("Ctrl+D", "exit"),

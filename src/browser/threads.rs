@@ -42,11 +42,13 @@ pub async fn browse(
     backend: &Backend,
     current: Option<&SessionId>,
     style: &Style,
+    outline_edit: crate::config::OutlineEdit,
 ) -> Result<Browsed> {
     super::ensure_terminal("the conversation list")?;
     let mut browser = Browser {
         backend,
         style,
+        outline_edit,
         current: current.cloned(),
         threads: backend.threads().await?,
         archived: false,
@@ -65,6 +67,7 @@ pub async fn browse(
 struct Browser<'a> {
     backend: &'a Backend,
     style: &'a Style,
+    outline_edit: crate::config::OutlineEdit,
     current: Option<SessionId>,
     threads: Vec<ThreadInfo>,
     /// Whether the archived threads are shown, rather than the rest.
@@ -137,7 +140,15 @@ impl Browser<'_> {
     /// Shows `thread` in the viewer, back here once it closes.
     async fn view(&mut self, thread: &SessionId, input: &mut EventStream) -> Closed {
         let title = self.title(thread);
-        let closed = viewer::show(self.backend, thread, &title, self.style, input).await;
+        let closed = viewer::show(
+            self.backend,
+            thread,
+            &title,
+            self.style,
+            input,
+            self.outline_edit,
+        )
+        .await;
         self.refresh().await;
         closed.unwrap_or_else(|error| {
             self.fail(error);

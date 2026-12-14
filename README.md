@@ -232,6 +232,7 @@ work in one-shot messages too: `hey review @src/main.rs`.
 | Alt+Up | Manage waiting messages: reorder, edit, remove |
 | Ctrl+V | Attach the clipboard's image, as a mention of it saved in hey's cache |
 | Ctrl+X | Outline the conversation full-screen, and close it again; see [The outline](#the-outline) |
+| Ctrl+G | Edit the latest message in place, discarding its response |
 | Ctrl+C | Stop a running answer, or exit |
 | Ctrl+D | Exit |
 
@@ -313,12 +314,17 @@ the id Tab completes or part of its label. The host keeps subagents' conversatio
 restarts. What opens or closes keeps the selection where it is on screen, and what opens below
 scrolls into view, its top first when it is taller than the screen.
 
-From the outline you can also edit a message you sent, or fork the conversation at any point:
-Enter on your message asks whether to edit it in a fork, leaving this conversation as it is, or
-here, dropping what followed (it stays in the conversation's log). Either way you are back at
-the prompt with the message to change and send. `F` forks at the selection: before a message
-you sent, putting it in the prompt, or after anything else. `/edit` opens the outline on your
-latest message. Files are never changed back; `/undo` does that.
+**Ctrl+G** at an empty prompt reopens your latest message without entering the outline.
+If the answer is under 10 seconds old and hasn't started tool or hook work, hey stops it and
+puts your original message back in the input immediately. Otherwise, hey asks before discarding
+an in-progress or saved response. Files and other side effects are not undone.
+
+To edit an earlier message, select it in the outline and press Enter. This edits in place by
+default, dropping what followed from the conversation (it stays in the log). Set
+`[editor] outline_edit = "fork"` to make Enter edit in a fork instead. `F` always forks at the
+selection: before a message you sent, putting it in the prompt, or after anything else. `r`
+always edits the selected prompt in place. `/edit` opens the outline on your latest message.
+Files are never changed back; `/undo` can restore checkpointed changes.
 
 | Keys | Action |
 | --- | --- |
@@ -333,6 +339,7 @@ latest message. Files are never changed back; `/undo` does that.
 | `{` `}`, `[` `]` | Previous or next message you sent |
 | Enter | On your message, edit it; on a subagent, open its conversation; else open or close |
 | `F` | Fork here |
+| `r` | Edit the selected message in place |
 | `gg` `G`, Home End | First; the end, following what is added |
 | PgUp PgDn, `b` `f`, Ctrl+U Ctrl+D, Ctrl+Y Ctrl+E | Scroll; the mouse wheel and trackpad scroll too |
 | `zz` `zt` `zb` | Put the selection in the middle, at the top or at the bottom |
