@@ -16,8 +16,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - A host and its clients announce a protocol version (`x-hey-protocol`) and
   refuse one that differs, with a message saying which side to update.
   Peers from 0.4 and before announce none and are still accepted.
-- CI on Linux, macOS and Windows (fmt, clippy, tests, audit), and tagged
-  releases attach binaries.
+- Removed GitHub Actions. Run checks locally; tags no longer build and
+  attach release binaries automatically.
 - Fixed every clippy warning; `cargo clippy -- -D warnings` is clean.
 - Added SECURITY.md, CONTRIBUTING.md and STABILITY.md.
 - Show the full, wrapped plan before asking for approval in the terminal.

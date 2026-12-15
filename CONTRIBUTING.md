@@ -1,7 +1,8 @@
 # Contributing
 
-1. `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must
-   pass; CI runs them on Linux, macOS and Windows.
+1. Before pushing, run these checks locally: `cargo fmt --check`,
+   `cargo build --locked`, `cargo test --locked`, and
+   `cargo clippy --locked --all-targets -- -D warnings`.
 2. Add a test for what you change. Prefer unit tests next to the code.
 3. Keep commits small, with a message in the style of `git log`: a lowercase
    sentence saying what changes and why.

@@ -29,9 +29,8 @@ in an earlier minor release where that is possible.
 
 ## Supported platforms
 
-Linux, macOS and Windows on x86_64 and aarch64, built and tested in CI on the
-latest stable Rust. Windows runs built-in tools through PowerShell or cmd and
-has had the least use.
+Linux, macOS and Windows on x86_64 and aarch64, using the latest stable Rust.
+Windows runs built-in tools through PowerShell or cmd and has had the least use.
 
 ## Known packaging caveat
 
