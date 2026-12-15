@@ -19,7 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
 const PREFIX: &str = r"\\.\pipe\hey-local-";
 
@@ -61,7 +61,10 @@ pub(super) fn detach(command: &mut Command) -> io::Result<()> {
             }
         }
     }
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    // A private, hidden console keeps this worker independent of the caller's
+    // terminal and lets ordinary tool children inherit a console without
+    // Windows allocating a visible one for each child.
+    command.creation_flags(crate::sh::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     Ok(())
 }
 
