@@ -10,11 +10,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
 const PREFIX: &str = r"\\.\pipe\hey-local-";
@@ -41,8 +45,24 @@ pub(super) fn read_endpoint(path: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(endpoint.pipe.into()))
 }
 
-pub(super) fn detach(command: &mut Command) {
+pub(super) fn detach(command: &mut Command) -> io::Result<()> {
+    // CreateProcess inherits more than the explicitly redirected child stdio.
+    // If a script captured our output, an extra copy in the detached worker
+    // would keep that script waiting for EOF even after this process exits.
+    // SAFETY: these are borrowed standard handles; we only change inheritance
+    // on pipes, and do not close them or change I/O in this process.
+    unsafe {
+        for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(stream);
+            if GetFileType(handle) == FILE_TYPE_PIPE
+                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    Ok(())
 }
 
 pub(super) struct Listener {

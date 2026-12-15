@@ -182,7 +182,8 @@ pub async fn connect(config: &Config, config_path: Option<&Path>) -> Result<Clie
         .stdout(log.try_clone()?)
         .stderr(log);
     #[cfg(windows)]
-    pipe::detach(&mut launch);
+    pipe::detach(&mut launch)
+        .context("cannot detach the local hey worker from its standard pipes")?;
     // SAFETY: the only operation after fork is the async-signal-safe setsid.
     #[cfg(unix)]
     unsafe {
