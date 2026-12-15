@@ -412,13 +412,15 @@ hey --json what changed today? | jq -r 'select(.event == "text") | .text'
 
 ### Local background work
 
-On macOS and Linux, hey automatically starts a local worker when no remote is selected.
-It uses a private Unix socket, not a network listener, and continues answering after the
-REPL closes. `/threads` or `hey --threads` shows running, waiting and completed threads;
+On macOS, Linux, and Windows, hey automatically starts a local worker when no remote is
+selected. It uses a private Unix socket or an owner-only Windows named pipe, not a network
+listener, and continues answering after the terminal closes. `/threads` or `hey --threads`
+with the same config shows running, waiting and completed threads;
 open a running thread to follow it or answer any pending approval. Ctrl+C while following
 an answer still stops the answer explicitly.
 
-For cron, launchd, or an unattended dotfiles hook, submit a prompt without waiting for its reply:
+For cron, launchd, Windows Task Scheduler, or an unattended dotfiles hook, submit a prompt
+without waiting for its reply:
 
 ```sh
 hey --local --background 'Review the latest test failures and summarize them.'
@@ -440,8 +442,8 @@ is a remote. The worker inherits the environment of the command that first start
 sure scheduled invocations can access your provider credentials. `hey --stop-local` shuts down
 the worker; interrupted answers resume when hey next starts it. Alternate configurations sharing
 a `sessions.dir` use the same conversation store and cannot run separate hosts over it; set a
-distinct `sessions.dir` for independent profiles. Windows still uses an in-process local agent;
-background submission there requires a remote host.
+distinct `sessions.dir` for independent profiles. Keep that directory private to your OS
+account. Stop the worker and launch hey again after changing its configuration or environment.
 
 ### Compaction
 

@@ -37,7 +37,7 @@ pub struct Opened {
 /// remote host, which this machine runs tool calls for.
 #[derive(Clone)]
 pub enum Backend {
-    #[cfg_attr(unix, allow(dead_code))] // the fallback on platforms without a worker
+    #[cfg_attr(any(unix, windows), allow(dead_code))] // fallback on platforms without a worker
     Local(Arc<Host>),
     /// An independent host: a local worker has no need to borrow tools.
     Connected(Client, Option<Arc<Workbench>>),

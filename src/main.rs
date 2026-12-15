@@ -24,7 +24,7 @@ mod hooks;
 mod host;
 mod instructions;
 mod lenient;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod local_worker;
 mod log;
 mod mcp;
@@ -260,7 +260,7 @@ async fn shutdown() -> Result<()> {
 
 async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
     if args.local_worker || args.stop_local {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             if args.stop_local {
                 local_worker::stop(&config).await?;
@@ -269,7 +269,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         anyhow::bail!("the local background worker is not supported on this platform");
     }
     if let Some(login) = args.login {
@@ -279,7 +279,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args.serve {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let _lock = local_worker::lock_host(&config)?;
         let hosting = Hosting::Served {
             listen: config.server.listen,
@@ -495,7 +495,7 @@ async fn latest(backend: &Backend) -> Result<SessionId> {
 async fn connect(
     remote: Option<&str>,
     config: &Config,
-    #[cfg_attr(not(unix), allow(unused_variables))] config_path: Option<&std::path::Path>,
+    config_path: Option<&std::path::Path>,
 ) -> Result<Backend> {
     match remote {
         Some(name) => {
@@ -513,14 +513,17 @@ async fn connect(
             }
             Ok(Backend::Connected(client, Some(Arc::new(workbench))))
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         None => Ok(Backend::Connected(
             local_worker::connect(config, config_path).await?,
             None,
         )),
-        #[cfg(not(unix))]
-        None => Ok(Backend::Local(Arc::new(
-            Host::new(config, Hosting::Local).await?,
-        ))),
+        #[cfg(not(any(unix, windows)))]
+        None => {
+            let _ = config_path;
+            Ok(Backend::Local(Arc::new(
+                Host::new(config, Hosting::Local).await?,
+            )))
+        }
     }
 }

@@ -43,14 +43,17 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .context("the server stopped")
 }
 
-#[cfg(unix)]
-pub async fn local(
-    listener: tokio::net::UnixListener,
+#[cfg(any(unix, windows))]
+pub async fn local<L: axum::serve::Listener>(
+    listener: L,
     host: Arc<Host>,
     profile: Option<String>,
     stop: Arc<tokio::sync::Notify>,
-) -> Result<()> {
-    // The socket lives in a private directory. No bearer token or TCP listener.
+) -> Result<()>
+where
+    L::Addr: std::fmt::Debug,
+{
+    // The local transport is accessible only to the owner's account.
     let app = routes()
         .route("/v1/local", get(move || async move { Json(profile) }))
         .route(

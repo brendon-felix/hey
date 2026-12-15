@@ -23,10 +23,10 @@ const DEFAULTS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/default
 #[derive(Debug, Clone, Copy)]
 pub enum Hosting {
     /// In the user's own `hey`, on their machine.
-    #[cfg_attr(unix, allow(dead_code))]
+    #[cfg_attr(any(unix, windows), allow(dead_code))]
     Local,
     /// A detached worker on the user's own machine.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     Background,
     /// Behind `hey --serve`, for clients on other machines.
     Served { listen: SocketAddr },

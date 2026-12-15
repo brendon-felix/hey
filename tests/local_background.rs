@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,58 +15,117 @@ use tokio::sync::Notify;
 struct Store(PathBuf);
 
 impl Store {
-    fn command(&self, cwd: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hey"));
+    fn new() -> Self {
+        // Unix socket paths have a small length limit; don't use a long TMPDIR.
+        #[cfg(unix)]
+        let tmp = PathBuf::from("/tmp");
+        #[cfg(windows)]
+        let tmp = std::env::temp_dir();
+        let root = tmp.join(format!("hey-bg-{:x}", getrandom::u64().unwrap()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn process(&self, cwd: &Path) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hey"));
         command
-            .args(["--config"])
+            .arg("--config")
             .arg(self.0.join("hey.toml"))
             .current_dir(cwd)
+            .env("HEY_TEST_ROOT", &self.0)
+            .env("HEY_LOG", "off")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env_remove("OLLAMA_API_KEY")
+            .stdin(Stdio::null());
+        #[cfg(unix)]
+        command
             .env("HOME", &self.0)
             .env("XDG_DATA_HOME", self.0.join("data"))
-            .env("XDG_CACHE_HOME", self.0.join("cache"))
-            .env("HEY_LOG", "off")
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
+            .env("XDG_CACHE_HOME", self.0.join("cache"));
+        command
+    }
+
+    fn command(&self, cwd: &Path) -> Command {
+        let mut command = Command::from(self.process(cwd));
+        command.kill_on_drop(true);
         command
     }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
-        let _ = std::process::Command::new(env!("CARGO_BIN_EXE_hey"))
-            .args(["--stop-local", "--config"])
-            .arg(self.0.join("hey.toml"))
-            .env("HOME", &self.0)
-            .env("XDG_DATA_HOME", self.0.join("data"))
-            .env("XDG_CACHE_HOME", self.0.join("cache"))
-            .output();
+        let _ = self.process(&self.0).arg("--stop-local").output();
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[cfg(unix)]
+const WORKER_ENDPOINT: &str = "agent.sock";
+#[cfg(windows)]
+const WORKER_ENDPOINT: &str = "endpoint.json";
+
+fn worker_client(endpoint: &Path) -> reqwest::Client {
+    let http = reqwest::Client::builder().no_proxy();
+    #[cfg(unix)]
+    let http = http.unix_socket(endpoint);
+    #[cfg(windows)]
+    let http = {
+        #[derive(serde::Deserialize)]
+        struct Endpoint {
+            pipe: String,
+        }
+        let endpoint: Endpoint = serde_json::from_slice(&fs::read(endpoint).unwrap()).unwrap();
+        http.windows_named_pipe(endpoint.pipe)
+    };
+    http.build().unwrap()
+}
+
+fn has_submitter_preamble(body: &Value) -> bool {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["role"] == "system")
+        .flat_map(|message| {
+            let content = &message["content"];
+            content.as_str().into_iter().chain(
+                content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str()),
+            )
+        })
+        .filter_map(|text| text.split_once("Your tools act on it, from "))
+        .filter_map(|(_, text)| text.split_once(". That is the user's working directory"))
+        .any(|(cwd, _)| Path::new(cwd).ends_with("submitter"))
 }
 
 #[tokio::test]
 async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
     let run = async {
-        let root = Store(Path::new("/tmp").join(format!("hey-bg-{:x}", getrandom::u64().unwrap())));
-        fs::create_dir(&root.0).unwrap();
+        let root = Store::new();
         let first = root.0.join("first");
-        let hook = root.0.join("hook");
+        let submitter = root.0.join("submitter");
         fs::create_dir(&first).unwrap();
-        fs::create_dir(&hook).unwrap();
+        fs::create_dir(&submitter).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let finish = Arc::new(Notify::new());
         let resume = finish.clone();
         let seen = Arc::new(AtomicBool::new(false));
-        let saw_hook = seen.clone();
-        let hook = hook.canonicalize().unwrap();
-        let hook_path = hook.display().to_string();
+        let saw_context = seen.clone();
+        #[cfg(unix)]
+        let hook_context = format!("hook in {}", submitter.canonicalize().unwrap().display());
         let model = Router::new().fallback(post(move |uri: axum::http::Uri, Json(body): Json<Value>| async move {
             assert!(uri.path().ends_with("/chat/completions"), "unexpected provider request: {uri}");
             if body["stream"] == true && body.to_string().contains("scheduled check") {
-                // The worker started in `first`; the hook and tool context
-                // must still come from the submitter's working directory.
-                saw_hook.store(body.to_string().contains(&format!("hook in {hook_path}")), Ordering::SeqCst);
+                // The worker started in `first`, but the run must use the
+                // submitter's directory. The preamble check needs no shell.
+                let correct_cwd = has_submitter_preamble(&body);
+                #[cfg(unix)]
+                let correct_cwd = correct_cwd && body.to_string().contains(&hook_context);
+                saw_context.store(correct_cwd, Ordering::SeqCst);
                 resume.notified().await;
             }
             if body["stream"] != true {
@@ -81,13 +140,11 @@ async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
         }));
         let provider = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
         let sessions = root.0.join("sessions");
-        fs::write(
-            root.0.join("hey.toml"),
-            format!(
-                r#"
+        let config = format!(
+            r#"
 model = "ollama/test"
 [sessions]
-dir = {sessions:?}
+dir = "$HEY_TEST_ROOT/sessions"
 markdown = false
 [providers.ollama]
 base_url = {url:?}
@@ -95,12 +152,21 @@ base_url = {url:?}
 enabled = false
 [checkpoints]
 enabled = false
-[[hooks.UserPromptSubmit]]
-command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
+[log]
+dir = "$HEY_TEST_ROOT/logs"
+[shared]
+dir = "$HEY_TEST_ROOT/shared"
+[sync]
+dir = "$HEY_TEST_ROOT/sync"
 "#
-            ),
-        )
-        .unwrap();
+        );
+        #[cfg(unix)]
+        let config = config
+            + r#"
+[[hooks.UserPromptSubmit]]
+command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
+"#;
+        fs::write(root.0.join("hey.toml"), config).unwrap();
 
         let warm = root
             .command(&first)
@@ -114,7 +180,7 @@ command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
             String::from_utf8_lossy(&warm.stderr)
         );
         let submitted = root
-            .command(&hook)
+            .command(&submitter)
             .args(["--local", "--background", "scheduled check"])
             .output()
             .await
@@ -135,11 +201,8 @@ command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
                 .contains("another hey host is already using this conversation store")
         );
 
-        let http = reqwest::Client::builder()
-            .unix_socket(sessions.join(".worker/agent.sock"))
-            .no_proxy()
-            .build()
-            .unwrap();
+        let endpoint = sessions.join(".worker").join(WORKER_ENDPOINT);
+        let http = worker_client(&endpoint);
         let threads: Value = http
             .get("http://localhost/v1/threads")
             .send()
@@ -169,7 +232,10 @@ command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
         let snapshot: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
         assert_eq!(snapshot["running"]["prompt"], "scheduled check");
         assert!(events.contains("finished after detach"), "{events}");
-        assert!(seen.load(Ordering::SeqCst));
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the provider did not see the submitter's working directory"
+        );
 
         let stopped = root
             .command(&first)
@@ -182,7 +248,7 @@ command = '''printf '{{"additional_context":"hook in %s"}}' "$PWD"'''
             "{}",
             String::from_utf8_lossy(&stopped.stderr)
         );
-        assert!(!sessions.join(".worker/agent.sock").exists());
+        assert!(!endpoint.exists(), "worker endpoint remains after shutdown");
         provider.abort();
     };
     tokio::time::timeout(Duration::from_secs(30), run)

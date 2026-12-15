@@ -1,8 +1,10 @@
-//! One detached host per conversation store, reached over a private Unix socket.
+//! One detached host per conversation store, reached over a private local endpoint.
 
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,11 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+#[cfg(unix)]
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep};
 
 use crate::{client::Client, config::Config, host::Host, preamble::Hosting, server};
+
+#[cfg(windows)]
+#[path = "local_worker_pipe.rs"]
+mod pipe;
 
 struct Store {
     root: PathBuf,
@@ -46,8 +53,9 @@ impl Store {
         }
     }
 
+    #[cfg(unix)]
     fn prepare(&self) -> Result<()> {
-        match DirBuilder::new().mode(0o700).create(&self.private) {
+        match fs::DirBuilder::new().mode(0o700).create(&self.private) {
             Ok(()) => (),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
             Err(error) => return Err(error.into()),
@@ -63,8 +71,47 @@ impl Store {
         Ok(())
     }
 
-    fn socket(&self) -> PathBuf {
-        self.private.join("agent.sock")
+    #[cfg(windows)]
+    fn prepare(&self) -> Result<()> {
+        fs::create_dir_all(&self.private)?;
+        let meta = fs::symlink_metadata(&self.private)?;
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        anyhow::ensure!(
+            meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "{} must be a regular directory, not a reparse point",
+            self.private.display()
+        );
+        Ok(())
+    }
+
+    fn endpoint_file(&self) -> PathBuf {
+        self.private.join(if cfg!(windows) {
+            "endpoint.json"
+        } else {
+            "agent.sock"
+        })
+    }
+
+    fn client(&self, config: &Config) -> Result<Option<Client>> {
+        #[cfg(unix)]
+        let endpoint = self.endpoint_file();
+        #[cfg(windows)]
+        let Some(endpoint) = pipe::read_endpoint(&self.endpoint_file())? else {
+            return Ok(None);
+        };
+        Ok(Some(Client::local(&endpoint, config)?))
+    }
+
+    async fn ready(&self, config: &Config) -> Result<Option<Client>> {
+        let Some(client) = self.client(config)? else {
+            return Ok(None);
+        };
+        let Some(actual) = client.local_profile().await? else {
+            return Ok(None);
+        };
+        verify_profile(actual, config)?;
+        Ok(Some(client))
     }
 }
 
@@ -99,9 +146,7 @@ fn verify_profile(actual: Option<String>, config: &Config) -> Result<()> {
 pub async fn connect(config: &Config, config_path: Option<&Path>) -> Result<Client> {
     let store = Store::new(config)?;
     store.prepare()?;
-    let client = Client::local(&store.socket(), config)?;
-    if let Some(actual) = client.local_profile().await? {
-        verify_profile(actual, config)?;
+    if let Some(client) = store.ready(config).await? {
         return Ok(client);
     }
 
@@ -136,7 +181,10 @@ pub async fn connect(config: &Config, config_path: Option<&Path>) -> Result<Clie
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    #[cfg(windows)]
+    pipe::detach(&mut launch);
     // SAFETY: the only operation after fork is the async-signal-safe setsid.
+    #[cfg(unix)]
     unsafe {
         launch.pre_exec(|| {
             if libc::setsid() == -1 {
@@ -150,8 +198,7 @@ pub async fn connect(config: &Config, config_path: Option<&Path>) -> Result<Clie
         .context("cannot launch the local hey worker")?;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(actual) = client.local_profile().await? {
-            verify_profile(actual, config)?;
+        if let Some(client) = store.ready(config).await? {
             return Ok(client);
         }
         if Instant::now() >= deadline {
@@ -171,9 +218,12 @@ pub async fn stop(config: &Config) -> Result<()> {
         return Ok(());
     }
     store.prepare()?;
-    let client = Client::local(&store.socket(), config)?;
+    let client = store
+        .ready(config)
+        .await?
+        .context("no local worker is ready for this store")?;
     client.stop_local().await?;
-    // Wait until checkpoints and run recovery are written and the socket is removed.
+    // Wait until checkpoints and run recovery are written and the endpoint is removed.
     let deadline = Instant::now() + Duration::from_secs(25);
     while store.lock()?.is_none() {
         if Instant::now() >= deadline {
@@ -190,15 +240,18 @@ pub async fn run(config: &Config) -> Result<()> {
         return Ok(());
     };
     store.prepare()?;
-    let socket = store.socket();
-    match fs::remove_file(&socket) {
+    let endpoint = store.endpoint_file();
+    match fs::remove_file(&endpoint) {
         Ok(()) => (),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
     let host = Arc::new(Host::new(config, Hosting::Background).await?);
-    let listener = UnixListener::bind(&socket)
-        .with_context(|| format!("cannot bind local worker socket {}", socket.display()))?;
+    #[cfg(unix)]
+    let listener = UnixListener::bind(&endpoint)
+        .with_context(|| format!("cannot bind local worker socket {}", endpoint.display()))?;
+    #[cfg(windows)]
+    let listener = pipe::Listener::publish(&endpoint)?;
     // Keep the worker alive without a terminal, with the same recovery as --serve.
     tokio::spawn({
         let host = host.clone();
@@ -220,6 +273,6 @@ pub async fn run(config: &Config) -> Result<()> {
         }
         stopped = stopping => stopped,
     };
-    fs::remove_file(&socket)?;
+    fs::remove_file(&endpoint)?;
     served
 }

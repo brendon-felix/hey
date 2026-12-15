@@ -124,13 +124,17 @@ impl Client {
         }
     }
 
-    #[cfg(unix)]
-    pub fn local(socket: &std::path::Path, config: &config::Config) -> Result<Self> {
+    #[cfg(any(unix, windows))]
+    pub fn local(endpoint: &std::path::Path, config: &config::Config) -> Result<Self> {
         let base = Url::parse("http://localhost/")?;
         let mut headers = header::HeaderMap::new();
         headers.insert(PROTOCOL_HEADER, PROTOCOL_VERSION.into());
-        let http = reqwest::Client::builder()
-            .unix_socket(socket)
+        let http = reqwest::Client::builder();
+        #[cfg(unix)]
+        let http = http.unix_socket(endpoint);
+        #[cfg(windows)]
+        let http = http.windows_named_pipe(endpoint.as_os_str());
+        let http = http
             .no_proxy()
             .connect_timeout(Duration::from_secs(2))
             .default_headers(headers)
@@ -155,7 +159,7 @@ impl Client {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub async fn local_profile(&self) -> Result<Option<Option<String>>> {
         let response = match self
             .get("v1/local")?
@@ -170,7 +174,7 @@ impl Client {
         Ok(Some(self.check(response).await?.json().await?))
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub async fn stop_local(&self) -> Result<()> {
         self.ok(self
             .http

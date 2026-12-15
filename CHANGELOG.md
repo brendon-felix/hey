@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Keep local Windows runs alive after the terminal closes using a detached
+  worker and a private named pipe. `--background` also works locally on Windows.
 - Let agents send selective native alerts with `desktop_notify`, even without an
   open terminal on the desktop running the tool. Automatic answer-completion
   notifications are now opt-in; approval notifications are unchanged.
