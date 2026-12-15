@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Launch Windows stdio MCP servers without opening terminal windows.
 - Keep local Windows runs alive after the terminal closes using a detached
   worker and a private named pipe. `--background` also works locally on Windows.
 - Let agents send selective native alerts with `desktop_notify`, even without an

@@ -93,6 +93,10 @@ async fn open(config: &McpServer, lifecycle: ClientLifecycleMode) -> Result<McpC
             // run without also killing the server.
             #[cfg(unix)]
             command.process_group(0);
+            // A detached Windows worker has no console; don't let each stdio
+            // server allocate a visible Windows Terminal window of its own.
+            #[cfg(windows)]
+            command.creation_flags(crate::sh::CREATE_NO_WINDOW);
             // A server's logs would interleave with the conversation.
             let (transport, _) = TokioChildProcess::builder(command)
                 .stderr(Stdio::null())
