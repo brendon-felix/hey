@@ -497,6 +497,13 @@ impl Projects {
         for (machine, path) in &project.locations {
             text.push_str(&format!("- on `{machine}`: {path}\n"));
         }
+        if host == client && at(host).is_some() {
+            text.push_str(&format!(
+                "The agent is running locally in this checkout. `{TOOL}` reports its registered \
+                 locations and status. Follow the `{SKILL}` skill when syncing copies.\n"
+            ));
+            return Some(text);
+        }
         match (at(host), project.host_copy) {
             (Some(path), _) => text.push_str(&format!(
                 "It is on this host too, so work in {path} by default, and keep the copies alike \
@@ -566,12 +573,13 @@ pub fn install_skill() {
 /* ----------------------------------- git ---------------------------------- */
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .ok()?;
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::sh::CREATE_NO_WINDOW);
+    }
+    let output = command.arg("-C").arg(dir).args(args).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (output.status.success() && !text.is_empty()).then_some(text)
 }

@@ -109,6 +109,18 @@ async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
         let submitter = root.0.join("submitter");
         fs::create_dir(&first).unwrap();
         fs::create_dir(&submitter).unwrap();
+        let repo = format!("fixture-{:x}", getrandom::u64().unwrap());
+        let submitter = submitter.join(&repo).join("submitter");
+        fs::create_dir_all(&submitter).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(submitter.parent().unwrap())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let project_note = format!("The user is working in the project `{repo}`.");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let finish = Arc::new(Notify::new());
@@ -122,7 +134,7 @@ async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
             if body["stream"] == true && body.to_string().contains("scheduled check") {
                 // The worker started in `first`, but the run must use the
                 // submitter's directory. The preamble check needs no shell.
-                let correct_cwd = has_submitter_preamble(&body);
+                let correct_cwd = has_submitter_preamble(&body) && body.to_string().contains(&project_note);
                 #[cfg(unix)]
                 let correct_cwd = correct_cwd && body.to_string().contains(&hook_context);
                 saw_context.store(correct_cwd, Ordering::SeqCst);
@@ -179,6 +191,27 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
             "{}",
             String::from_utf8_lossy(&warm.stderr)
         );
+        let endpoint = sessions.join(".worker").join(WORKER_ENDPOINT);
+        let http = worker_client(&endpoint);
+        let project: Option<String> = http
+            .post("http://localhost/v1/local/project")
+            .json(&submitter)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(project.as_deref(), Some(repo.as_str()));
+        // Forget the prompt registration so the headless run has to register it again.
+        http.delete(format!("http://localhost/v1/projects/{repo}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
         let submitted = root
             .command(&submitter)
             .args(["--local", "--background", "scheduled check"])
@@ -201,8 +234,6 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
                 .contains("another hey host is already using this conversation store")
         );
 
-        let endpoint = sessions.join(".worker").join(WORKER_ENDPOINT);
-        let http = worker_client(&endpoint);
         let threads: Value = http
             .get("http://localhost/v1/threads")
             .send()
@@ -234,8 +265,14 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
         assert!(events.contains("finished after detach"), "{events}");
         assert!(
             seen.load(Ordering::SeqCst),
-            "the provider did not see the submitter's working directory"
+            "the provider did not see the submitter's working directory and project"
         );
+        http.delete(format!("http://localhost/v1/projects/{repo}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
 
         let stopped = root
             .command(&first)

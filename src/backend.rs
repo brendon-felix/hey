@@ -384,6 +384,18 @@ impl Backend {
         }
     }
 
+    /// Register the current directory only when the agent runs on this machine.
+    pub async fn local_project(&self, dir: &std::path::Path) -> Result<Option<String>> {
+        match self {
+            Backend::Local(host) => {
+                let (host, dir) = (host.clone(), dir.to_owned());
+                Ok(tokio::task::spawn_blocking(move || host.local_project(&dir)).await?)
+            }
+            Backend::Connected(client, _) if client.is_local() => client.local_project(dir).await,
+            Backend::Connected(..) => Ok(None),
+        }
+    }
+
     /// Every project the host knows, by name.
     pub async fn projects(
         &self,

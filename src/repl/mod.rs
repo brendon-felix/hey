@@ -266,6 +266,16 @@ impl Session {
         match self.indexed {
             None if !self.index_tried => {
                 self.index_tried = true;
+                if self.backend.remote().is_none()
+                    && let Ok(cwd) = std::env::current_dir()
+                    && let Ok(Ok(Some(name))) = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        self.backend.local_project(&cwd),
+                    )
+                    .await
+                {
+                    editor.set_project(Some(&name));
+                }
                 if tokio::time::timeout(FIRST_INDEX, self.refresh_index(editor))
                     .await
                     .is_err()
@@ -854,9 +864,11 @@ impl Session {
             return;
         }
         let project = async {
+            let Ok(cwd) = std::env::current_dir() else {
+                return;
+            };
             if let Ok(Ok(projects)) =
                 tokio::time::timeout(FIRST_INDEX, self.backend.projects()).await
-                && let Ok(cwd) = std::env::current_dir()
             {
                 editor.set_project(project_in(&projects, &crate::toolbox::machine_name(), &cwd));
             }

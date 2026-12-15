@@ -1094,6 +1094,18 @@ impl Host {
         }
     }
 
+    /// Register the actual repository on this machine, without adopting a copy.
+    pub fn local_project(&self, dir: &std::path::Path) -> Option<String> {
+        if !dir.is_absolute() {
+            return None;
+        }
+        let info = crate::projects::detect(dir)?;
+        self.projects
+            .observe(&self.name, &info)
+            .inspect_err(|error| tracing::warn!(%error, "cannot register local project"))
+            .ok()
+    }
+
     /// Every project the host knows, by name.
     pub fn projects(&self) -> std::collections::BTreeMap<String, crate::projects::Project> {
         self.projects.all()
@@ -1231,16 +1243,21 @@ impl Host {
             None,
             thread.permissions.clone(),
         );
-        let current = request
+        let remote_client = request
             .client
             .as_ref()
-            .filter(|client| client.lent.is_some())
-            .and_then(|client| {
-                let machine = client.lent.as_ref()?.machine.clone();
-                let info = client.project.as_ref()?;
-                let name = self.projects.observe(&machine, info).ok()?;
-                Some((name, machine))
-            });
+            .and_then(|client| Some((&client.lent.as_ref()?.machine, client.project.as_ref()?)));
+        let current = if let Some((machine, info)) = remote_client {
+            self.projects
+                .observe(machine, info)
+                .ok()
+                .map(|name| (name, machine.clone()))
+        } else if !matches!(self.hosting, Hosting::Served { .. }) {
+            self.local_project(&agent::working_directory())
+                .map(|name| (name, self.name.clone()))
+        } else {
+            None
+        };
         if let Some((name, _)) = &current
             && let Some(project) = self.projects.get(name)
         {
@@ -1300,7 +1317,11 @@ impl Host {
                 projects: self.projects.clone(),
                 run: run.clone(),
                 host: self.name.clone(),
-                client: current.as_ref().map(|(_, machine)| machine.clone()),
+                client: request
+                    .client
+                    .as_ref()
+                    .and_then(|client| client.lent.as_ref())
+                    .map(|lent| lent.machine.clone()),
                 client_project: request
                     .client
                     .as_ref()

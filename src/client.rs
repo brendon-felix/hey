@@ -184,6 +184,16 @@ impl Client {
             .map(drop)
     }
 
+    pub async fn local_project(&self, dir: &std::path::Path) -> Result<Option<String>> {
+        let response = self
+            .send(self.http.post(self.url("v1/local/project")?).json(dir))
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None); // an older worker
+        }
+        Ok(self.check(response).await?.json().await?)
+    }
+
     pub fn is_local(&self) -> bool {
         self.local
     }

@@ -56,6 +56,7 @@ where
     // The local transport is accessible only to the owner's account.
     let app = routes()
         .route("/v1/local", get(move || async move { Json(profile) }))
+        .route("/v1/local/project", post(local_project))
         .route(
             "/v1/local/stop",
             post(move || async move {
@@ -68,6 +69,19 @@ where
     axum::serve(listener, app)
         .await
         .context("the local worker stopped")
+}
+
+#[cfg(any(unix, windows))]
+async fn local_project(
+    State(host): State<Arc<Host>>,
+    Json(dir): Json<std::path::PathBuf>,
+) -> Json<Option<String>> {
+    Json(
+        tokio::task::spawn_blocking(move || host.local_project(&dir))
+            .await
+            .ok()
+            .flatten(),
+    )
 }
 
 fn routes() -> Router<Arc<Host>> {
