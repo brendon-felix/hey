@@ -58,13 +58,34 @@ fn powershell() -> Option<std::path::PathBuf> {
             let seven = var("ProgramFiles").map(|dir| dir.join(r"PowerShell\7\pwsh.exe"));
             let system = var("SystemRoot")
                 .map(|dir| dir.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-            which::which("pwsh")
-                .ok()
+            // Store execution aliases may launch PowerShell through a broker,
+            // outside the worker's hidden console. Use a real executable.
+            let on_path = |name| which::which(name).ok().filter(|path| !store_alias(path));
+            on_path("pwsh")
                 .or_else(|| seven.filter(|path| path.is_file()))
-                .or_else(|| which::which("powershell").ok())
                 .or_else(|| system.filter(|path| path.is_file()))
+                .or_else(|| on_path("powershell"))
         })
         .clone()
+}
+
+#[cfg(windows)]
+fn store_alias(path: &std::path::Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn skips_store_aliases_but_not_regular_powershell_installs() {
+    use std::path::Path;
+
+    assert!(store_alias(Path::new(
+        r"C:\Users\me\AppData\Local\Microsoft\WINDOWSAPPS\pwsh.exe"
+    )));
+    assert!(!store_alias(Path::new(
+        r"C:\Program Files\PowerShell\7\pwsh.exe"
+    )));
 }
 
 #[cfg(all(test, not(windows)))]
