@@ -5,6 +5,9 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Let agents send selective native alerts with `desktop_notify`, even without an
+  open terminal on the desktop running the tool. Automatic answer-completion
+  notifications are now opt-in; approval notifications are unchanged.
 - Keep local runs alive after the REPL closes on macOS and Linux. Submit work
   from scripts and scheduled hooks with `--background`, and reopen it in `--threads`.
 - A host and its clients announce a protocol version (`x-hey-protocol`) and

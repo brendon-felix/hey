@@ -182,10 +182,21 @@ to set its machine's clipboard (OSC 52), which most modern terminals do.
 
 ### Notifications
 
-When an answer took longer than `[display] notify_after_secs` (30), or a tool call waits for
-approval, hey rings the terminal's bell and asks it for a desktop notification (OSC 9, or OSC 777
-in VTE terminals, foot and urxvt; wrapped for tmux). The terminal following the conversation
-sends it, so with a remote host or over SSH it reaches the machine you sit at.
+Use the `desktop_notify` built-in to ask hey to alert you only when something needs attention.
+For example: “Check the registry and notify me only if it went stale or recovered. Keep details in
+this thread.” The tool takes a short `title` and `message`. It submits a native desktop alert, not
+terminal output, so a terminal doesn't need to be open on the machine running the tool. A remote
+agent can target your machine by name while its hey client is following the run; it can't notify
+that machine once the client disconnects. The target needs a desktop notification session, and
+OS notification settings still apply. Keep notification text suitable for a lock screen.
+
+The tool follows normal tool permissions. To enable it for unattended work with the default
+confirmation policy, set `desktop_notify = "allow"` under `[tools.permissions]`.
+
+Answers don't notify on completion by default. To opt in, set `[display] notify_after_secs` to a
+positive number. Approval requests still ring the terminal's bell and ask it for a desktop
+notification (OSC 9, or OSC 777 in VTE terminals, foot and urxvt; wrapped for tmux). These terminal
+notifications are separate from `desktop_notify`.
 
 hey also reports turn status using the [OSC 7501 Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status).
 Run `hey` directly in a [Paneflow](https://paneflow.dev/docs/reference/program-status) pane to see

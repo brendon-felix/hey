@@ -337,7 +337,7 @@ impl Default for Display {
             tool_output: Output::Hidden,
             subagent_output: Output::Preview,
             preview_after_secs: 5,
-            notify_after_secs: 30,
+            notify_after_secs: 0,
         }
     }
 }

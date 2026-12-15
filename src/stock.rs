@@ -17,8 +17,8 @@ use crate::route::{ARG, Routes, Target};
 
 pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same operation on the same machine. \
     Use `tool_search` and `mcp_call` for capabilities not in your direct toolbox. \
-    Deferred built-ins cover file moves and deletion, background processes, terminal tables and clipboard, \
-    plans and todos, memory, and conversation and subagent management.";
+    Deferred built-ins cover file moves and deletion, background processes, desktop notifications, \
+    terminal tables and clipboard, plans and todos, memory, and conversation and subagent management.";
 
 const DIRECT: &[&str] = &[
     "read",
@@ -386,6 +386,22 @@ mod tests {
             .await
             .unwrap();
         assert!(output.as_json().is_none());
+    }
+
+    #[tokio::test]
+    async fn desktop_notification_is_discoverable_outside_plan_mode() {
+        let permissions = Arc::new(Permissions::default());
+        let stock = tools(
+            vec![crate::toolbox::dynamic(crate::notify_tool::Notify)],
+            permissions.clone(),
+            Arc::default(),
+        );
+        let search = stock.iter().find(|t| t.name().as_str() == SEARCH).unwrap();
+        let query = json!({"query": "desktop_notify", "server": BUILTIN});
+        let output = search.run(query.clone()).await.unwrap();
+        assert_eq!(output.as_json().unwrap()[0]["tool"], "desktop_notify");
+        permissions.set_planning(true);
+        assert!(search.run(query).await.unwrap().as_json().is_none());
     }
 
     #[tokio::test]

@@ -301,7 +301,9 @@ impl Setting<'_> {
                               questions, so decide sensibly."
                 .into(),
             Surface::Background => "This prompt was submitted in the background. The user can \
-                                    open the thread later to read the reply or answer approvals."
+                                    open the thread later to read the reply or answer approvals. \
+                                    For an alert the user asked for, use the `desktop_notify` \
+                                    built-in if available; do not notify for routine results."
                 .into(),
             Surface::Thread => "Another conversation's agent started this run by sending you \
                                 a message with `thread_message`; no user is reading as you \

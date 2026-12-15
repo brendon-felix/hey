@@ -81,12 +81,10 @@ subagent_output = "preview"
 # delayed. With tool_output = "preview", slow result-only calls show a box
 # when their output arrives.
 preview_after_secs = 5
-# Once an answer took longer than this many seconds, or whenever a tool call
-# waits for approval, ring the terminal's bell and ask it for a desktop
-# notification (OSC 9, or OSC 777 in VTE terminals, foot and urxvt). The
-# terminal following the conversation sends it, so it reaches your machine
-# with a remote host and over SSH. 0 notifies only of approvals.
-notify_after_secs = 30
+# Opt in to a terminal bell and desktop notification after answers that
+# run this many seconds. 0 disables automatic completion notifications.
+# Approval notifications and explicit desktop_notify calls are unaffected.
+notify_after_secs = 0
 
 [editor]
 # "emacs", "vi" or "helix".
