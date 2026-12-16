@@ -5,7 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
-- On Android, show terminal-style command output and syntax-highlighted file change previews. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.
+- On Android, show terminal-style command output and syntax-highlighted file change previews. A small bottom-sheet icon marks summaries that open details. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.
 - On Android, show expandable response activity, a dedicated plan review sheet, and distinct thread status colors. Give the connection a second to recover on wake before showing a warning.
 - Add an experimental native Android client for following and continuing shared threads and answering in-app requests over private HTTPS.
 - Add opt-in `push_notify` alerts through ntfy that work without a connected hey client.
