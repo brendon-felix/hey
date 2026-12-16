@@ -150,15 +150,12 @@ private fun HeyApp(model: HeyModel) {
             }
         }
     }
-    if (settings) AlertDialog(
-        onDismissRequest = { settings = false },
-        title = { Text("Server connection") },
-        text = { Text(state.host.orEmpty()) },
-        confirmButton = { TextButton(onClick = { settings = false }) { Text("Done") } },
-        dismissButton = {
-            TextButton(onClick = { settings = false; model.disconnect() }) { Text("Forget server") }
-        },
-    )
+    if (settings) {
+        ServerDetails(state.host.orEmpty(), model, dismiss = { settings = false }, forget = {
+            settings = false
+            model.disconnect()
+        })
+    }
 }
 
 @Composable

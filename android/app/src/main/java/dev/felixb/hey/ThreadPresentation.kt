@@ -30,6 +30,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -117,6 +118,36 @@ internal fun ActivitySummary(activity: ResponseActivity, modifier: Modifier = Mo
             }
         }
     }
+}
+
+@Composable
+internal fun ServerDetails(address: String, model: HeyModel, dismiss: () -> Unit, forget: () -> Unit) {
+    val default by produceState("Checking…", address, model) {
+        val configured = model.defaultModel()
+        value = when {
+            configured == null -> "Unavailable right now"
+            configured.startsWith("copilot/") -> "GitHub Copilot · ${configured.substringAfter('/')}"
+            else -> configured
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Server connection") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column {
+                    Text("Default model", style = MaterialTheme.typography.labelLarge)
+                    Text(default, style = MaterialTheme.typography.bodyLarge)
+                }
+                Column {
+                    Text("Network address", style = MaterialTheme.typography.labelLarge)
+                    SelectionContainer { Text(address, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = forget) { Text("Forget server") } },
+    )
 }
 
 @Composable

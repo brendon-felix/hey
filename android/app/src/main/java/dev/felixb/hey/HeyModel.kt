@@ -225,6 +225,12 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    suspend fun defaultModel(): String? = try {
+        api?.defaults()?.text("model")
+    } catch (_: IOException) {
+        null
+    }
+
     fun setPlanning(thread: String, on: Boolean) {
         val client = api ?: return
         val now = mutable.value
