@@ -18,16 +18,19 @@ internal sealed interface ReplySection {
         val result: String? = null,
         val streamed: String = "",
         val failed: Boolean = false,
+        val workingDirectory: String? = null,
     ) : ReplySection {
         val standalone: Boolean get() = failed || name in visibleTools
         val isCommand: Boolean get() = name == "shell" || name == "bash"
         val isFileChange: Boolean get() = name in fileTools
         val output: String get() = result ?: streamed
+        val terminalOutput: String get() = if (result == null) streamed else shellStatus.replace(result, "")
         val outcome: String? get() {
             val text = result ?: return null
-            val exit = if (name == "shell" || name == "bash") exitStatus.find(text)?.groupValues?.get(1) else null
+            val status = if (isCommand) shellStatus.find(text) else null
             return when {
-                exit != null -> "Exit $exit"
+                status?.groups?.get(1) != null -> "Exit ${status.groupValues[1]}"
+                status != null -> status.value.trim().removeSurrounding("[", "]").replaceFirstChar { it.uppercase() }
                 failed -> text.lineSequence().firstOrNull(String::isNotBlank)?.take(100) ?: "Failed"
                 name in fileTools -> text.lineSequence().firstOrNull(String::isNotBlank)?.take(100) ?: "Done"
                 else -> "Done"
@@ -35,36 +38,43 @@ internal sealed interface ReplySection {
         }
 
         fun finish(result: JsonObject): Call {
-            val first = result["content"].array().firstNotNullOfOrNull { v ->
+            // Later text blocks can be hook or steering context, not tool output.
+            val text = result["content"].array().firstNotNullOfOrNull { v ->
                 v.obj()?.takeIf { it.text("type") == "text" }?.text("text")
-            }.orEmpty()
-            val failedExit = (name == "shell" || name == "bash") && (
-                exitStatus.find(first)?.groupValues?.get(1)?.toIntOrNull()?.let { it != 0 } == true ||
-                    first.trimEnd().lineSequence().lastOrNull()?.let { it.startsWith("[timed out") || it.startsWith("[stopped") } == true)
-            val details = if (standalone || result.flag("is_error")) preview(first.ifBlank { streamed }) else ""
-            return copy(result = details, streamed = "",
+            }?.takeUnless { it.startsWith(steeringPrefix) && it.endsWith(steeringSuffix) }.orEmpty()
+            val status = if (isCommand) shellStatus.find(text) else null
+            val failedExit = status != null && status.groups[1]?.value != "0"
+            return copy(result = preview(text.ifBlank { streamed }), streamed = "",
                 failed = result.flag("is_error") || failedExit)
         }
 
         companion object {
             private val fileTools = setOf("edit", "write", "move", "delete")
             private val visibleTools = fileTools + setOf("shell", "bash", "todo", "table")
-            private val exitStatus = Regex("(?:^|\\n)\\[exit code (-?\\d+)]\\s*$")
+            private val shellStatus = Regex("(?:^|\\n)\\[(?:exit code (-?\\d+)|timed out[^\\r\\n]*|stopped[^\\r\\n]*)]\\s*$")
 
             fun read(name: String, id: String?, args: JsonObject?, machine: String? = null): Call {
                 val label = when (name) {
                     "shell", "bash" -> args?.text("command")
                     "move" -> listOfNotNull(args?.text("from"), args?.text("to")).joinToString(" → ")
-                    else -> args?.text("path")
-                }?.take(240)?.takeIf(String::isNotBlank)
+                    else -> args?.activityLabel(name)
+                }?.takeIf(String::isNotBlank)?.let { shortPreview(it, if (name in visibleTools) 2400 else 600) }
                 val changes = when (name) {
-                    "write" -> args?.text("content")?.lineSequence()?.take(12)?.joinToString("\n") { "+ $it" }
-                    "edit" -> args?.get("edits").array().take(6).mapNotNull { edit ->
-                        edit.obj()?.let { diffPreview(it.text("old_text"), it.text("new_text")) }
-                    }.joinToString("\n").ifBlank { args?.let { diffPreview(it.text("old_text"), it.text("new_text")) } }
+                    "write" -> args?.text("content")?.takeIf(String::isNotEmpty)
+                        ?.removeSuffix("\n")?.removeSuffix("\r")?.lineSequence()?.take(41)?.toList()?.let { lines ->
+                        lines.take(40).joinToString("\n") { "+ $it" } + if (lines.size > 40) "\n…" else ""
+                    }
+                    "edit" -> args?.let { editArgs ->
+                        val replacements = editArgs["edits"].array()
+                        if (replacements.isEmpty()) diffPreview(editArgs.text("old_text"), editArgs.text("new_text"))
+                        else (replacements.take(6).mapNotNull { edit ->
+                            edit.obj()?.let { diffPreview(it.text("old_text"), it.text("new_text")) }
+                        } + listOfNotNull("…".takeIf { replacements.size > 6 })).joinToString("\n\n")
+                    }
                     else -> null
-                }?.take(2400)?.takeIf(String::isNotBlank)
-                return Call(name, id, label, machine, changes)
+                }?.takeIf(String::isNotBlank)?.let { shortPreview(it, 4800, "\n…") }
+                return Call(name, id, label, machine, changes, workingDirectory =
+                    args?.text("cwd")?.takeIf(String::isNotBlank)?.let { shortPreview(it, 600) })
             }
         }
     }
@@ -100,7 +110,25 @@ private fun diffPreview(old: String?, new: String?): String? {
         listOfNotNull("…".takeIf { removed.size > 6 || added.size > 6 })).joinToString("\n")
 }
 
-private fun preview(text: String): String = if (text.length <= 2800) text else text.take(2200) + "\n…\n" + text.takeLast(599)
+private fun preview(text: String): String = if (text.length <= 2800) text else text.take(2200) + "\n…\n" + text.takeLast(597)
+
+private fun shortPreview(text: String, limit: Int, marker: String = "…"): String =
+    if (text.length <= limit) text else text.take(limit - marker.length) + marker
+
+private fun JsonObject.activityLabel(name: String): String? = when (name) {
+    "skill" -> text("name") ?: "List available skills"
+    "web_search", "recall_memory", "tool_search" -> text("query")
+    "fetch" -> text("url")
+    "search" -> listOfNotNull(text("pattern"), text("path"), text("glob")).joinToString(" · ")
+    "project" -> listOfNotNull(text("action"), text("project")).joinToString(" · ")
+    "spawn_agents" -> get("agents").array().take(12).mapIndexed { index, agent ->
+        val task = agent.obj()
+        task?.text("label") ?: task?.text("agent") ?: "Agent ${index + 1}"
+    }.joinToString("\n")
+    "mcp_call" -> listOfNotNull(text("server"), text("tool")).joinToString(": ")
+    "list" -> text("path") ?: "Current directory"
+    else -> text("path")
+}
 
 internal fun List<ReplySection>.appendText(piece: String): List<ReplySection> {
     val previous = lastOrNull() as? ReplySection.Text
@@ -140,7 +168,7 @@ internal fun List<ReplySection>.displaySections(): List<ReplySection> = buildLis
     for (part in this@displaySections) {
         when {
             part is ReplySection.Activity -> group = group.merge(part.details)
-            part is ReplySection.Call && !part.standalone -> group = group.tool(part.name)
+            part is ReplySection.Call && !part.standalone -> group = group.tool(part)
             part is ReplySection.Text && part.text.isBlank() -> Unit
             else -> {
                 flush()
@@ -156,13 +184,14 @@ internal fun List<ReplySection>.replyText() = filterIsInstance<ReplySection.Text
 
 internal fun JsonElement?.callKey(): String? = if (this == JsonNull) null else text() ?: this?.toString()
 
+private const val steeringPrefix = "<user_message>\nThe user sent this while you were working. Take it into account as you go on:\n\n"
+private const val steeringSuffix = "\n</user_message>"
+
 internal fun JsonObject.steeringMessages(): List<ReplySection.User> {
-    val prefix = "<user_message>\nThe user sent this while you were working. Take it into account as you go on:\n\n"
-    val suffix = "\n</user_message>"
     return this["content"].array().mapNotNull { item ->
         val text = item.obj()?.text("text") ?: return@mapNotNull null
-        if (text.startsWith(prefix) && text.endsWith(suffix)) {
-            ReplySection.User(text.removePrefix(prefix).removeSuffix(suffix))
+        if (text.startsWith(steeringPrefix) && text.endsWith(steeringSuffix)) {
+            ReplySection.User(text.removePrefix(steeringPrefix).removeSuffix(steeringSuffix))
         } else null
     }
 }

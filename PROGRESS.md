@@ -16,4 +16,6 @@
 
 **New chat verified in 0.3.9:** The signed emulator build opened directly to the new-chat composer with the drawer closed. Typing a draft, opening an existing conversation, and choosing New chat restored the draft without creating a server thread. Sending created a new thread on live fermi, saved one user prompt, and displayed the reply. Choosing New chat again opened a blank composer.
 
+**Action review:** Android now presents shell output in a terminal panel, shows syntax-highlighted write/edit previews with diff markers, and opens individual tool calls from live or saved activity summaries. Android debug build, unit tests, and lint passed; visual verification is pending.
+
 **Next:** Durable drafts and queues, and notification deep links are separate milestones.

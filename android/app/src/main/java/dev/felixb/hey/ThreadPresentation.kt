@@ -18,7 +18,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -38,16 +37,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
@@ -102,13 +96,6 @@ internal fun ResponseMarkdown(body: String, streaming: Boolean = false) {
 }
 
 @Composable
-internal fun ActivitySummary(activity: ResponseActivity, modifier: Modifier = Modifier) {
-    if (activity.counts.isEmpty()) return
-    Text(activity.summary, modifier.padding(vertical = 2.dp),
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
 internal fun PendingMessage(title: String, text: String, editEnabled: Boolean, edit: () -> Unit, remove: (() -> Unit)? = null) {
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
@@ -134,12 +121,7 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
             if (part is ReplySection.Call || part is ReplySection.Activity) {
                 var end = index + 1
                 while (end < parts.size && (parts[end] is ReplySection.Call || parts[end] is ReplySection.Activity)) end++
-                val group = parts.subList(index, end)
-                val calls = group.filterIsInstance<ReplySection.Call>()
-                val activity = group.filterIsInstance<ReplySection.Activity>()
-                    .fold(ResponseActivity()) { acc, item -> acc.merge(item.details) }
-                if (calls.isEmpty()) ActivitySummary(activity)
-                else ToolGroup(calls, complete, activity)
+                ToolGroup(parts.subList(index, end), complete)
                 index = end
                 continue
             }
@@ -152,58 +134,6 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
                 is ReplySection.Call -> Unit // Consecutive calls are drawn above as one group.
             }
             index++
-        }
-    }
-}
-
-@Composable
-private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean, activity: ResponseActivity) {
-    var reviewing by rememberSaveable { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    val title = actionSummary(calls, complete)
-    Surface(onClick = { reviewing = true }, color = colors.surfaceContainerLow,
-        shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().semantics { role = Role.Button }) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            Text("›", Modifier.semantics { contentDescription = "Review actions" },
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.onSurfaceVariant)
-        }
-    }
-    if (reviewing) {
-        val sheet = rememberBottomSheetState(initialValue = SheetValue.Hidden,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
-        ModalBottomSheet(onDismissRequest = { reviewing = false }, sheetState = sheet) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Review actions", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                ActivitySummary(activity)
-                calls.forEachIndexed { index, call ->
-                    if (index > 0) HorizontalDivider()
-                    Text(when {
-                        call.isCommand -> "Command"
-                        call.isFileChange -> when (call.name) {
-                            "write" -> "File written"
-                            "move" -> "Move file"
-                            "delete" -> "Delete file"
-                            else -> "File edit"
-                        }
-                        else -> call.name
-                    }, style = MaterialTheme.typography.titleSmall)
-                    val status = call.outcome ?: if (complete) "No result" else "In progress"
-                    Text(listOfNotNull(status, call.machine).joinToString(" · "),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (call.failed) colors.error else colors.onSurfaceVariant)
-                    SelectionContainer {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOfNotNull(call.label, call.changes, call.output.takeIf(String::isNotBlank)).forEach { text ->
-                                Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }

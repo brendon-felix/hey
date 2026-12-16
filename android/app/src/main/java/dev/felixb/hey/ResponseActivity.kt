@@ -57,21 +57,24 @@ internal data class ResponseActivity(
     val counts: Map<ActivityKind, Int> = emptyMap(),
     val tools: Map<String, Int> = emptyMap(),
     val thinkingSeconds: Double = 0.0,
+    val calls: List<ReplySection.Call> = emptyList(),
 ) {
     val summary: String get() = counts.entries.joinToString(", ") { (kind, count) -> kind.phrase(count) }
         .replaceFirstChar { it.uppercase() }
 
     fun thought(seconds: Double = 0.0) = increment(ActivityKind.Thought).copy(thinkingSeconds = thinkingSeconds + seconds)
 
-    fun tool(name: String): ResponseActivity {
+    fun tool(call: ReplySection.Call): ResponseActivity {
+        val name = call.name
         val kind = ActivityKind.forTool(name) ?: return this
-        return increment(kind).copy(tools = tools + (name to (tools.getOrDefault(name, 0) + 1)))
+        return increment(kind).copy(tools = tools + (name to (tools.getOrDefault(name, 0) + 1)), calls = calls + call)
     }
 
     fun merge(other: ResponseActivity) = copy(
         counts = counts + other.counts.mapValues { (kind, count) -> counts.getOrDefault(kind, 0) + count },
         tools = tools + other.tools.mapValues { (name, count) -> tools.getOrDefault(name, 0) + count },
         thinkingSeconds = thinkingSeconds + other.thinkingSeconds,
+        calls = calls + other.calls,
     )
 
     private fun increment(kind: ActivityKind) = copy(counts = counts + (kind to (counts.getOrDefault(kind, 0) + 1)))
