@@ -375,7 +375,9 @@ async fn forward(mut live: mpsc::UnboundedReceiver<String>, reporter: &impl Repo
 fn directories(tool: &str, args: &Value, cwd: &Path) -> Vec<PathBuf> {
     let field = |key| args.get(key).and_then(Value::as_str);
     let paths = match tool {
-        Read::NAME | Write::NAME | Edit::NAME | Delete::NAME => vec![field("path")],
+        Read::NAME | Write::NAME | Edit::NAME | Delete::NAME | crate::web::Download::NAME => {
+            vec![field("path")]
+        }
         List::NAME | Search::NAME => vec![field("path").or(Some("."))],
         Move::NAME => vec![field("from"), field("to")],
         Shell::NAME | "bash" | "spawn_process" => vec![field("cwd").or(Some("."))],

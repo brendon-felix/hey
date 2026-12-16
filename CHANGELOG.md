@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
+
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.
 
 - On Android, show terminal-style command output and syntax highlighting for file reads, code search matches, and file change previews. A small bottom-sheet icon marks summaries that open details. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.

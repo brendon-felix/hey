@@ -64,7 +64,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
 
 /// The tools plan mode lets run: those that change nothing. Subagents
 /// share their conversation's permissions, so theirs are held to it too.
-const PLANNING: [&str; 18] = [
+const PLANNING: [&str; 19] = [
     "read",
     "list",
     "search",
@@ -72,6 +72,7 @@ const PLANNING: [&str; 18] = [
     "process_list",
     "fetch",
     "web_search",
+    "image_search",
     crate::clipboard_tool::NAME,
     crate::skills::TOOL,
     crate::compaction::TOOL,

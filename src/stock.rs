@@ -29,6 +29,8 @@ const DIRECT: &[&str] = &[
     "shell",
     "fetch",
     "web_search",
+    "image_search",
+    "download",
     "skill",
     "ask_user",
     crate::projects::TOOL,

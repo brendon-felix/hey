@@ -758,12 +758,24 @@ such as Firecrawl's can render those.
 answers with passages already taken from the pages it found, so one call often does without a
 `fetch`. Brave includes $5 of searches a month, about 1,000.
 
-Both ask before each call unless allowed:
+`image_search` finds original image URLs, thumbnail links, and source pages. It searches Brave
+Image Search when the key has access, and falls back to Wikimedia Commons without a key or if
+Brave fails. Check the source page for reuse terms and attribution.
+
+`download` saves an HTTP(S) file (up to 64 MiB) to a path on the host or a named connected
+client. It never replaces an existing path. When saving an image, the agent can require an image
+response so it does not save an HTML landing page by mistake. For example: “Find a photo of a
+red panda and save the original to `~/Downloads/red-panda.jpg` on my Mac.” Both machines need a
+version of hey that offers `download` to route it to the client.
+
+These tools ask before each call unless allowed:
 
 ```toml
 [tools.permissions]
 fetch = "allow"
 web_search = "allow"
+image_search = "allow"
+# download = "allow" # Optional: permits writing new files without asking.
 ```
 
 ### MCP servers

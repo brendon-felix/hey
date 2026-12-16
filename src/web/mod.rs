@@ -2,7 +2,9 @@
 /*                                 web/mod.rs                                 */
 /* -------------------------------------------------------------------------- */
 
+mod download;
 mod fetch;
+mod image_search;
 mod search;
 
 use std::time::Duration;
@@ -10,11 +12,18 @@ use std::time::Duration;
 use anyhow::Result;
 use rig_core::tool::{Tool, ToolExecutionError};
 
+pub use download::Download;
 pub use fetch::Fetch;
+pub use image_search::ImageSearch;
 pub use search::WebSearch;
 
 /// Every web tool, offered or not.
-pub const TOOLS: [&str; 2] = [Fetch::NAME, WebSearch::NAME];
+pub const TOOLS: [&str; 4] = [
+    Download::NAME,
+    Fetch::NAME,
+    ImageSearch::NAME,
+    WebSearch::NAME,
+];
 
 const USER_AGENT: &str = concat!(
     "Mozilla/5.0 (compatible; hey/",
@@ -24,8 +33,7 @@ const USER_AGENT: &str = concat!(
     ")"
 );
 
-/// The tools that read the web: `fetch` always, and `web_search` when
-/// `BRAVE_API_KEY` is set, as a search needs an index to search.
+/// Shared HTTP client and search configuration for the web tools.
 #[derive(Clone)]
 pub struct Web {
     http: reqwest::Client,
@@ -65,10 +73,23 @@ impl Web {
         })
     }
 
+    pub fn image_search(&self) -> ImageSearch {
+        ImageSearch {
+            http: self.http.clone(),
+            key: self.brave_key.clone(),
+        }
+    }
+
+    pub fn http(&self) -> reqwest::Client {
+        self.http.clone()
+    }
+
     /// The names of the tools offered.
     pub fn tools(&self) -> impl Iterator<Item = &'static str> {
         let search = self.brave_key.as_ref().map(|_| WebSearch::NAME);
-        std::iter::once(Fetch::NAME).chain(search)
+        [Download::NAME, Fetch::NAME, ImageSearch::NAME]
+            .into_iter()
+            .chain(search)
     }
 }
 

@@ -1788,6 +1788,7 @@ dependencies = [
  "shellexpand",
  "syntect",
  "sysinfo",
+ "tempfile",
  "textwrap",
  "tokio",
  "tokio-util",

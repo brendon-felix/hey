@@ -30,7 +30,7 @@ use crate::processes::{ProcessKill, ProcessList, ProcessOutput, SpawnProcess};
 use crate::protocol::ServerReport;
 use crate::render;
 use crate::table::Table;
-use crate::web::Web;
+use crate::web::{Download, Web};
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
@@ -419,6 +419,12 @@ impl Toolbox {
                 confine,
             }),
             dynamic(Delete {
+                workspace: workspace.clone(),
+                base: base.clone(),
+                confine,
+            }),
+            dynamic(Download {
+                http: self.web.http(),
                 workspace,
                 base,
                 confine,
@@ -433,6 +439,7 @@ impl Toolbox {
             dynamic(crate::clipboard_tool::Clipboard),
             dynamic(crate::notify_tool::Notify),
             dynamic(self.web.fetch()),
+            dynamic(self.web.image_search()),
         ];
         let search = self.web.search().map(dynamic);
         let connected = self.mcp.snapshot();
