@@ -95,6 +95,44 @@ class HandoffTest {
     }
 
     @Test
+    fun continuesTheExistingThreadUsingTheHostsModelAndReopensTheSavedReply() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""{"model":"example/model","thinking":"high"}"""))
+            server.enqueue(stream("\n" + wire[1] + "\n"))
+            assertEquals(ULong.MAX_VALUE, client.start("existing", "Terminal prompt", client.defaults()))
+            assertEquals("/v1/defaults", server.takeRequest().path)
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/v1/threads/existing/run", request.path)
+            val payload = parseLine(request.body.readUtf8()).requiredObject()
+            assertEquals("example/model", payload.text("model"))
+            assertEquals("high", payload.text("thinking"))
+            assertEquals("android", payload.text("surface"))
+            assertEquals("Terminal prompt", payload.text("prompt"))
+
+            server.enqueue(stream(wire.last() + "\n"))
+            val history = Transcript.snapshot(client.open("existing").toList().single()).history
+            assertEquals(listOf(Message("user", "Terminal prompt"), Message("assistant", "Working…done.")),
+                history.takeLast(2))
+        }
+    }
+
+    @Test
+    fun doesNotRepeatStartingAPromptWithAnUnconfirmedResponse() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            val model = JsonObject(mapOf("model" to JsonPrimitive("example/model")))
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+            server.enqueue(stream(wire[1] + "\n"))
+            val error = runCatching { client.start("existing", "A single message", model) }.exceptionOrNull()
+            assertEquals(503, (error as HttpFailure).status)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
     fun connectionRejectsCleartextAndUserInfo() {
         assertNull(Connection.read("http://example.test", "test-token"))
         assertNull(Connection.read("https://user@example.test", "test-token"))

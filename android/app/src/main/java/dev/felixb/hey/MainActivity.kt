@@ -2,6 +2,7 @@
 
 package dev.felixb.hey
 
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -30,6 +32,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -56,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +68,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mikepenz.markdown.m3.Markdown
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -71,8 +76,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Recent-app previews and screen sharing should not reveal private conversations.
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Do not leave private threads in the system's task switcher preview.
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val model = ViewModelProvider(this)[HeyModel::class.java]
         setContent { HeyTheme { HeyApp(model) } }
     }
@@ -82,7 +88,7 @@ class MainActivity : ComponentActivity() {
 private fun HeyTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val colors = if (android.os.Build.VERSION.SDK_INT >= 31) {
+    val colors = if (Build.VERSION.SDK_INT >= 31) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else {
         if (dark) darkColorScheme() else lightColorScheme()
@@ -203,7 +209,14 @@ private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: (
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium)
-                    status?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                    status?.let {
+                        val waiting = it == "Waiting for you"
+                        Surface(color = if (waiting) MaterialTheme.colorScheme.tertiaryContainer
+                            else MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                            Text(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
         }
@@ -212,12 +225,14 @@ private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: (
 
 @Composable
 private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTitle: Boolean = false) {
+    val selected = state.selected ?: return
+    val thread = selected.id
     val transcript = state.transcript
     val live = transcript?.live
     var reviewing by remember(live?.id) { mutableStateOf<Long?>(null) }
     val approval = live?.approvals?.get(reviewing)
     Column(modifier) {
-        if (showTitle) Text(state.selected?.title.orEmpty(), Modifier.padding(16.dp),
+        if (showTitle) Text(selected.title, Modifier.padding(16.dp),
             style = MaterialTheme.typography.titleLarge)
         state.threadError?.let { ConnectionError(it) { model.followSelected() } }
         state.approvalMessage?.let { Text(it, Modifier.padding(16.dp)) }
@@ -249,6 +264,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
                 }
             }
         }
+        Composer(thread, state, model, Modifier.align(Alignment.CenterHorizontally))
     }
     if (approval != null && live.id != null && state.following && approval.id !in state.submitted) {
         ApprovalDialog(approval, dismiss = { reviewing = null }) { decision ->
@@ -259,13 +275,54 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
 }
 
 @Composable
-private fun MessageRow(message: Message) {
+private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier: Modifier) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val draft = state.drafts[thread].orEmpty()
+    val running = state.transcript?.live != null
+    val sending = state.sending == thread
+    val problem = state.sendProblems[thread]
+    Surface(modifier.widthIn(max = 760.dp).fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (problem != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(problem, Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { model.acknowledgeSendProblem(thread) }) { Text("Dismiss") }
+                }
+            } else if (running) {
+                Text("You can draft a reply while this run finishes.", Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(draft, { model.editDraft(thread, it) }, Modifier.weight(1f),
+                    label = { Text("Reply in thread") }, maxLines = 4, shape = MaterialTheme.shapes.extraLarge)
+                Button(
+                    onClick = { keyboard?.hide(); model.send(thread) },
+                    enabled = draft.isNotBlank() && !running && state.sending == null &&
+                        problem == null && state.transcript != null && state.threadError == null,
+                ) {
+                    if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Send")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageRow(message: Message, rich: Boolean = true) {
     val user = message.role == "user"
     Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
-            SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
+            SelectionContainer {
+                if (!user && rich) Markdown(message.text, loading = {
+                    Text(message.text, style = MaterialTheme.typography.bodyLarge)
+                }) else Text(message.text, style = MaterialTheme.typography.bodyLarge)
+            }
         }
     }
 }
@@ -280,7 +337,7 @@ private fun LiveReply(run: Run, following: Boolean) {
             }
             if (expanded) Text(run.tools.joinToString("\n"), Modifier.padding(horizontal = 16.dp))
         }
-        if (run.text.isNotBlank()) MessageRow(Message("assistant", run.text.trimEnd()))
+        if (run.text.isNotBlank()) MessageRow(Message("assistant", run.text.trimEnd()), rich = run.ended)
         if (!run.ended) Text(if (following) "Run in progress" else "Connecting to run…",
             Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
     }

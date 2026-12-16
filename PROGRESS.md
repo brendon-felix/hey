@@ -2,6 +2,6 @@
 
 **Goal:** A signed native client opens a shared thread, follows a terminal run, recovers after a disconnect, and answers a request.
 
-**Done:** Compose Material 3 Expressive app, searchable threads, saved and live transcripts, cursor replay and snapshot recovery, and in-app decisions bound to the exact run. Rust/Android share a wire contract fixture. Android build, tests and lint pass; a signed release was installed and launched on the Pixel 10.
+**Done:** Compose Material 3 Expressive app, searchable threads, Markdown history, live streaming with cursor recovery, in-app decisions tied to a run, and a per-thread composer that sends through the host without automatically retrying writes. Rust/Android share a wire fixture. A signed release has already launched on the Pixel 10. Fermi has a bearer-authenticated HTTPS listener on its tailnet via Nginx loopback and Tailscale TCP forwarding.
 
-**Next:** Enable private HTTPS Serve on fermi, deploy the run-scoped approval route, then complete the real-thread test on the Pixel. The existing public tunnel and credentials are unchanged. Keep later work (composer, rich transcript, and notification deep links) separate.
+**Next:** Deploy the Android surface and run-scoped approval endpoint, then verify viewing and continuing real threads on the Pixel. Leave the existing public tunnel and credentials unchanged. Notifications and brand-new threads are separate milestones.

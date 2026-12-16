@@ -927,7 +927,7 @@ recall = 20
 ## Android client
 
 The experimental [native Android client](android/README.md) opens existing remote
-threads, follows replies started in the terminal, and answers in-app requests.
+threads, sends replies in them, follows terminal-started runs, and answers in-app requests.
 It connects to a hey host over private HTTPS.
 
 ## Remote hosting

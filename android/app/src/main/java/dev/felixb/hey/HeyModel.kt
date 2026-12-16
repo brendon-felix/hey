@@ -33,6 +33,9 @@ internal data class HeyState(
     val submitted: Set<Long> = emptySet(),
     val approvalMessage: String? = null,
     val setupError: String? = null,
+    val drafts: Map<String, String> = emptyMap(),
+    val sending: String? = null,
+    val sendProblems: Map<String, String> = emptyMap(),
 )
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
@@ -44,6 +47,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var activityJob: Job? = null
     private var detailJob: Job? = null
     private var approvalJob: Job? = null
+    private var sendJob: Job? = null
     private val activityRevision = MutableStateFlow(0L)
 
     init {
@@ -80,6 +84,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         activityJob?.cancel()
         detailJob?.cancel()
         approvalJob?.cancel()
+        sendJob?.cancel()
         api = null
         mutable.value = HeyState()
         viewModelScope.launch {
@@ -209,6 +214,47 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                     backoff = (backoff * 2).coerceAtMost(15_000L)
                 }
             }
+        }
+    }
+
+    fun editDraft(thread: String, text: String) {
+        mutable.update { it.copy(drafts = if (text.isEmpty()) it.drafts - thread else it.drafts + (thread to text)) }
+    }
+
+    fun acknowledgeSendProblem(thread: String) {
+        mutable.update { it.copy(sendProblems = it.sendProblems - thread) }
+    }
+
+    fun send(thread: String) {
+        val client = api ?: return
+        val now = mutable.value
+        val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
+        if (!foreground || now.selected?.id != thread || now.transcript == null ||
+            now.transcript.live != null || now.threadError != null || now.sending != null ||
+            thread in now.sendProblems
+        ) return
+        mutable.update { it.copy(sending = thread) }
+        sendJob = viewModelScope.launch {
+            var posting = false
+            try {
+                val defaults = client.defaults()
+                posting = true
+                client.start(thread, draft.trim(), defaults)
+                mutable.update { current ->
+                    current.copy(drafts = if (current.drafts[thread] == draft) current.drafts - thread else current.drafts)
+                }
+            } catch (e: IOException) {
+                val problem = when {
+                    !posting -> "Couldn’t load the server settings. Your message wasn’t sent."
+                    e is HttpFailure && e.status == 409 -> "Another run started first. Your draft is still here."
+                    e is HttpFailure && e.status == 400 -> "The server refused the message. Your draft is still here."
+                    else -> "Delivery wasn’t confirmed. Check the conversation before sending again."
+                }
+                mutable.update { it.copy(sendProblems = it.sendProblems + (thread to problem)) }
+            } finally {
+                mutable.update { it.copy(sending = null) }
+            }
+            if (mutable.value.selected?.id == thread) followSelected(fromSnapshot = true)
         }
     }
 

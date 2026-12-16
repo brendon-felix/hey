@@ -6,12 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -76,16 +80,34 @@ internal class HeyApi(
     fun follow(thread: String, run: ULong, after: Long) =
         lines(request("threads", thread, "runs", run.toString(), after = after))
 
+    suspend fun defaults(): JsonObject = parseLine(exchange(request("defaults").build(), Body.Json).single())
+        .requiredObject()
+
+    suspend fun start(thread: String, prompt: String, defaults: JsonObject): ULong {
+        val model = defaults.text("model")?.takeIf(String::isNotBlank) ?: throw WireException()
+        val payload = JsonObject(mapOf(
+            "prompt" to JsonPrimitive(prompt),
+            "model" to JsonPrimitive(model),
+            "thinking" to (defaults["thinking"] ?: JsonNull),
+            "surface" to JsonPrimitive("android"),
+        ))
+        // The host owns the run as soon as it sends Began. Leave this stream
+        // and open the thread again so it reconciles with the same snapshot path.
+        val began = lines(request("threads", thread, "run").post(oneShotJson(payload))).firstOrNull()
+        return began?.takeIf { it.text("event") == "began" }?.runId("run") ?: throw WireException()
+    }
+
     suspend fun answer(thread: String, run: ULong, approval: Long, decision: JsonElement) {
-        val body = object : RequestBody() {
-            private val bytes = decision.toString().encodeToByteArray()
-            override fun contentType() = "application/json".toMediaType()
-            override fun contentLength() = bytes.size.toLong()
-            override fun isOneShot() = true // No automatic HTTP follow-up can resubmit a decision.
-            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
-        }
         val request = request("threads", thread, "runs", run.toString(), "approvals", approval.toString())
-        exchange(request.post(body).build(), Body.Empty).single()
+        exchange(request.post(oneShotJson(decision)).build(), Body.Empty).single()
+    }
+
+    private fun oneShotJson(payload: JsonElement): RequestBody = object : RequestBody() {
+        private val bytes = payload.toString().encodeToByteArray()
+        override fun contentType() = "application/json".toMediaType()
+        override fun contentLength() = bytes.size.toLong()
+        override fun isOneShot() = true // No automatic HTTP follow-up can repeat a write.
+        override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
     }
 
     private fun lines(builder: Request.Builder) =

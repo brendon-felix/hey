@@ -314,6 +314,11 @@ impl Setting<'_> {
                                 sender can read it with `threads`, and you can message it \
                                 back with `thread_message` if it needs more."
                 .into(),
+            Surface::Android => "The user is following this conversation in hey's Android app. \
+                                 They see replies as they stream, and can answer follow-up \
+                                 questions in the app. Use concise Markdown that reads well on \
+                                 a phone; do not rely on terminal-only UI or tools."
+                .into(),
             Surface::Acp => "You run as an external agent in an editor through the Agent \
                              Client Protocol (`hey --acp`), not in a terminal: replies are \
                              shown in the editor's chat panel, which renders Markdown \
