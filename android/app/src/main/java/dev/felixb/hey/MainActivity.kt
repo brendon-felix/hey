@@ -197,8 +197,7 @@ private fun HeyApp(model: HeyModel) {
                         else TopAppBarDefaults.topAppBarColors(),
                     expandedHeight = if (showThread) 48.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                     title = {
-                        if (!showThread) Text("hey", style = MaterialTheme.typography.titleMedium)
-                        else if (state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
+                        if (showThread && state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary)
                     },
                     navigationIcon = {
