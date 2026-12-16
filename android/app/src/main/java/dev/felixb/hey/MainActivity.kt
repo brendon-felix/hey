@@ -58,6 +58,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
@@ -500,9 +501,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val fieldValue = if (field.text == draft) field else TextFieldValue(draft, TextRange(draft.length))
     var sendDialog by remember(thread, running) { mutableStateOf(false) }
     val canControl = state.following && state.sending == null
-    Surface(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        color = if (planning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.extraLarge) {
+    val editor: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
@@ -564,22 +563,13 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-                Box {
-                    IconButton(onClick = { pick(attachmentTrigger(draft)) }, enabled = !attaching && !sending &&
-                        attachments.size < MAX_ATTACHMENTS) {
-                        if (attaching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        else ChatIcon(ChatGlyph.Add, "Add attachment")
-                    }
-                    AttachmentSourceMenu(attachmentSources && !attaching && !sending, dismiss = { attachmentSources = false },
-                        camera = { launchSource {
-                            val cache = File(context.cacheDir, "attachment-captures").apply { mkdirs() }
-                            val file = File.createTempFile("Photo-", ".jpg", cache)
-                            capturePath = file.path
-                            camera.launch(FileProvider.getUriForFile(context, authority, file))
-                        } },
-                        photos = { launchSource { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
-                        files = { launchSource { filePicker.launch(arrayOf("*/*")) } },
-                    )
+                IconButton(onClick = { if (attachmentSources) attachmentSources = false else pick(attachmentTrigger(draft)) },
+                    enabled = !attaching && !sending && attachments.size < MAX_ATTACHMENTS,
+                    colors = IconButtonDefaults.iconButtonColors(containerColor = if (attachmentSources)
+                        colors.surfaceContainerHigh else Color.Transparent)) {
+                    if (attaching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else if (attachmentSources) ChatIcon(ChatGlyph.Close, "Close attachments")
+                    else ChatIcon(ChatGlyph.Add, "Add attachment")
                 }
                 val hint = when {
                     newChat -> "Message hey"
@@ -631,6 +621,20 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 interrupt = { model.stop(thread, sendDraft = true) },
             )
         }
+    }
+    Box(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Surface(color = if (planning) colors.secondaryContainer else colors.surfaceContainerLow,
+            shape = MaterialTheme.shapes.extraLarge, content = editor)
+        AttachmentSourceMenu(attachmentSources && !attaching && !sending, dismiss = { attachmentSources = false },
+            camera = { launchSource {
+                val cache = File(context.cacheDir, "attachment-captures").apply { mkdirs() }
+                val file = File.createTempFile("Photo-", ".jpg", cache)
+                capturePath = file.path
+                camera.launch(FileProvider.getUriForFile(context, authority, file))
+            } },
+            photos = { launchSource { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+            files = { launchSource { filePicker.launch(arrayOf("*/*")) } },
+        )
     }
 }
 

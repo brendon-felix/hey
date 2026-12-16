@@ -11,8 +11,8 @@ android {
         applicationId = "dev.felixb.hey"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.3.9"
+        versionCode = 15
+        versionName = "0.3.10"
     }
 
     buildFeatures { compose = true }

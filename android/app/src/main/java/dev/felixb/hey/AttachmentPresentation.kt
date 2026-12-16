@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,19 +29,43 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AttachmentSourceMenu(expanded: Boolean, dismiss: () -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
-    // A focusable popup takes focus from the composer and dismisses its IME.
-    DropdownMenu(expanded, dismiss, modifier = Modifier.width(224.dp), shape = MaterialTheme.shapes.extraLarge,
-        properties = PopupProperties(focusable = false, dismissOnClickOutside = true)) {
-        DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { ChatIcon(ChatGlyph.Camera) }, onClick = camera)
-        DropdownMenuItem(text = { Text("Photos") }, leadingIcon = { ChatIcon(ChatGlyph.Photos) }, onClick = photos)
-        DropdownMenuItem(text = { Text("Files") }, leadingIcon = { ChatIcon(ChatGlyph.Files) }, onClick = files)
+    if (!expanded) return
+    val gap = with(LocalDensity.current) { 4.dp.roundToPx() }
+    val position = remember(gap) { ComposerMenuPosition(gap) }
+    // Keep focus in the editor so opening the menu doesn't move the keyboard or composer.
+    Popup(position, onDismissRequest = dismiss, properties = PopupProperties(focusable = false)) {
+        Surface(Modifier.width(224.dp), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 6.dp) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { ChatIcon(ChatGlyph.Camera) }, onClick = camera)
+                DropdownMenuItem(text = { Text("Photos") }, leadingIcon = { ChatIcon(ChatGlyph.Photos) }, onClick = photos)
+                DropdownMenuItem(text = { Text("Files") }, leadingIcon = { ChatIcon(ChatGlyph.Files) }, onClick = files)
+            }
+        }
+    }
+}
+
+internal class ComposerMenuPosition(private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+        popupContentSize: IntSize): IntOffset {
+        val start = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.left
+            else anchorBounds.right - popupContentSize.width
+        return IntOffset(start.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+            (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(0))
     }
 }
 
