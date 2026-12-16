@@ -97,6 +97,11 @@ internal class HeyApi(
         return began?.takeIf { it.text("event") == "began" }?.runId("run") ?: throw WireException()
     }
 
+    suspend fun setPlanning(thread: String, on: Boolean) {
+        val write = request("threads", thread, "plan").put(oneShotJson(JsonPrimitive(on)))
+        exchange(write.build(), Body.Empty).single()
+    }
+
     suspend fun answer(thread: String, run: ULong, approval: Long, decision: JsonElement) {
         val request = request("threads", thread, "runs", run.toString(), "approvals", approval.toString())
         exchange(request.post(oneShotJson(decision)).build(), Body.Empty).single()

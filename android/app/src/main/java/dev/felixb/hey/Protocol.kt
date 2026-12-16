@@ -37,26 +37,60 @@ internal fun JsonObject.activities() = mapNotNull { (id, value) ->
     value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived")) }
 }.toMap()
 
-internal data class Message(val role: String, val text: String)
+internal data class Message(val role: String, val text: String, val activity: ResponseActivity = ResponseActivity())
 internal data class Approval(val id: Long, val ask: JsonObject)
 
 internal data class Transcript(
     val history: List<Message>,
     val live: Run? = null,
     val ending: String? = null,
+    val planning: Boolean = false,
 ) {
     companion object {
         fun snapshot(line: JsonObject): Transcript {
-            val history = (line["messages"] as? JsonArray ?: throw WireException()).mapNotNull { value ->
-                val message = value.obj() ?: return@mapNotNull null
-                val role = message.text("role") ?: return@mapNotNull null
-                if (role != "user" && role != "assistant") return@mapNotNull null
-                val text = message["content"].array().mapNotNull { block ->
-                    block.obj()?.takeIf { it.text("type") == "text" }?.text("text")
-                }.joinToString("\n\n")
-                text.takeIf(String::isNotBlank)?.let { Message(role, it) }
+            val saved = line["messages"] as? JsonArray ?: throw WireException()
+            val history = mutableListOf<Message>()
+            val reply = mutableListOf<String>()
+            var activity = ResponseActivity()
+            fun flushReply() {
+                if (reply.isNotEmpty() || activity.counts.isNotEmpty()) {
+                    history += Message("assistant", reply.joinToString("\n\n"), activity)
+                    reply.clear()
+                    activity = ResponseActivity()
+                }
             }
-            return Transcript(history, line["running"].obj()?.let { Run(prompt = it.text("prompt").orEmpty()) })
+            for (value in saved) {
+                val message = value.obj() ?: continue
+                val blocks = message["content"].array().mapNotNull { it.obj() }
+                fun visibleText() = blocks.filter { it.text("type") == "text" }
+                    .mapNotNull { it.text("text")?.takeIf(String::isNotBlank) }
+                when (message.text("role")) {
+                    "user" -> {
+                        val text = visibleText().filterIndexed { index, text ->
+                            index == 0 || !text.startsWith("<plan_mode>\n") || !text.endsWith("\n</plan_mode>")
+                        }
+                        // Rig records tool results as user messages too. They do not end a reply.
+                        if (text.isNotEmpty()) {
+                            flushReply()
+                            history += Message("user", text.joinToString("\n\n"))
+                        }
+                    }
+                    "assistant" -> {
+                        reply.addAll(visibleText())
+                        for (block in blocks) {
+                            when (block.text("type")) {
+                                "reasoning" -> activity = activity.thought()
+                                "toolcall" -> block["function"].obj()?.text("name")?.let { activity = activity.tool(it) }
+                            }
+                        }
+                    }
+                }
+            }
+            flushReply()
+            return Transcript(
+                history, line["running"].obj()?.let { Run(prompt = it.text("prompt").orEmpty()) },
+                planning = line.flag("plan"),
+            )
         }
     }
 
@@ -77,7 +111,13 @@ internal data class Transcript(
         return when (type) {
             "text" -> copy(live = next.copy(text = run.text + line.text("text").orEmpty()))
             "part_end" -> copy(live = next.copy(text = run.text.trimEnd() + "\n\n"))
-            "tool_call" -> copy(live = next.copy(tools = run.tools + (line.text("name") ?: "Tool")))
+            "tool_call" -> copy(live = next.copy(activity = run.activity.tool(line.text("name") ?: "Tool")))
+            "thought" -> {
+                val duration = line["duration"].obj()
+                val seconds = (duration?.number("secs") ?: 0L) + (duration?.number("nanos") ?: 0L) / 1e9
+                copy(live = next.copy(activity = run.activity.thought(seconds)))
+            }
+            "plan" -> copy(live = next, planning = line.flag("on"))
             "approval" -> {
                 val id = line.number("id") ?: throw WireException()
                 val ask = line["ask"].requiredObject()
@@ -102,7 +142,7 @@ internal data class Run(
     val id: ULong? = null,
     val after: Long? = null,
     val text: String = "",
-    val tools: List<String> = emptyList(),
+    val activity: ResponseActivity = ResponseActivity(),
     val approvals: Map<Long, Approval> = emptyMap(),
     val ended: Boolean = false,
 )

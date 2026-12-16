@@ -2,6 +2,8 @@
 
 This experimental native client opens existing hey threads, sends replies in them, follows terminal-started runs, and answers in-app questions and plan or directory requests. It uses the same server transcript as the terminal. Drafts are kept per thread while the app is running; you can draft during an active run and send once it finishes. Notifications and brand-new threads aren't supported yet. Tool approvals that would allow execution remain in the terminal, where the arguments can be reviewed.
 
+Replies fold thinking and tool calls into an expandable activity summary. The mode control switches an idle thread between Work and Plan. A proposed plan opens in a Markdown review sheet; approving it starts work, while requesting changes sends feedback without leaving Plan mode.
+
 ## Build and install
 
 Use JDK 17+ and Android SDK Platform 37 with Build Tools installed. Configure `ANDROID_HOME` or Android Studio's local SDK path.

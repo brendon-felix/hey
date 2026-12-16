@@ -36,6 +36,9 @@ internal data class HeyState(
     val drafts: Map<String, String> = emptyMap(),
     val sending: String? = null,
     val sendProblems: Map<String, String> = emptyMap(),
+    val changingPlan: String? = null,
+    val planError: String? = null,
+    val resumeEpoch: Long = 0,
 )
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
@@ -48,6 +51,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var detailJob: Job? = null
     private var approvalJob: Job? = null
     private var sendJob: Job? = null
+    private var planJob: Job? = null
     private val activityRevision = MutableStateFlow(0L)
 
     init {
@@ -85,6 +89,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         detailJob?.cancel()
         approvalJob?.cancel()
         sendJob?.cancel()
+        planJob?.cancel()
         api = null
         mutable.value = HeyState()
         viewModelScope.launch {
@@ -96,6 +101,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     fun setForeground(active: Boolean) {
         foreground = active
         if (active) {
+            mutable.update { it.copy(resumeEpoch = it.resumeEpoch + 1) }
             refreshThreads()
             followSelected()
         } else {
@@ -109,7 +115,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         if (thread?.id == mutable.value.selected?.id) return
         approvalJob?.cancel()
         mutable.update { it.copy(selected = thread, transcript = null, following = false,
-            submitted = emptySet(), approvalMessage = null, threadError = null) }
+            submitted = emptySet(), approvalMessage = null, threadError = null, planError = null) }
         followSelected()
     }
 
@@ -175,7 +181,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                     // to history: the next snapshot replaces the provisional tail.
                     lines.firstOrNull { line ->
                         val before = mutable.value.transcript
-                        val next = if (snapshot) {
+                        val freshSnapshot = snapshot
+                        val next = if (freshSnapshot) {
                             val loaded = Transcript.snapshot(line)
                             snapshot = false
                             reopen = false
@@ -187,6 +194,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                             current.copy(transcript = next,
                                 following = next.live?.let { it.id != null && !it.ended } == true,
                                 threadError = null,
+                                planError = current.planError.takeUnless { freshSnapshot },
                                 submitted = current.submitted.intersect(next.live?.approvals.orEmpty().keys))
                         }
                         backoff = 1_000L
@@ -217,6 +225,31 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setPlanning(thread: String, on: Boolean) {
+        val client = api ?: return
+        val now = mutable.value
+        val transcript = now.transcript ?: return
+        if (!foreground || now.selected?.id != thread || transcript.live != null ||
+            now.threadError != null || now.sending != null || now.changingPlan != null || transcript.planning == on
+        ) return
+        mutable.update { it.copy(changingPlan = thread, planError = null) }
+        planJob = viewModelScope.launch {
+            try {
+                client.setPlanning(thread, on)
+                mutable.update { state ->
+                    if (state.selected?.id == thread) state.copy(transcript = state.transcript?.copy(planning = on)) else state
+                }
+            } catch (_: IOException) {
+                mutable.update { state ->
+                    if (state.selected?.id == thread) state.copy(planError = "Mode change wasn’t confirmed. Checking the server.") else state
+                }
+            } finally {
+                mutable.update { it.copy(changingPlan = null) }
+            }
+            if (mutable.value.selected?.id == thread) followSelected(fromSnapshot = true)
+        }
+    }
+
     fun editDraft(thread: String, text: String) {
         mutable.update { it.copy(drafts = if (text.isEmpty()) it.drafts - thread else it.drafts + (thread to text)) }
     }
@@ -231,7 +264,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
         if (!foreground || now.selected?.id != thread || now.transcript == null ||
             now.transcript.live != null || now.threadError != null || now.sending != null ||
-            thread in now.sendProblems
+            now.changingPlan == thread || now.planError != null || thread in now.sendProblems
         ) return
         mutable.update { it.copy(sending = thread) }
         sendJob = viewModelScope.launch {

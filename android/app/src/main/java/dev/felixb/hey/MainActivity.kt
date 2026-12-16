@@ -28,11 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +54,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +73,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mikepenz.markdown.m3.Markdown
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -182,6 +185,7 @@ private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: 
 @Composable
 private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, modifier: Modifier) {
     var search by rememberSaveable { mutableStateOf("") }
+    val listError = afterReconnectGrace(state.listError, state.resumeEpoch)
     val rows = state.threads.orEmpty().filter { row ->
         state.activities[row.id]?.archived != true &&
             (row.title.contains(search, ignoreCase = true) || row.id.contains(search, ignoreCase = true))
@@ -193,18 +197,13 @@ private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: (
                 Text("Recent threads", style = MaterialTheme.typography.headlineSmall)
                 OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
                     label = { Text("Find a thread") }, singleLine = true)
-                state.listError?.let { ConnectionError(it, refresh) }
-                if (state.threads == null && state.listError == null) LoadingIndicator()
+                listError?.let { ConnectionError(it, refresh) }
+                if (state.threads == null && listError == null) LoadingIndicator()
                 if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No threads yet." else "No matches.")
             }
         }
         items(rows, key = { it.id }) { row ->
-            val status = when (state.activities[row.id]?.status ?: row.status) {
-                "unseen" -> "Unread"
-                "running" -> "Running"
-                "asking" -> "Waiting for you"
-                else -> null
-            }
+            val status = state.activities[row.id]?.status ?: row.status
             Surface(onClick = { select(row) },
                 color = if (state.selected?.id == row.id) MaterialTheme.colorScheme.secondaryContainer
                     else MaterialTheme.colorScheme.surface,
@@ -213,14 +212,7 @@ private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: (
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium)
-                    status?.let {
-                        val waiting = it == "Waiting for you"
-                        Surface(color = if (waiting) MaterialTheme.colorScheme.tertiaryContainer
-                            else MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
-                            Text(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+                    ThreadStatusBadge(status)
                 }
             }
         }
@@ -233,20 +225,30 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
     val thread = selected.id
     val transcript = state.transcript
     val live = transcript?.live
+    val threadError = afterReconnectGrace(state.threadError, state.resumeEpoch)
+    val notFollowing = afterReconnectGrace(
+        if (live?.id != null && !state.following) "Connecting to run…" else null, state.resumeEpoch,
+    )
     var reviewing by remember(live?.id) { mutableStateOf<Long?>(null) }
     val approval = live?.approvals?.get(reviewing)
     Column(modifier) {
         if (showTitle) Text(selected.title, Modifier.padding(16.dp),
             style = MaterialTheme.typography.titleLarge)
-        state.threadError?.let { ConnectionError(it) { model.followSelected() } }
+        threadError?.let { ConnectionError(it) { model.followSelected() } }
         state.approvalMessage?.let { Text(it, Modifier.padding(16.dp)) }
         if (live != null && !live.ended && live.approvals.isNotEmpty()) {
-            Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+            val available = live.approvals.values.firstOrNull { it.id !in state.submitted }
+            val isPlan = available?.ask?.text("kind") == "plan"
+            Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val available = live.approvals.values.firstOrNull { it.id !in state.submitted }
-                    Text(if (available == null) "Decision sent" else "Waiting for you", Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (available == null) "Decision sent" else "Waiting for you",
+                            style = MaterialTheme.typography.labelMedium)
+                        Text(if (isPlan) "Plan ready for review" else if (available == null) "Waiting for the server" else "hey needs your input",
+                            style = MaterialTheme.typography.titleSmall)
+                    }
                     Button(enabled = state.following && available != null,
                         onClick = { reviewing = available?.id }) { Text("Review") }
                 }
@@ -254,16 +256,19 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             if (transcript == null) {
-                if (state.threadError == null) LoadingIndicator(Modifier.padding(24.dp))
+                if (threadError == null) LoadingIndicator(Modifier.padding(24.dp))
             } else {
                 LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), reverseLayout = true,
-                    contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     transcript.ending?.let { ending -> item("ending") { Text(ending) } }
                     if (live != null) {
-                        item("live") { LiveReply(live, state.following) }
+                        item("live") { key(live.id) { LiveReply(live, notFollowing) } }
                         if (live.prompt.isNotBlank()) item("prompt") { MessageRow(Message("user", live.prompt)) }
                     }
-                    items(transcript.history.asReversed()) { MessageRow(it) }
+                    itemsIndexed(transcript.history.asReversed(), key = { index, _ -> transcript.history.lastIndex - index }) { _, message ->
+                        MessageRow(message)
+                    }
                     if (live == null && transcript.history.isEmpty()) item("empty") { Text("No saved messages in this thread.") }
                 }
             }
@@ -271,10 +276,12 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
         Composer(thread, state, model, Modifier.align(Alignment.CenterHorizontally))
     }
     if (approval != null && live.id != null && state.following && approval.id !in state.submitted) {
-        ApprovalDialog(approval, dismiss = { reviewing = null }) { decision ->
+        val submit: (kotlinx.serialization.json.JsonElement) -> Unit = { decision ->
             reviewing = null
             model.answer(live.id, approval.id, decision)
         }
+        if (approval.ask.text("kind") == "plan") PlanReview(approval, dismiss = { reviewing = null }, submit = submit)
+        else ApprovalDialog(approval, dismiss = { reviewing = null }, submit = submit)
     }
 }
 
@@ -285,27 +292,41 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val running = state.transcript?.live != null
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
-    Surface(modifier.widthIn(max = 760.dp).fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.extraLarge) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val planning = state.transcript?.planning == true
+    var modeDialog by rememberSaveable { mutableStateOf(false) }
+    Surface(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        color = if (planning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (state.transcript != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(onClick = { modeDialog = true },
+                        enabled = !running && state.sending == null && state.changingPlan == null && state.threadError == null,
+                        label = { Text(if (planning) "Plan mode" else "Work mode") })
+                    if (state.changingPlan == thread) Text("Updating…", style = MaterialTheme.typography.bodySmall)
+                    else if (running) Text("Draft while hey works", style = MaterialTheme.typography.bodySmall)
+                    else if (planning) Text("Review before work begins", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            state.planError?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall) }
             if (problem != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(problem, Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { model.acknowledgeSendProblem(thread) }) { Text("Dismiss") }
                 }
-            } else if (running) {
-                Text("You can draft a reply while this run finishes.", Modifier.padding(horizontal = 8.dp),
-                    style = MaterialTheme.typography.bodySmall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(draft, { model.editDraft(thread, it) }, Modifier.weight(1f),
-                    label = { Text("Reply in thread") }, maxLines = 4, shape = MaterialTheme.shapes.extraLarge)
+                    label = { Text(if (planning) "Describe what to plan" else "Reply in thread") },
+                    maxLines = 4, shape = MaterialTheme.shapes.large)
                 Button(
                     onClick = { keyboard?.hide(); model.send(thread) },
                     enabled = draft.isNotBlank() && !running && state.sending == null &&
-                        problem == null && state.transcript != null && state.threadError == null,
+                        state.changingPlan != thread && state.planError == null && problem == null &&
+                        state.transcript != null && state.threadError == null,
                 ) {
                     if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text("Send")
@@ -313,38 +334,54 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             }
         }
     }
+    if (modeDialog) ModeDialog(planning, dismiss = { modeDialog = false }) {
+        modeDialog = false
+        model.setPlanning(thread, !planning)
+    }
 }
 
 @Composable
 private fun MessageRow(message: Message, rich: Boolean = true) {
     val user = message.role == "user"
-    Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
-            SelectionContainer {
-                if (!user && rich) Markdown(message.text, loading = {
-                    Text(message.text, style = MaterialTheme.typography.bodyLarge)
-                }) else Text(message.text, style = MaterialTheme.typography.bodyLarge)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+        Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth(if (user) .91f else 1f)) {
+            Column(Modifier.padding(horizontal = if (user) 16.dp else 4.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
+                ActivitySummary(message.activity)
+                if (message.text.isNotBlank()) {
+                    if (!user && rich) ResponseMarkdown(message.text)
+                    else SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LiveReply(run: Run, following: Boolean) {
-    var expanded by remember(run.id) { mutableStateOf(false) }
+private fun LiveReply(run: Run, reconnecting: String?) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (run.tools.isNotEmpty()) {
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "Hide tool calls" else "Show tool calls (${run.tools.size})")
-            }
-            if (expanded) Text(run.tools.joinToString("\n"), Modifier.padding(horizontal = 16.dp))
+        if (run.text.isNotBlank() || run.activity.counts.isNotEmpty()) {
+            MessageRow(Message("assistant", run.text.trimEnd(), run.activity), rich = run.ended)
         }
-        if (run.text.isNotBlank()) MessageRow(Message("assistant", run.text.trimEnd()), rich = run.ended)
-        if (!run.ended) Text(if (following) "Run in progress" else "Connecting to run…",
-            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
+        if (!run.ended) Text(reconnecting ?: "Run in progress",
+            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+// Don't flash an offline banner while the VPN and streams wake back up.
+@Composable
+private fun afterReconnectGrace(status: String?, resumeEpoch: Long): String? {
+    var visible by remember(status, resumeEpoch) { mutableStateOf(false) }
+    LaunchedEffect(status, resumeEpoch) {
+        if (status != null) {
+            delay(1_000L)
+            visible = true
+        }
+    }
+    return status.takeIf { visible }
 }
 
 @Composable
@@ -361,7 +398,7 @@ private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kot
     val kind = ask.text("kind")
     val question = kind == "question"
     // A tool ask only names the tool; its exact arguments are not bound to the ask.
-    val canApprove = kind in setOf("directory", "plan", "question")
+    val canApprove = kind in setOf("directory", "question")
     var reply by remember(approval.id) { mutableStateOf("") }
     val answer = { text: String -> submit(JsonObject(mapOf("answer" to JsonPrimitive(text)))) }
     val message = when (kind) {
@@ -369,7 +406,6 @@ private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kot
             ask.text("machine")?.let { "Runs on $it" },
             "Open the terminal to review the tool arguments and allow this call.").joinToString("\n\n")
         "directory" -> "${ask.text("path")} on ${ask.text("machine")}"
-        "plan" -> ask.text("plan").orEmpty()
         "question" -> ask.text("question").orEmpty()
         else -> "Open this thread in the terminal to answer this type of request."
     }
@@ -377,7 +413,6 @@ private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kot
         onDismissRequest = dismiss,
         title = { Text(when (kind) {
             "question" -> "Question"
-            "plan" -> "Review plan"
             "directory" -> "Allow directory access?"
             "tool" -> "Allow tool call?"
             else -> "Request"
@@ -391,16 +426,13 @@ private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kot
                         FilledTonalButton(onClick = { answer(choice) }, modifier = Modifier.fillMaxWidth()) { Text(choice) }
                     }
                     OutlinedTextField(reply, { reply = it }, label = { Text("Your reply") })
-                } else if (kind == "plan") {
-                    OutlinedTextField(reply, { reply = it }, label = { Text("Feedback (optional)") })
-                    if (reply.isNotBlank()) TextButton(onClick = { answer(reply.trim()) }) { Text("Send feedback") }
                 }
             }
         },
         confirmButton = {
             if (canApprove) TextButton(enabled = !question || reply.isNotBlank(), onClick = {
                 if (question) answer(reply.trim()) else submit(JsonPrimitive("once"))
-            }) { Text(if (question) "Send reply" else if (kind == "plan") "Approve" else "Allow once") }
+            }) { Text(if (question) "Send reply" else "Allow once") }
         },
         dismissButton = {
             Row {

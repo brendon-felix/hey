@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- On Android, show expandable response activity, a dedicated plan review sheet, and distinct thread status colors. Give the connection a second to recover on wake before showing a warning.
 - Add an experimental native Android client for following and continuing shared threads and answering in-app requests over private HTTPS.
 - Add opt-in `push_notify` alerts through ntfy that work without a connected hey client.
 - Launch Windows stdio MCP servers without opening terminal windows.

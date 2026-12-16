@@ -1,7 +1,7 @@
-# Android handoff milestone
+# Android client
 
-**Goal:** A signed native client opens and continues shared threads, follows a terminal run, recovers after a disconnect, and answers a request.
+**Verified:** The signed 0.2.2 app on the physical Pixel 10 opened and continued two saved fermi threads over private HTTPS, and answered a terminal-started request after backgrounding. The emulator verified draft isolation and catching up after a network drop.
 
-**Verified:** The signed 0.2.2 app on the physical Pixel 10 opened and switched between two saved fermi threads over private HTTPS, sent a follow-up that recalled earlier context, displayed the Markdown reply, and answered a request in a terminal-started run after backgrounding. The prompt was saved once in the same thread. Pixel screenshots confirmed the composer and Send stay above the keyboard. The signed emulator run also verified per-thread draft isolation and catching up after a network drop without duplicate text.
+**Refined in 0.3.0:** Expandable terminal-style response activity for live and saved turns, a Work/Plan control, a Markdown plan-review sheet with feedback, and distinct thread badges. Android keeps the current screen visible and gives reconnecting one second before displaying a warning on wake. The signed release is installed on the Pixel; the live plan/feedback/approval flow and saved activity were exercised on the emulator.
 
-**Next:** Starting new threads, durable drafts, and notification deep links are separate milestones. Existing public hosting and credentials were not changed.
+**Next:** Starting new threads, durable drafts, and notification deep links are separate milestones.
