@@ -19,7 +19,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-internal enum class ChatGlyph { Conversations, Close, Settings, Search, Add, Camera, Photos, Files, Send, Stop, Run, Attention, Unread }
+internal enum class ChatGlyph { Conversations, Close, Settings, Search, Add, Camera, Photos, Files, Send, Stop, Run, Latest, Attention, Unread }
 
 @Composable
 internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = LocalContentColor.current) {
@@ -59,6 +59,7 @@ internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = Loc
                 ChatGlyph.Send -> { line(12, 19, 12, 5); line(6, 11, 12, 5); line(18, 11, 12, 5) }
                 ChatGlyph.Stop -> drawRoundRect(tint, Offset(6f, 6f), Size(12f, 12f), CornerRadius(2f))
                 ChatGlyph.Run -> { line(6, 7, 11, 12); line(11, 12, 6, 17); line(13, 17, 19, 17) }
+                ChatGlyph.Latest -> { line(12, 5, 12, 19); line(6, 13, 12, 19); line(18, 13, 12, 19) }
                 ChatGlyph.Attention -> {
                     drawCircle(tint, 8f, Offset(12f, 12f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
                     line(12, 8, 12, 12)

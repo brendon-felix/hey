@@ -30,12 +30,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AttachmentSourceMenu(expanded: Boolean, dismiss: () -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
-    DropdownMenu(expanded, dismiss, modifier = Modifier.width(224.dp), shape = MaterialTheme.shapes.extraLarge) {
+    // A focusable popup takes focus from the composer and dismisses its IME.
+    DropdownMenu(expanded, dismiss, modifier = Modifier.width(224.dp), shape = MaterialTheme.shapes.extraLarge,
+        properties = PopupProperties(focusable = false, dismissOnClickOutside = true)) {
         DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { ChatIcon(ChatGlyph.Camera) }, onClick = camera)
         DropdownMenuItem(text = { Text("Photos") }, leadingIcon = { ChatIcon(ChatGlyph.Photos) }, onClick = photos)
         DropdownMenuItem(text = { Text("Files") }, leadingIcon = { ChatIcon(ChatGlyph.Files) }, onClick = files)

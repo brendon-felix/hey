@@ -5,6 +5,7 @@ package dev.felixb.hey
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -43,21 +49,50 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownTypography
+import com.mikepenz.markdown.model.markdownPadding
+import com.mikepenz.markdown.model.rememberStreamingMarkdownState
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
-internal fun ResponseMarkdown(body: String) {
+internal fun ResponseMarkdown(body: String, streaming: Boolean = false) {
     val type = MaterialTheme.typography
+    val prose = type.bodyLarge.copy(lineHeight = 26.sp, letterSpacing = 0.sp)
+    val typography = markdownTypography(
+        h1 = type.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+        h2 = type.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+        h3 = type.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        h4 = type.titleSmall.copy(fontWeight = FontWeight.Bold),
+        h5 = type.titleSmall, h6 = type.labelLarge,
+        text = prose, paragraph = prose, list = prose, ordered = prose, bullet = prose,
+    )
+    val padding = markdownPadding(block = 6.dp, list = 2.dp, listItemTop = 2.dp, listItemBottom = 2.dp,
+        listIndent = 14.dp, codeBlock = PaddingValues(12.dp))
     SelectionContainer {
-        Markdown(body, typography = markdownTypography(
-            h1 = type.headlineSmall,
-            h2 = type.titleLarge,
-            h3 = type.titleMedium,
-        ), loading = { Text(body, style = type.bodyLarge) })
+        if (streaming) {
+            val response = rememberStreamingMarkdownState()
+            val latest by rememberUpdatedState(body)
+            var replaced by remember { mutableStateOf(false) }
+            LaunchedEffect(response) {
+                var rendered = ""
+                snapshotFlow { latest }.collect { next ->
+                    if (next.startsWith(rendered) && !replaced) response.append(next.substring(rendered.length))
+                    else replaced = true
+                    rendered = next
+                    // Coalesce bursts rather than redrawing for each token.
+                    delay(64)
+                }
+            }
+            if (replaced) Markdown(body, modifier = Modifier.fillMaxWidth(), typography = typography, padding = padding,
+                loading = { Text(body, style = prose) }, error = { Text(body, style = prose) })
+            else Markdown(response, modifier = Modifier.fillMaxWidth(), typography = typography, padding = padding)
+        } else Markdown(body, modifier = Modifier.fillMaxWidth(), typography = typography, padding = padding,
+            loading = { Text(body, style = prose) }, error = { Text(body, style = prose) })
     }
 }
 
@@ -105,10 +140,7 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
             }
             when (part) {
                 is ReplySection.Activity -> Unit // Rendered with adjacent work above.
-                is ReplySection.Text -> {
-                    if (complete || part.complete) ResponseMarkdown(part.text)
-                    else SelectionContainer { Text(part.text, style = MaterialTheme.typography.bodyLarge) }
-                }
+                is ReplySection.Text -> ResponseMarkdown(part.text, streaming = !complete && !part.complete)
                 is ReplySection.User -> MessageRow(Message("user", part.text))
                 is ReplySection.Notice -> Text(part.text, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

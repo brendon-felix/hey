@@ -10,6 +10,7 @@ import java.io.IOException
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -52,6 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -74,6 +76,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +95,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -289,7 +293,15 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
     var reviewing by remember(live?.id) { mutableStateOf<Long?>(null) }
     val approval = live?.approvals?.get(reviewing)
     val scroll = rememberLazyListState()
-    LaunchedEffect(state.latestRevision) { scroll.requestScrollToItem(0) }
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val awayFromLatest by remember(scroll, threshold) {
+        derivedStateOf { scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > threshold }
+    }
+    LaunchedEffect(state.sentRevision) { scroll.requestScrollToItem(0) }
+    // Capture the anchor before Compose lays out the new saved rows in place of the live tail.
+    val followOnSave = remember(state.latestRevision) { !awayFromLatest }
+    LaunchedEffect(state.latestRevision) { if (followOnSave) scroll.requestScrollToItem(0) }
     val hasOlder = (state.historyWindow?.start ?: 0) > 0
     LaunchedEffect(thread, hasOlder, state.olderError) {
         if (hasOlder && state.olderError == null) {
@@ -346,6 +358,13 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
                         item("empty") { Text("No saved messages in this thread.") }
                     }
                 }
+                if (awayFromLatest) SmallFloatingActionButton(
+                    onClick = { scope.launch { scroll.animateScrollToItem(0) } },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(48.dp),
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) { ChatIcon(ChatGlyph.Latest, "Jump to latest message") }
             }
         }
         Composer(thread, state, model, Modifier.align(Alignment.CenterHorizontally))
@@ -382,6 +401,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     }
     var viaMention by rememberSaveable(thread) { mutableStateOf(false) }
     var attachmentSources by remember(thread) { mutableStateOf(false) }
+    BackHandler(attachmentSources && !attaching && !sending) { attachmentSources = false }
     val context = LocalContext.current
     var capturePath by rememberSaveable(thread) { mutableStateOf<String?>(null) }
     val authority = "${context.packageName}.capture"

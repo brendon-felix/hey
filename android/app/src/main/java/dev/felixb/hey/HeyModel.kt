@@ -45,6 +45,7 @@ internal data class HeyState(
     val goals: Map<String, String> = emptyMap(),
     val commandFeedback: String? = null,
     val latestRevision: Long = 0,
+    val sentRevision: Long = 0,
     val historyWindow: HistoryWindow? = null,
     val loadingOlder: Boolean = false,
     val olderError: String? = null,
@@ -578,7 +579,9 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
                 val attachments = (if (queued) now.queuedAttachments else now.attachments)[thread].orEmpty()
                 client.start(thread, prompt, defaults, now.goals[thread], attachments)
-                mutable.update { it.copy(latestRevision = it.latestRevision + 1) }
+                if (!queued && mutable.value.selected?.id == thread) {
+                    mutable.update { it.copy(sentRevision = it.sentRevision + 1) }
+                }
                 mutable.update { current ->
                     val sentDraft = !queued && current.drafts[thread] == draft
                     current.copy(drafts = if (sentDraft) current.drafts - thread else current.drafts,
