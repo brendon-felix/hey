@@ -93,6 +93,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -155,6 +156,13 @@ private fun HeyApp(model: HeyModel) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    LaunchedEffect(drawer.targetValue) {
+        if (drawer.targetValue == DrawerValue.Open) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
         val connected = state.host != null
@@ -190,7 +198,6 @@ private fun HeyApp(model: HeyModel) {
                     },
                     navigationIcon = {
                         if (connected && !wide) IconButton(onClick = {
-                            keyboard?.hide()
                             scope.launch { drawer.open() }
                         }) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
                     },
@@ -234,7 +241,8 @@ private fun HeyApp(model: HeyModel) {
                     model.select(row)
                     scope.launch { drawer.close() }
                 }, model::refreshThreads, { settings = true }, newChat, Modifier.fillMaxSize(),
-                    close = { keyboard?.hide(); scope.launch { drawer.close() } })
+                    close = { keyboard?.hide(); scope.launch { drawer.close() } },
+                    searchAvailable = drawer.currentValue == DrawerValue.Open && drawer.targetValue == DrawerValue.Open)
             }
         }, content = chat)
     }
@@ -271,9 +279,18 @@ private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: 
 private fun Threads(
     state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, settings: () -> Unit,
     newChat: () -> Unit,
-    modifier: Modifier, close: (() -> Unit)? = null,
+    modifier: Modifier, close: (() -> Unit)? = null, searchAvailable: Boolean = true,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
+    var editingSearch by remember(searchAvailable) { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(editingSearch) {
+        if (editingSearch) {
+            searchFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
     val listError = afterReconnectGrace(state.listError, state.resumeEpoch)
     val rows = state.threads.orEmpty().filter { row ->
         state.activities[row.id]?.archived != true &&
@@ -290,7 +307,17 @@ private fun Threads(
             ChatIcon(ChatGlyph.NewChat)
             Text("New chat", Modifier.padding(start = 8.dp))
         }
-        TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        if (!editingSearch) Surface(onClick = { editingSearch = true }, enabled = searchAvailable,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
+            Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                ChatIcon(ChatGlyph.Search)
+                Text(search.ifBlank { "Find a thread" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge)
+            }
+        } else TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            .focusRequester(searchFocus),
             placeholder = { Text("Find a thread") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
             leadingIcon = { ChatIcon(ChatGlyph.Search) },
             trailingIcon = if (search.isEmpty()) null else ({
