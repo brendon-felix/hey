@@ -386,7 +386,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val running = state.transcript?.live != null
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
-    val queued = state.queued[thread]
+    val outbox = state.outboxes[thread] ?: Outbox()
     val attachments = state.attachments[thread].orEmpty()
     val attaching = thread in state.attaching
     val inputFocus = remember(thread) { FocusRequester() }
@@ -434,7 +434,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             model.attachmentError(thread, "Couldn’t prepare a camera photo.")
         }
     }
-    val steering = state.steering[thread]
+    val steering = state.steering[thread].orEmpty()
     val planning = state.transcript?.planning == true
     val slash = slashInput(draft)
     val suggestions = commandSuggestions(draft)
@@ -458,21 +458,42 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             state.commandFeedback?.takeIf(String::isNotBlank)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (queued != null) {
-                val names = state.queuedAttachments[thread].orEmpty().joinToString(", ") { it.name }
-                PendingMessage(if (thread in state.pausedQueue) "Queued reply · paused" else "Queued reply",
-                    if (names.isEmpty()) queued else "$queued\n$names",
-                    editEnabled = draft.isBlank() && attachments.isEmpty() && !attaching,
-                    edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
+            if (outbox.items.isNotEmpty() || steering.isNotEmpty()) {
+                var showOutbox by rememberSaveable { mutableStateOf(false) }
+                val count = outbox.items.size
+                val label = listOfNotNull(
+                    "$count queued".takeIf { count > 0 },
+                    "${steering.size} steering".takeIf { steering.isNotEmpty() },
+                    "Paused".takeIf { outbox.paused },
+                ).joinToString(" · ")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showOutbox = !showOutbox }, modifier = Modifier.weight(1f, fill = false)) {
+                        Text(if (showOutbox) "$label  ▴" else "$label  ▾")
+                    }
+                    if (outbox.paused) TextButton(enabled = state.sending == null && problem == null,
+                        onClick = { model.resumeQueue(thread) }) { Text("Resume queue") }
+                }
+                if (showOutbox) Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val canEdit = draft.isBlank() && attachments.isEmpty() && !attaching && state.sending == null
+                    for (message in steering) key(message) {
+                        PendingMessage("Steering · waiting for the run", message.text,
+                            editEnabled = canEdit && state.following && steering.first { it.text == message.text } == message,
+                            edit = { model.editSteering(thread, message) })
+                    }
+                    outbox.items.forEachIndexed { index, reply -> key(reply.id) {
+                        val names = reply.attachments.joinToString(", ") { it.name }
+                        PendingMessage("Queued reply ${index + 1}", if (names.isEmpty()) reply.text else "${reply.text}\n$names",
+                            editEnabled = canEdit, edit = { model.editQueued(thread, reply.id) },
+                            remove = { model.removeQueued(thread, reply.id) })
+                    } }
+                }
             }
             if (attachments.isNotEmpty()) AttachmentPreviews(attachments, !sending) { model.removeAttachment(thread, it) }
             state.attachmentErrors[thread]?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
             if (attachmentTrigger(draft) && !attaching && !sending && attachments.size < MAX_ATTACHMENTS) {
                 TextButton(onClick = { pick(true) }) { Text("Attach a file or photo") }
             }
-            if (steering != null) PendingMessage("Steering · waiting for the run", steering,
-                editEnabled = draft.isBlank() && state.following && state.sending == null,
-                edit = { model.editSteering(thread) })
             state.planError?.let { Text(it, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall) }
             if (problem != null) {
@@ -516,8 +537,8 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 val enabled = state.transcript != null && state.sending == null && state.changingPlan == null && when (action) {
                     ComposerAction.Stop -> canControl
                     ComposerAction.Run -> !slash?.name.isNullOrEmpty()
-                    ComposerAction.Send -> !attaching && draft.isNotBlank() && (if (running) queued == null || canControl
-                        else state.planError == null && problem == null && state.threadError == null)
+                    ComposerAction.Send -> !attaching && draft.isNotBlank() && (running ||
+                        (state.planError == null && problem == null && state.threadError == null))
                 }
                 FilledIconButton(enabled = enabled, onClick = {
                     keyboard?.hide()
@@ -537,9 +558,9 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 }
             }
             if (sendDialog && running) SendReplyDialog(
-                canQueue = queued == null && state.sending == null && !attaching,
-                canSteer = canControl && steering == null && problem == null && attachments.isEmpty() && !attaching,
-                canInterrupt = canControl && queued == null && problem == null && !attaching,
+                canQueue = state.sending == null && !attaching,
+                canSteer = canControl && problem == null && attachments.isEmpty() && !attaching,
+                canInterrupt = canControl && problem == null && !attaching,
                 canStop = canControl, stop = { model.stop(thread) },
                 dismiss = { sendDialog = false },
                 queue = { model.queue(thread) }, steer = { model.steer(thread) },

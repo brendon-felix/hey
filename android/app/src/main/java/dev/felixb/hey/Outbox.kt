@@ -1,0 +1,30 @@
+package dev.felixb.hey
+
+import java.util.UUID
+
+internal data class QueuedReply(
+    val text: String,
+    val attachments: List<ChatAttachment> = emptyList(),
+    val id: String = UUID.randomUUID().toString(),
+)
+
+internal data class Outbox(val items: List<QueuedReply> = emptyList(), val paused: Boolean = false) {
+    val ready: QueuedReply? get() = items.firstOrNull().takeUnless { paused }
+
+    fun enqueue(reply: QueuedReply) = copy(items = items + reply)
+    fun prioritize(reply: QueuedReply) = copy(items = listOf(reply) + items, paused = false)
+    fun restoreUnconfirmed(reply: QueuedReply) = prioritize(reply).copy(paused = true)
+    fun remove(id: String): Outbox = copy(items = items.filterNot { it.id == id }).let {
+        if (it.items.isEmpty()) Outbox() else it
+    }
+}
+
+internal data class PendingSteer(val run: ULong, val text: String, val occurrence: Int) {
+    fun stillPending(live: Run?): Boolean {
+        if (live == null || live.ended) return false
+        if (live.id == null) return true // A fresh snapshot is followed by the run id and replay.
+        return live.id == run && live.steersOf(text) < occurrence
+    }
+}
+
+internal fun Run.steersOf(text: String): Int = parts.count { it is ReplySection.User && it.text == text }

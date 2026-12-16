@@ -39,9 +39,8 @@ internal data class HeyState(
     val changingPlan: String? = null,
     val planError: String? = null,
     val resumeEpoch: Long = 0,
-    val queued: Map<String, String> = emptyMap(),
-    val steering: Map<String, String> = emptyMap(),
-    val pausedQueue: Set<String> = emptySet(),
+    val outboxes: Map<String, Outbox> = emptyMap(),
+    val steering: Map<String, List<PendingSteer>> = emptyMap(),
     val goals: Map<String, String> = emptyMap(),
     val commandFeedback: String? = null,
     val latestRevision: Long = 0,
@@ -50,10 +49,14 @@ internal data class HeyState(
     val loadingOlder: Boolean = false,
     val olderError: String? = null,
     val attachments: Map<String, List<ChatAttachment>> = emptyMap(),
-    val queuedAttachments: Map<String, List<ChatAttachment>> = emptyMap(),
     val attachmentErrors: Map<String, String> = emptyMap(),
     val attaching: Set<String> = emptySet(),
 )
+
+private fun HeyState.outbox(thread: String) = outboxes[thread] ?: Outbox()
+
+private fun HeyState.withOutbox(thread: String, next: Outbox): HeyState =
+    copy(outboxes = if (next.items.isEmpty()) outboxes - thread else outboxes + (thread to next))
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
     private val store = ConnectionStore(application)
@@ -242,9 +245,10 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                                 threadError = null,
                                 planError = current.planError.takeUnless { freshSnapshot },
                                 submitted = current.submitted.intersect(next.live?.approvals.orEmpty().keys),
-                                steering = if (next.live == null || next.live.ended ||
-                                    next.live.parts.any { it is ReplySection.User && it.text == current.steering[thread] })
-                                    current.steering - thread else current.steering,
+                                steering = if (thread !in current.steering) current.steering else {
+                                    val waiting = current.steering[thread].orEmpty().filter { it.stillPending(next.live) }
+                                    if (waiting.isEmpty()) current.steering - thread else current.steering + (thread to waiting)
+                                },
                                 latestRevision = if (before?.live != null && next.live == null &&
                                     before.history != next.history) current.latestRevision + 1 else current.latestRevision)
                         }
@@ -442,18 +446,17 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val now = mutable.value
         val draft = now.drafts[thread]?.trim().orEmpty()
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
-            (sendDraft && (draft.isBlank() || thread in now.queued || thread in now.sendProblems || thread in now.attaching))) return
+            (sendDraft && (draft.isBlank() || thread in now.sendProblems || thread in now.attaching))) return
+        val reply = if (sendDraft) QueuedReply(draft, now.attachments[thread].orEmpty()) else null
         mutable.update { state ->
-            state.copy(sending = thread, pausedQueue = if (!sendDraft && thread in state.queued)
-                state.pausedQueue + thread else state.pausedQueue)
+            state.copy(sending = thread).withOutbox(thread, state.outbox(thread).copy(paused = true))
         }
         sendJob = viewModelScope.launch {
             try {
                 client.stop(thread)
-                if (sendDraft) mutable.update { state ->
-                    state.copy(queued = state.queued + (thread to draft), drafts = state.drafts - thread,
-                        queuedAttachments = state.queuedAttachments + (thread to state.attachments[thread].orEmpty()),
-                        attachments = state.attachments - thread, pausedQueue = state.pausedQueue - thread)
+                if (reply != null) mutable.update { state ->
+                    state.copy(drafts = state.drafts - thread, attachments = state.attachments - thread)
+                        .withOutbox(thread, state.outbox(thread).prioritize(reply))
                 }
             } catch (_: IOException) {
                 mutable.update { it.copy(sendProblems = it.sendProblems + (thread to "Stop wasn’t confirmed. Your draft is still here.")) }
@@ -468,54 +471,58 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     fun queue(thread: String) {
         mutable.update { state ->
             val draft = state.drafts[thread]?.trim().orEmpty()
-            if (draft.isBlank() || thread in state.queued || state.selected?.id != thread ||
-                state.transcript?.live?.ended != false || state.sending != null || thread in state.attaching) state
-            else state.copy(queued = state.queued + (thread to draft), drafts = state.drafts - thread,
-                queuedAttachments = state.queuedAttachments + (thread to state.attachments[thread].orEmpty()),
-                attachments = state.attachments - thread, pausedQueue = state.pausedQueue - thread)
+            if (draft.isBlank() || state.selected?.id != thread || state.transcript == null ||
+                state.sending != null || thread in state.attaching) state
+            else state.copy(drafts = state.drafts - thread, attachments = state.attachments - thread)
+                .withOutbox(thread, state.outbox(thread).enqueue(QueuedReply(draft, state.attachments[thread].orEmpty())))
         }
+        sendQueued(thread)
     }
 
-    fun editQueued(thread: String) {
+    fun editQueued(thread: String, id: String) {
         mutable.update { state ->
-            val message = state.queued[thread] ?: return@update state
+            val message = state.outbox(thread).items.firstOrNull { it.id == id } ?: return@update state
             if (state.drafts[thread].orEmpty().isNotBlank() || state.attachments[thread].orEmpty().isNotEmpty() || thread in state.attaching) state
-            else state.copy(queued = state.queued - thread, drafts = state.drafts + (thread to message),
-                attachments = state.attachments + (thread to state.queuedAttachments[thread].orEmpty()),
-                queuedAttachments = state.queuedAttachments - thread, pausedQueue = state.pausedQueue - thread)
+            else state.copy(drafts = state.drafts + (thread to message.text),
+                attachments = state.attachments + (thread to message.attachments))
+                .withOutbox(thread, state.outbox(thread).remove(id))
         }
     }
 
-    fun removeQueued(thread: String) {
-        mutable.update { it.copy(queued = it.queued - thread, queuedAttachments = it.queuedAttachments - thread,
-            pausedQueue = it.pausedQueue - thread) }
+    fun removeQueued(thread: String, id: String) {
+        mutable.update { it.withOutbox(thread, it.outbox(thread).remove(id)) }
+    }
+
+    fun resumeQueue(thread: String) {
+        mutable.update { it.withOutbox(thread, it.outbox(thread).copy(paused = false)) }
+        sendQueued(thread)
     }
 
     private fun sendQueued(thread: String) {
-        val message = mutable.value.queued[thread] ?: return
-        if (thread !in mutable.value.pausedQueue && submit(thread, message, queued = true)) removeQueued(thread)
+        val message = mutable.value.outbox(thread).ready ?: return
+        submit(thread, message.text, queued = message)
     }
 
     fun steer(thread: String) {
         val client = api ?: return
         val now = mutable.value
         val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
-        val runId = now.transcript?.live?.id ?: return
+        val run = now.transcript?.live ?: return
+        val runId = run.id ?: return
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
-            thread in now.steering || thread in now.sendProblems || thread in now.attaching ||
-            now.attachments[thread].orEmpty().isNotEmpty()) return
+            thread in now.sendProblems || thread in now.attaching || now.attachments[thread].orEmpty().isNotEmpty()) return
+        val text = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
+        val pending = now.steering[thread].orEmpty().filter { it.run == runId && it.text == text }
+        val message = PendingSteer(runId, text, maxOf(run.steersOf(text), pending.maxOfOrNull { it.occurrence } ?: 0) + 1)
         mutable.update { it.copy(sending = thread) }
         sendJob = viewModelScope.launch {
             try {
-                client.steer(thread, draft.trim())
+                client.steer(thread, text)
                 mutable.update { state ->
-                    val live = state.transcript?.live
-                    val waiting = state.selected?.id != thread || live?.let { run ->
-                        run.id == runId && !run.ended && run.parts.none { it is ReplySection.User && it.text == draft.trim() }
-                    } == true
+                    val waiting = state.selected?.id != thread || message.stillPending(state.transcript?.live)
                     state.copy(
                         drafts = if (state.drafts[thread] == draft) state.drafts - thread else state.drafts,
-                        steering = if (waiting) state.steering + (thread to draft.trim()) else state.steering,
+                        steering = if (waiting) state.steering + (thread to (state.steering[thread].orEmpty() + message)) else state.steering,
                     )
                 }
             } catch (e: IOException) {
@@ -529,24 +536,26 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun editSteering(thread: String) {
+    fun editSteering(thread: String, message: PendingSteer) {
         val client = api ?: return
         val now = mutable.value
-        val prompt = now.steering[thread] ?: return
+        val prompt = message.text
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
-            now.drafts[thread].orEmpty().isNotBlank()) return
+            now.drafts[thread].orEmpty().isNotBlank() || now.attachments[thread].orEmpty().isNotEmpty() ||
+            thread in now.attaching || now.steering[thread]?.firstOrNull { it.text == prompt } != message) return
         mutable.update { it.copy(sending = thread) }
         sendJob = viewModelScope.launch {
             try {
                 client.withdrawSteering(thread, prompt)
                 mutable.update { state ->
-                    if (state.drafts[thread].orEmpty().isBlank()) {
-                        state.copy(steering = state.steering - thread, drafts = state.drafts + (thread to prompt))
-                    } else {
-                        // The composer is disabled during withdrawal; preserve any existing draft defensively.
-                        state.copy(steering = state.steering - thread, drafts = state.drafts +
-                            (thread to listOf(prompt, state.drafts.getValue(thread)).joinToString("\n\n")))
+                    val waiting = (state.steering[thread].orEmpty() - message).map {
+                        if (it.run == message.run && it.text == prompt && it.occurrence > message.occurrence)
+                            it.copy(occurrence = it.occurrence - 1) else it
                     }
+                    val restored = if (slashInput(prompt) != null) "/$prompt" else prompt
+                    state.copy(steering = if (waiting.isEmpty()) state.steering - thread else state.steering + (thread to waiting),
+                        drafts = state.drafts + (thread to listOf(restored, state.drafts[thread].orEmpty())
+                            .filter(String::isNotBlank).joinToString("\n\n")))
                 }
             } catch (e: IOException) {
                 mutable.update { it.copy(sendProblems = it.sendProblems + (thread to
@@ -563,27 +572,30 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.value.drafts[thread]?.takeIf(String::isNotBlank)?.let { submit(thread, it) }
     }
 
-    private fun submit(thread: String, draft: String, queued: Boolean = false): Boolean {
-        val client = api ?: return false
+    private fun submit(thread: String, draft: String, queued: QueuedReply? = null) {
+        val client = api ?: return
         val now = mutable.value
         if (!foreground || now.selected?.id != thread || now.transcript == null ||
             now.transcript.live != null || now.threadError != null || now.sending != null ||
-            now.changingPlan == thread || now.planError != null || thread in now.sendProblems || (!queued && thread in now.attaching)
-        ) return false
-        mutable.update { it.copy(sending = thread) }
+            now.changingPlan == thread || now.planError != null || thread in now.sendProblems || (queued == null && thread in now.attaching)
+        ) return
+        mutable.update { state ->
+            val sending = state.copy(sending = thread)
+            if (queued == null) sending else sending.withOutbox(thread, state.outbox(thread).remove(queued.id))
+        }
         sendJob = viewModelScope.launch {
             var posting = false
             try {
                 val defaults = client.defaults()
                 posting = true
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
-                val attachments = (if (queued) now.queuedAttachments else now.attachments)[thread].orEmpty()
+                val attachments = queued?.attachments ?: now.attachments[thread].orEmpty()
                 client.start(thread, prompt, defaults, now.goals[thread], attachments)
-                if (!queued && mutable.value.selected?.id == thread) {
+                if (queued == null && mutable.value.selected?.id == thread) {
                     mutable.update { it.copy(sentRevision = it.sentRevision + 1) }
                 }
                 mutable.update { current ->
-                    val sentDraft = !queued && current.drafts[thread] == draft
+                    val sentDraft = queued == null && current.drafts[thread] == draft
                     current.copy(drafts = if (sentDraft) current.drafts - thread else current.drafts,
                         attachments = if (sentDraft) current.attachments - thread else current.attachments)
                 }
@@ -594,16 +606,15 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                     e is HttpFailure && e.status == 400 -> "The server refused the message. Your draft is still here."
                     else -> "Delivery wasn’t confirmed. Check the conversation before sending again."
                 }
-                mutable.update { it.copy(sendProblems = it.sendProblems + (thread to problem),
-                    queued = if (queued) it.queued + (thread to draft) else it.queued,
-                    queuedAttachments = if (queued) it.queuedAttachments + (thread to now.queuedAttachments[thread].orEmpty()) else it.queuedAttachments,
-                    pausedQueue = if (queued) it.pausedQueue + thread else it.pausedQueue) }
+                mutable.update { state ->
+                    val failed = state.copy(sendProblems = state.sendProblems + (thread to problem))
+                    if (queued == null) failed else failed.withOutbox(thread, state.outbox(thread).restoreUnconfirmed(queued))
+                }
             } finally {
                 mutable.update { it.copy(sending = null) }
             }
             if (mutable.value.selected?.id == thread) followSelected(fromSnapshot = true)
         }
-        return true
     }
 
     fun answer(expectedRun: ULong, approval: Long, decision: JsonElement) {

@@ -12,4 +12,6 @@
 
 **Photo delivery verified in 0.3.5:** In the signed emulator release against live fermi, selected two distinct PNG images through Android’s document picker. One was sent directly; the other stayed visibly queued while an active run waited for approval, then dispatched after that run finished. Fermi saved each image on its own user turn in the same thread, with SHA-256 matching the selected file. The model read the different codes visible only in the two images. No app or server changes were needed for this verification.
 
+**Outbox verified in 0.3.8:** In the signed fermi emulator build against live fermi, three drafts queued while a run waited for approval. Two identical steering messages reached that original run before queued work started. The first queued reply then held for approval; Interrupt and send submitted the new draft before the two remaining queued replies, which kept their original order. Each submitted prompt was saved once in the existing thread. The queue is still local and dispatches when its thread is open in the foreground. Pixel installation of this build is pending.
+
 **Next:** Starting new threads, durable drafts and queues, and notification deep links are separate milestones.
