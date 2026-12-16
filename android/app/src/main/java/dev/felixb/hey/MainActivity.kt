@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -179,13 +180,17 @@ private fun HeyApp(model: HeyModel) {
             val showThread = connected && selected != null
             Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
                 val surface = MaterialTheme.colorScheme.surface
+                val density = LocalDensity.current
+                val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
+                val fadeEnd = statusTop + with(density) { 24.dp.toPx() }
+                // Protect the system icons, not the whole toolbar: let text show just below them.
                 val fade = if (showThread) Modifier.background(Brush.verticalGradient(
                     0f to surface,
-                    .32f to surface.copy(alpha = .98f),
-                    .62f to surface.copy(alpha = .90f),
-                    .82f to surface.copy(alpha = .55f),
+                    (.65f * statusTop / fadeEnd) to surface.copy(alpha = .92f),
+                    (statusTop / fadeEnd) to surface.copy(alpha = .44f),
                     1f to surface.copy(alpha = 0f),
-                )).padding(bottom = 24.dp) else Modifier
+                    endY = fadeEnd,
+                )) else Modifier
                 TopAppBar(
                     modifier = fade,
                     colors = if (showThread) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
@@ -197,12 +202,17 @@ private fun HeyApp(model: HeyModel) {
                             color = MaterialTheme.colorScheme.tertiary)
                     },
                     navigationIcon = {
-                        if (connected && !wide) IconButton(onClick = {
-                            scope.launch { drawer.open() }
-                        }) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
+                        if (connected && !wide) IconButton(
+                            onClick = { scope.launch { drawer.open() } },
+                            colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = if (showThread) surface else Color.Transparent,
+                            ),
+                        ) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
                     },
                     actions = {
-                        if (selected != null) IconButton(onClick = newChat) { ChatIcon(ChatGlyph.NewChat, "New chat") }
+                        if (selected != null) IconButton(onClick = newChat,
+                            colors = IconButtonDefaults.iconButtonColors(containerColor = surface),
+                        ) { ChatIcon(ChatGlyph.NewChat, "New chat") }
                     },
                 )
             }) { padding ->
