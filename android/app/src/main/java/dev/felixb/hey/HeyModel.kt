@@ -25,6 +25,8 @@ internal fun newDraftId() = java.time.LocalDateTime.now().format(
     java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmssSSS", java.util.Locale.ROOT),
 ) + "_" + java.util.UUID.randomUUID()
 
+internal data class LiveAttachments(val thread: String, val run: ULong, val items: List<SentAttachment>)
+
 internal data class HeyState(
     val host: String? = null,
     val loadingConnection: Boolean = true,
@@ -58,6 +60,7 @@ internal data class HeyState(
     val attachments: Map<String, List<ChatAttachment>> = emptyMap(),
     val attachmentErrors: Map<String, String> = emptyMap(),
     val attaching: Set<String> = emptySet(),
+    val liveAttachments: LiveAttachments? = null,
 )
 
 private fun HeyState.outbox(thread: String) = outboxes[thread] ?: Outbox()
@@ -610,7 +613,9 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 val defaults = client.defaults()
                 posting = true
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
-                client.start(thread, prompt, defaults, attachments = now.attachments[thread].orEmpty())
+                val attachments = now.attachments[thread].orEmpty()
+                val run = client.start(thread, prompt, defaults, attachments = attachments)
+                rememberLiveAttachments(thread, run, attachments)
                 finishFirstSend(thread, prompt)
             } catch (e: IOException) {
                 val uncertain = posting && (e !is HttpFailure || e.status !in listOf(400, 401, 403, 413, 422))
@@ -676,7 +681,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 posting = true
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
                 val attachments = queued?.attachments ?: now.attachments[thread].orEmpty()
-                client.start(thread, prompt, defaults, now.goals[thread], attachments)
+                val run = client.start(thread, prompt, defaults, now.goals[thread], attachments)
+                rememberLiveAttachments(thread, run, attachments)
                 if (queued == null && mutable.value.selected?.id == thread) {
                     mutable.update { it.copy(sentRevision = it.sentRevision + 1) }
                 }
@@ -701,6 +707,12 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             }
             if (mutable.value.selected?.id == thread) followSelected(fromSnapshot = true)
         }
+    }
+
+    private fun rememberLiveAttachments(thread: String, run: ULong, attachments: List<ChatAttachment>) {
+        mutable.update { state -> state.copy(liveAttachments = attachments.takeIf { it.isNotEmpty() }?.let {
+            LiveAttachments(thread, run, it.map(ChatAttachment::sentAttachment))
+        }) }
     }
 
     fun answer(expectedRun: ULong, approval: Long, decision: JsonElement) {

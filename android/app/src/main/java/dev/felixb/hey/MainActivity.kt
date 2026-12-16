@@ -418,6 +418,8 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
     val thread = selected.id
     val transcript = state.transcript
     val live = transcript?.live
+    val liveAttachments = state.liveAttachments?.takeIf { it.thread == thread && it.run == live?.id }?.items.orEmpty()
+    val showLivePrompt = !live?.prompt.isNullOrBlank() || liveAttachments.isNotEmpty()
     val threadError = afterReconnectGrace(state.threadError, state.resumeEpoch)
     val notFollowing = afterReconnectGrace(
         if (live?.id != null && !state.following) "Connecting to run…" else null, state.resumeEpoch,
@@ -439,7 +441,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
     // Count the rows ahead of the history marker, including the live tail.
     val olderBoundary = (transcript?.history?.size ?: 0) +
         (if (transcript?.ending != null) 1 else 0) +
-        (if (live != null) 1 else 0) + (if (!live?.prompt.isNullOrBlank()) 1 else 0)
+        (if (live != null) 1 else 0) + (if (showLivePrompt) 1 else 0)
     LaunchedEffect(thread, historyCursor, olderBoundary, state.loadingOlder, state.olderError, state.resumeEpoch) {
         if (hasOlder && !state.loadingOlder && state.olderError == null) {
             snapshotFlow {
@@ -485,7 +487,9 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
                     transcript.ending?.let { ending -> item("ending") { Text(ending) } }
                     if (live != null) {
                         item("live") { key(live.id) { LiveReply(live, notFollowing, live.approvals.isNotEmpty()) } }
-                        if (live.prompt.isNotBlank()) item("prompt") { MessageRow(Message("user", live.prompt)) }
+                        if (showLivePrompt) item("prompt") {
+                            MessageRow(Message("user", live.prompt, attachments = liveAttachments))
+                        }
                     }
                     itemsIndexed(transcript.history.asReversed(), key = { index, _ ->
                         transcript.historyKeys[transcript.history.lastIndex - index]
@@ -754,12 +758,16 @@ internal fun MessageRow(message: Message, rich: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     if (user) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            Surface(color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer,
-                shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = maxWidth * .88f)
-                    .semantics { contentDescription = "You" }) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (message.attachmentContext) Text("With attachments", style = MaterialTheme.typography.labelSmall)
-                    SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
+            val bubbleWidth = maxWidth * .88f
+            val mediaWidth = minOf(maxWidth * .75f, 280.dp)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.semantics { contentDescription = "You" }) {
+                if (message.attachments.isNotEmpty()) SentAttachments(message.attachments, Modifier.width(mediaWidth))
+                if (message.text.isNotBlank()) Surface(color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = bubbleWidth)) {
+                    SelectionContainer(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text(message.text, style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }

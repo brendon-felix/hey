@@ -39,7 +39,7 @@ internal fun JsonObject.activities() = mapNotNull { (id, value) ->
 }.toMap()
 
 internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList(),
-    val attachmentContext: Boolean = false)
+    val attachments: List<SentAttachment> = emptyList())
 internal data class Approval(val id: Long, val ask: JsonObject)
 
 private fun isAttachmentContext(text: String): Boolean = text.startsWith(
@@ -75,16 +75,15 @@ internal data class Transcript(
             for ((index, value) in saved.withIndex()) {
                 val message = value.obj() ?: continue
                 val blocks = message["content"].array().mapNotNull { it.obj() }
-                fun visibleText() = blocks.filter { it.text("type") == "text" }
-                    .mapNotNull { it.text("text")?.takeIf(String::isNotBlank) }
                 when (message.text("role")) {
                     "user" -> {
-                        val raw = visibleText()
-                        val attachmentContext = blocks.any { it.text("type") == "image" } || raw.drop(1).any(::isAttachmentContext)
+                        val raw = blocks.filter { it.text("type") == "text" }.mapNotNull { it.text("text") }
+                        val attachments = blocks.filter { it.text("type") == "image" }.map { it.sentPhoto() } +
+                            raw.drop(1).filter(::isAttachmentContext).flatMap(::attachedFiles)
                         val text = raw.filterIndexed { index, text ->
-                            index == 0 || (!isAttachmentContext(text) &&
-                                !(text.startsWith("<plan_mode>\n") && text.endsWith("\n</plan_mode>")))
-                        }
+                            text.isNotBlank() && (index == 0 || (!isAttachmentContext(text) &&
+                                !(text.startsWith("<plan_mode>\n") && text.endsWith("\n</plan_mode>"))))
+                        }.ifEmpty { if (attachments.isEmpty()) emptyList() else listOf("") }
                         // Rig records tool results as user messages too. They do not end a reply.
                         for (block in blocks) {
                             if (block.text("type") == "toolresult") {
@@ -95,7 +94,7 @@ internal data class Transcript(
                             flushReply(index)
                             text.forEachIndexed { part, body ->
                                 keys += "user:${start + index}:$part"
-                                history += Message("user", body, attachmentContext = part == 0 && attachmentContext)
+                                history += Message("user", body, attachments = if (part == 0) attachments else emptyList())
                             }
                         }
                     }
