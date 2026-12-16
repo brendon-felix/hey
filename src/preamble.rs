@@ -302,8 +302,10 @@ impl Setting<'_> {
                 .into(),
             Surface::Background => "This prompt was submitted in the background. The user can \
                                     open the thread later to read the reply or answer approvals. \
-                                    For an alert the user asked for, use the `desktop_notify` \
-                                    built-in if available; do not notify for routine results."
+                                    For an alert the user asked for, use `push_notify` if \
+                                    configured and the user wants push or has no connected \
+                                    desktop. Otherwise use `desktop_notify` when reachable. \
+                                    Do not duplicate alerts or notify for routine results."
                 .into(),
             Surface::Thread => "Another conversation's agent started this run by sending you \
                                 a message with `thread_message`; no user is reading as you \

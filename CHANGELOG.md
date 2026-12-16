@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Add opt-in `push_notify` alerts through ntfy that work without a connected hey client.
 - Launch Windows stdio MCP servers without opening terminal windows.
 - Keep local Windows runs alive after the terminal closes using a detached
   worker and a private named pipe. `--background` also works locally on Windows.

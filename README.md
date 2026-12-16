@@ -193,6 +193,25 @@ OS notification settings still apply. Keep notification text suitable for a lock
 The tool follows normal tool permissions. To enable it for unattended work with the default
 confirmation policy, set `desktop_notify = "allow"` under `[tools.permissions]`.
 
+For **phone alerts even when no hey client is connected**, subscribe to a private topic in
+[ntfy](https://docs.ntfy.sh/subscribe/phone/) and put its URL in the **hey host's** config:
+
+```toml
+[notifications]
+ntfy_url = "https://ntfy.example.com/hey-alerts"
+
+[tools.permissions]
+push_notify = "allow" # optional: lets unattended runs send without asking
+```
+
+Merge these into existing tables rather than declaring them twice. Use an access-controlled topic;
+if it requires a token, set `HEY_NTFY_TOKEN` in the host process's environment (for `hey --serve`,
+the service's environment). Use HTTPS; plain HTTP is accepted only with a loopback IP address.
+Restart the host to load the settings. Ask hey to send a one-off test using `push_notify`, then
+check your phone. The tool reports whether ntfy accepted the alert, not whether the phone displayed
+it. It does not send automatically on turn completion, accept replies, or send transcripts. The
+short title and message go through ntfy and may appear on your lock screen, so keep them neutral.
+
 Answers don't notify on completion by default. To opt in, set `[display] notify_after_secs` to a
 positive number. Approval requests still ring the terminal's bell and ask it for a desktop
 notification (OSC 9, or OSC 777 in VTE terminals, foot and urxvt; wrapped for tmux). These terminal

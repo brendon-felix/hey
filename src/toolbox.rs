@@ -76,6 +76,7 @@ pub const PATIENCE: Duration = Duration::from_secs(3);
 pub struct Toolbox {
     web: Web,
     mcp: Arc<Mcp>,
+    push: Option<crate::notify_tool::Push>,
 }
 
 /// The MCP servers, which connect in the background, each on its own: what
@@ -84,6 +85,7 @@ pub struct Toolbox {
 struct Mcp {
     web: Web,
     tools: config::Tools,
+    push_configured: bool,
     /// Every server's name, in order.
     names: Vec<String>,
     outcomes: Mutex<BTreeMap<String, Result<mcp::Connected, String>>>,
@@ -195,7 +197,7 @@ impl Mcp {
         }
         connected.deferred = Arc::new(Deferred::new(deferred_servers));
         connected.resources = resources.into();
-        let origins = origins(&self.web, &connected);
+        let origins = origins(&self.web, &connected, self.push_configured);
         connected.rules = Permissions::resolved(
             origins.iter().map(|(name, origin)| (name.as_str(), origin)),
             &self.tools,
@@ -206,8 +208,11 @@ impl Mcp {
 
 /// Every tool's name and where it comes from, which its permission is
 /// configured by.
-fn origins(web: &Web, connected: &Connected) -> Vec<(String, Origin)> {
-    let builtin = BUILTIN.into_iter().chain(web.tools());
+fn origins(web: &Web, connected: &Connected, push: bool) -> Vec<(String, Origin)> {
+    let builtin = BUILTIN
+        .into_iter()
+        .chain(web.tools())
+        .chain(push.then_some(crate::notify_tool::PUSH));
     let builtin = builtin.map(|name| (name.to_owned(), Origin::Builtin));
     let stand_ins = [deferred::SEARCH, deferred::CALL]
         .into_iter()
@@ -261,10 +266,17 @@ impl Toolbox {
     /// background, each on its own, and their tools join as they do.
     pub fn new(config: &Config) -> Result<Self> {
         let web = Web::new(config.tools.result_bytes)?;
+        let push = config
+            .notifications
+            .ntfy_url
+            .as_deref()
+            .map(crate::notify_tool::Push::new)
+            .transpose()?;
         let names: Vec<String> = config.mcp_servers.keys().cloned().collect();
         let mcp = Arc::new(Mcp {
             web: web.clone(),
             tools: config.tools.clone(),
+            push_configured: push.is_some(),
             pending: watch::channel(names.len()).0,
             names,
             outcomes: Mutex::default(),
@@ -290,7 +302,7 @@ impl Toolbox {
                 mcp.done(&name, outcome);
             });
         }
-        Ok(Self { web, mcp })
+        Ok(Self { web, mcp, push })
     }
 
     /// Waits until every MCP server has connected or failed, but for at
@@ -334,7 +346,7 @@ impl Toolbox {
     /// Every tool's name and where it comes from, which its permission is
     /// configured by.
     pub fn origins(&self) -> Vec<(String, Origin)> {
-        origins(&self.web, &self.mcp.snapshot())
+        origins(&self.web, &self.mcp.snapshot(), self.push.is_some())
     }
 
     /// The tools of one agent working in `place`. `edit` and `write` refuse
@@ -427,7 +439,12 @@ impl Toolbox {
         let stand_ins = deferred::tools(&connected.deferred, permissions)
             .into_iter()
             .chain(deferred::resource_tools(&connected.resources));
-        builtin.into_iter().chain(search).chain(stand_ins).collect()
+        builtin
+            .into_iter()
+            .chain(search)
+            .chain(self.push.clone().map(dynamic))
+            .chain(stand_ins)
+            .collect()
     }
 
     /// What each tool is, as an agent elsewhere is told of it.
@@ -540,6 +557,34 @@ fn backgrounded(shell: DynamicTool, spawn: DynamicTool) -> DynamicTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_alerts_are_available_only_when_configured() {
+        for (text, enabled) in [
+            ("", false),
+            (
+                "[notifications]\nntfy_url = 'https://ntfy.example.com/hey'",
+                true,
+            ),
+        ] {
+            let config: Config = toml::from_str(text).unwrap();
+            let toolbox = Toolbox::new(&config).unwrap();
+            assert_eq!(
+                toolbox
+                    .definitions()
+                    .iter()
+                    .any(|tool| tool.name == crate::notify_tool::PUSH),
+                enabled
+            );
+            assert_eq!(
+                toolbox
+                    .origins()
+                    .iter()
+                    .any(|(name, _)| name == crate::notify_tool::PUSH),
+                enabled
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_hung_server_does_not_hold_up_the_toolbox() {

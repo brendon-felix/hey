@@ -86,6 +86,12 @@ preview_after_secs = 5
 # Approval notifications and explicit desktop_notify calls are unaffected.
 notify_after_secs = 0
 
+[notifications]
+# Opt in to the push_notify tool on the machine running the agent. Use an
+# access-controlled topic. If required, set HEY_NTFY_TOKEN in that process's
+# environment. Omit the URL to leave push disabled.
+# ntfy_url = "https://ntfy.example.com/hey-alerts"
+
 [editor]
 # "emacs", "vi" or "helix".
 mode = "emacs"

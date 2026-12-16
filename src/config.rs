@@ -36,6 +36,7 @@ pub struct Config {
     pub compaction: Compaction,
     pub instructions: Instructions,
     pub checkpoints: Checkpoints,
+    pub notifications: Notifications,
     pub goal: Goal,
     /// Commands run at points of a conversation, by event.
     pub hooks: crate::hooks::Config,
@@ -76,6 +77,7 @@ impl Default for Config {
             compaction: Compaction::default(),
             instructions: Instructions::default(),
             checkpoints: Checkpoints::default(),
+            notifications: Notifications::default(),
             goal: Goal::default(),
             hooks: BTreeMap::new(),
             tools: Tools::default(),
@@ -90,6 +92,12 @@ impl Default for Config {
             file: None,
         }
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Notifications {
+    pub ntfy_url: Option<String>,
 }
 
 impl Config {
