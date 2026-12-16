@@ -61,6 +61,11 @@ import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 internal fun ResponseMarkdown(body: String, streaming: Boolean = false) {
+    var richFailed by remember(body) { mutableStateOf(false) }
+    if (!streaming && !richFailed && hasRichReply(body)) {
+        RichReply(body, onFailure = { richFailed = true })
+        return
+    }
     val type = MaterialTheme.typography
     val prose = type.bodyLarge.copy(lineHeight = 26.sp, letterSpacing = 0.sp)
     val typography = markdownTypography(

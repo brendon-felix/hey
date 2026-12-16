@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     id("com.android.application") version "9.1.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
@@ -11,11 +13,42 @@ android {
         applicationId = "dev.felixb.hey"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.3.11"
+        versionCode = 17
+        versionName = "0.3.12"
     }
 
     buildFeatures { compose = true }
+}
+
+val rendererDir = rootProject.layout.projectDirectory.dir("renderer")
+val rendererAssets = layout.buildDirectory.dir("generated/rich-assets")
+val installRenderer = tasks.register<Exec>("installRenderer") {
+    workingDir(rendererDir)
+    inputs.files(rendererDir.file("package.json"), rendererDir.file("package-lock.json"))
+    outputs.dir(rendererDir.dir("node_modules"))
+    commandLine("npm", "ci", "--no-audit", "--no-fund")
+}
+abstract class BundleRenderer : DefaultTask() {
+    @get:Internal abstract val renderer: DirectoryProperty
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+    @get:Inject abstract val exec: org.gradle.process.ExecOperations
+
+    @TaskAction fun bundle() {
+        exec.exec {
+            workingDir(renderer.get().asFile)
+            commandLine("npm", "run", "build", "--", assets.get().dir("rich").asFile.absolutePath)
+        }
+    }
+}
+val bundleRenderer = tasks.register<BundleRenderer>("bundleRenderer") {
+    dependsOn(installRenderer)
+    renderer.set(rendererDir)
+    sources.from(rendererDir.asFileTree.matching { exclude("node_modules/**") })
+    assets.set(rendererAssets)
+}
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(bundleRenderer, BundleRenderer::assets)
 }
 
 dependencies {

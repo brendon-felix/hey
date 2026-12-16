@@ -1,4 +1,7 @@
 .gradle/
+renderer/node_modules/
+!renderer/package.json
+!renderer/package-lock.json
 .kotlin/
 .idea/
 build/
