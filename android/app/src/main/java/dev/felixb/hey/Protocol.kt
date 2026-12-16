@@ -46,6 +46,25 @@ private fun isAttachmentContext(text: String): Boolean = text.startsWith(
     "<context>\nThe following items were attached by the user. They are up-to-date and don't need to be re-read.\n",
 ) && text.endsWith("\n</context>")
 
+// These are host-generated model inputs, stored as user-role text by Rig.
+// Recognize the envelopes, not arbitrary XML a user may have typed.
+private const val summaryPrefix = "The conversation before this point was compacted into this summary:\n\n<summary>\n"
+private const val summarySuffix = "\n</summary>"
+private fun String.compactionSummary(): String? =
+    takeIf { it.startsWith(summaryPrefix) && it.endsWith(summarySuffix) }
+        ?.removePrefix(summaryPrefix)?.removeSuffix(summarySuffix)
+
+private fun String.isPlanReminder(afterPrompt: Boolean = false): Boolean =
+    startsWith("<plan_mode>\n") && endsWith("\n</plan_mode>") &&
+        (afterPrompt || startsWith("<plan_mode>\nThis conversation is in plan mode: only tools "))
+
+private fun String.isWakePrompt(): Boolean =
+    this == "The hey host restarted while you were answering, which stopped your reply. " +
+        "Carry on from where you left off, unless it was already done." ||
+        (startsWith('`') && substring(1).substringBefore('`').let { machine ->
+            machine.isNotEmpty() && '\n' !in machine && startsWith("`$machine` reconnected. You asked to be continued when it did: ")
+        })
+
 internal data class Transcript(
     val history: List<Message>,
     val live: Run? = null,
@@ -79,10 +98,9 @@ internal data class Transcript(
                     "user" -> {
                         val raw = blocks.filter { it.text("type") == "text" }.mapNotNull { it.text("text") }
                         val attachments = blocks.filter { it.text("type") == "image" }.map { it.sentPhoto() } +
-                            raw.drop(1).filter(::isAttachmentContext).flatMap(::attachedFiles)
-                        val text = raw.filterIndexed { index, text ->
-                            text.isNotBlank() && (index == 0 || (!isAttachmentContext(text) &&
-                                !(text.startsWith("<plan_mode>\n") && text.endsWith("\n</plan_mode>"))))
+                            raw.filter(::isAttachmentContext).flatMap(::attachedFiles)
+                        val text = raw.filterIndexed { part, body -> body.isNotBlank() && !isAttachmentContext(body) &&
+                            !body.isPlanReminder(afterPrompt = part > 0) && !body.isWakePrompt()
                         }.ifEmpty { if (attachments.isEmpty()) emptyList() else listOf("") }
                         // Rig records tool results as user messages too. They do not end a reply.
                         for (block in blocks) {
@@ -90,12 +108,13 @@ internal data class Transcript(
                                 reply = reply.finishCall(block) + block.steeringMessages()
                             }
                         }
-                        if (text.isNotEmpty()) {
-                            flushReply(index)
-                            text.forEachIndexed { part, body ->
-                                keys += "user:${start + index}:$part"
-                                history += Message("user", body, attachments = if (part == 0) attachments else emptyList())
-                            }
+                        if (text.isNotEmpty() || raw.any { it.isWakePrompt() }) flushReply(index)
+                        text.forEachIndexed { part, body ->
+                            val summary = body.compactionSummary()
+                            val role = if (summary == null) "user" else "summary"
+                            keys += "$role:${start + index}:$part"
+                            history += Message(role, summary ?: body,
+                                attachments = if (part == 0 && summary == null) attachments else emptyList())
                         }
                     }
                     "assistant" -> {
@@ -116,7 +135,9 @@ internal data class Transcript(
             }
             flushReply(saved.size)
             return Transcript(
-                history, line["running"].obj()?.let { Run(prompt = it.text("prompt").orEmpty()) },
+                history, line["running"].obj()?.let { Run(prompt = it.text("prompt")?.takeUnless { text ->
+                    text.isWakePrompt() || text.isPlanReminder() || isAttachmentContext(text)
+                }.orEmpty()) },
                 planning = line.flag("plan"), historyKeys = keys,
             )
         }
@@ -154,6 +175,8 @@ internal data class Transcript(
             }
             "steered" -> copy(live = next.copy(parts = run.parts + ReplySection.User(line.text("prompt").orEmpty())))
             "notice" -> copy(live = next.copy(parts = run.parts + ReplySection.Notice(line.text("text").orEmpty())))
+            "compacted" -> copy(live = next.copy(parts = run.parts.closeText() +
+                ReplySection.Compaction(line.text("summary").orEmpty())))
             "thought" -> {
                 val duration = line["duration"].obj()
                 val seconds = (duration?.number("secs") ?: 0L) + (duration?.number("nanos") ?: 0L) / 1e9

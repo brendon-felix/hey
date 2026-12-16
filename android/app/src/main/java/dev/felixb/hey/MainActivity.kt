@@ -754,6 +754,10 @@ private fun SendReplyDialog(
 
 @Composable
 internal fun MessageRow(message: Message, rich: Boolean = true) {
+    if (message.role == "summary") {
+        CompactionSummary(message.text)
+        return
+    }
     val user = message.role == "user"
     val colors = MaterialTheme.colorScheme
     if (user) {

@@ -8,6 +8,7 @@ internal sealed interface ReplySection {
     data class Text(val text: String, val complete: Boolean = false) : ReplySection
     data class Activity(val details: ResponseActivity) : ReplySection
     data class Notice(val text: String) : ReplySection
+    data class Compaction(val summary: String) : ReplySection
     data class User(val text: String) : ReplySection
     data class Call(
         val name: String,

@@ -37,6 +37,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +114,22 @@ internal fun PendingMessage(title: String, text: String, editEnabled: Boolean, e
 }
 
 @Composable
+internal fun CompactionSummary(summary: String) {
+    var expanded by rememberSaveable(summary) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (summary.isBlank()) Text("Conversation compacted", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "Hide conversation summary" else "Conversation compacted · Show summary")
+        }
+        if (expanded) Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.large) {
+            Column(Modifier.padding(16.dp)) { ResponseMarkdown(summary) }
+        }
+    }
+}
+
+@Composable
 internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var index = 0
@@ -129,6 +146,7 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
                 is ReplySection.Activity -> Unit // Rendered with adjacent work above.
                 is ReplySection.Text -> ResponseMarkdown(part.text, streaming = !complete && !part.complete)
                 is ReplySection.User -> MessageRow(Message("user", part.text))
+                is ReplySection.Compaction -> CompactionSummary(part.summary)
                 is ReplySection.Notice -> Text(part.text, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 is ReplySection.Call -> Unit // Consecutive calls are drawn above as one group.
