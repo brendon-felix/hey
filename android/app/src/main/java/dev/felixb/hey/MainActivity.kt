@@ -182,20 +182,23 @@ private fun HeyApp(model: HeyModel) {
                 val surface = MaterialTheme.colorScheme.surface
                 val density = LocalDensity.current
                 val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
-                val fadeEnd = statusTop + with(density) { 24.dp.toPx() }
-                // Protect the system icons, not the whole toolbar: let text show just below them.
+                val controlHeight = 48.dp
+                val fadeTail = 48.dp
+                val controlBottom = statusTop + with(density) { controlHeight.toPx() }
+                val fadeEnd = controlBottom + with(density) { fadeTail.toPx() }
+                // Keep the transcript visible even at the edge, with no solid band behind the controls.
                 val fade = if (showThread) Modifier.background(Brush.verticalGradient(
-                    0f to surface,
-                    (.65f * statusTop / fadeEnd) to surface.copy(alpha = .92f),
-                    (statusTop / fadeEnd) to surface.copy(alpha = .44f),
+                    0f to surface.copy(alpha = .88f),
+                    (statusTop / fadeEnd) to surface.copy(alpha = .76f),
+                    (controlBottom / fadeEnd) to surface.copy(alpha = .42f),
                     1f to surface.copy(alpha = 0f),
                     endY = fadeEnd,
-                )) else Modifier
+                )).padding(bottom = fadeTail) else Modifier
                 TopAppBar(
                     modifier = fade,
                     colors = if (showThread) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                         else TopAppBarDefaults.topAppBarColors(),
-                    expandedHeight = if (showThread) 48.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
+                    expandedHeight = if (showThread) controlHeight else TopAppBarDefaults.TopAppBarExpandedHeight,
                     title = {
                         if (showThread && state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary)
@@ -203,14 +206,15 @@ private fun HeyApp(model: HeyModel) {
                     navigationIcon = {
                         if (connected && !wide) IconButton(
                             onClick = { scope.launch { drawer.open() } },
+                            modifier = Modifier.padding(start = if (showThread) 12.dp else 0.dp),
                             colors = IconButtonDefaults.iconButtonColors(
-                                containerColor = if (showThread) surface else Color.Transparent,
+                                containerColor = if (showThread) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
                             ),
                         ) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
                     },
                     actions = {
-                        if (selected != null) IconButton(onClick = newChat,
-                            colors = IconButtonDefaults.iconButtonColors(containerColor = surface),
+                        if (selected != null) IconButton(onClick = newChat, modifier = Modifier.padding(end = 12.dp),
+                            colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
                         ) { ChatIcon(ChatGlyph.NewChat, "New chat") }
                     },
                 )
