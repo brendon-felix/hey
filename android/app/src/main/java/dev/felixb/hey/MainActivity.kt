@@ -2,12 +2,17 @@
 
 package dev.felixb.hey
 
+import android.content.ActivityNotFoundException
 import android.os.Build
+import androidx.core.content.FileProvider
+import java.io.File
+import java.io.IOException
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -78,6 +83,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
@@ -363,14 +370,49 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val queued = state.queued[thread]
     val attachments = state.attachments[thread].orEmpty()
     val attaching = thread in state.attaching
+    val inputFocus = remember(thread) { FocusRequester() }
+    var previousAttachmentCount by remember(thread) { mutableStateOf(attachments.size) }
+    LaunchedEffect(attachments.size) {
+        val added = attachments.size > previousAttachmentCount
+        previousAttachmentCount = attachments.size
+        if (added) {
+            inputFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
     var viaMention by rememberSaveable(thread) { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) model.attach(thread, uri, viaMention)
+    var attachmentSources by remember(thread) { mutableStateOf(false) }
+    val context = LocalContext.current
+    var capturePath by rememberSaveable(thread) { mutableStateOf<String?>(null) }
+    val authority = "${context.packageName}.capture"
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val file = capturePath?.let(::File)
+        capturePath = null
+        if (file != null) {
+            if (success) model.attach(thread, listOf(FileProvider.getUriForFile(context, authority, file)), viaMention) { file.delete() }
+            else file.delete()
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.attach(thread, listOf(uri), viaMention)
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
+        if (uris.isNotEmpty()) model.attach(thread, uris, viaMention)
     }
     fun pick(mention: Boolean) {
         viaMention = mention
+        attachmentSources = true
+    }
+    fun launchSource(open: () -> Unit) {
+        attachmentSources = false
         keyboard?.hide()
-        picker.launch(arrayOf("*/*"))
+        try { open() } catch (_: ActivityNotFoundException) {
+            capturePath?.let { File(it).delete() }
+            capturePath = null
+            model.attachmentError(thread, "No app is available for that attachment source.")
+        } catch (_: IOException) {
+            model.attachmentError(thread, "Couldn’t prepare a camera photo.")
+        }
     }
     val steering = state.steering[thread]
     val planning = state.transcript?.planning == true
@@ -403,15 +445,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                     editEnabled = draft.isBlank() && attachments.isEmpty() && !attaching,
                     edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
             }
-            for ((index, attachment) in attachments.withIndex()) {
-                Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(attachment.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium)
-                    IconButton(onClick = { model.removeAttachment(thread, index) }, enabled = !sending) {
-                        ChatIcon(ChatGlyph.Close, "Remove ${attachment.name}")
-                    }
-                }
-            }
+            if (attachments.isNotEmpty()) AttachmentPreviews(attachments, !sending) { model.removeAttachment(thread, it) }
             state.attachmentErrors[thread]?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
             if (attachmentTrigger(draft) && !attaching && !sending && attachments.size < MAX_ATTACHMENTS) {
                 TextButton(onClick = { pick(true) }) { Text("Attach a file or photo") }
@@ -429,16 +463,28 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-                IconButton(onClick = { pick(attachmentTrigger(draft)) }, enabled = !attaching && !sending &&
-                    attachments.size < MAX_ATTACHMENTS) {
-                    if (attaching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else ChatIcon(ChatGlyph.Add, "Add attachment")
+                Box {
+                    IconButton(onClick = { pick(attachmentTrigger(draft)) }, enabled = !attaching && !sending &&
+                        attachments.size < MAX_ATTACHMENTS) {
+                        if (attaching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else ChatIcon(ChatGlyph.Add, "Add attachment")
+                    }
+                    AttachmentSourceMenu(attachmentSources && !attaching && !sending, dismiss = { attachmentSources = false },
+                        camera = { launchSource {
+                            val cache = File(context.cacheDir, "attachment-captures").apply { mkdirs() }
+                            val file = File.createTempFile("Photo-", ".jpg", cache)
+                            capturePath = file.path
+                            camera.launch(FileProvider.getUriForFile(context, authority, file))
+                        } },
+                        photos = { launchSource { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+                        files = { launchSource { filePicker.launch(arrayOf("*/*")) } },
+                    )
                 }
                 val hint = if (planning) "Describe what to plan" else "Reply in thread"
                 BasicTextField(fieldValue, {
                     field = it
                     if (it.text != draft) model.editDraft(thread, it.text)
-                }, Modifier.weight(1f).semantics { contentDescription = hint }, readOnly = sending,
+                }, Modifier.weight(1f).focusRequester(inputFocus).semantics { contentDescription = hint }, readOnly = sending,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                     cursorBrush = SolidColor(colors.primary), maxLines = 5, decorationBox = { input ->
                         Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 12.dp),

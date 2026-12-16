@@ -19,7 +19,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-internal enum class ChatGlyph { Conversations, Close, Settings, Search, Add, Send, Stop, Run, Attention, Unread }
+internal enum class ChatGlyph { Conversations, Close, Settings, Search, Add, Camera, Photos, Files, Send, Stop, Run, Attention, Unread }
 
 @Composable
 internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = LocalContentColor.current) {
@@ -40,6 +40,22 @@ internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = Loc
                     line(9, 4, 9, 8); line(15, 10, 15, 14); line(10, 16, 10, 20)
                 }
                 ChatGlyph.Add -> { line(5, 12, 19, 12); line(12, 5, 12, 19) }
+                ChatGlyph.Camera -> {
+                    drawRoundRect(tint, Offset(3f, 7f), Size(18f, 13f), CornerRadius(2f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    line(8, 7, 10, 4); line(10, 4, 14, 4); line(14, 4, 16, 7)
+                    drawCircle(tint, 3f, Offset(12f, 13.5f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                }
+                ChatGlyph.Photos -> {
+                    drawRoundRect(tint, Offset(3f, 4f), Size(18f, 16f), CornerRadius(2f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    drawCircle(tint, 1.4f, Offset(9f, 9f))
+                    line(4, 17, 9, 13); line(9, 13, 12, 16); line(12, 16, 16, 11); line(16, 11, 20, 15)
+                }
+                ChatGlyph.Files -> {
+                    line(3, 5, 9, 5); line(9, 5, 12, 8); line(12, 8, 21, 8)
+                    line(21, 8, 21, 19); line(21, 19, 3, 19); line(3, 19, 3, 5)
+                }
                 ChatGlyph.Send -> { line(12, 19, 12, 5); line(6, 11, 12, 5); line(18, 11, 12, 5) }
                 ChatGlyph.Stop -> drawRoundRect(tint, Offset(6f, 6f), Size(12f, 12f), CornerRadius(2f))
                 ChatGlyph.Run -> { line(6, 7, 11, 12); line(11, 12, 6, 17); line(13, 17, 19, 17) }

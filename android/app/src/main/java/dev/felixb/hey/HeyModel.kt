@@ -381,17 +381,30 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.update { it.copy(sendProblems = it.sendProblems - thread) }
     }
 
-    fun attach(thread: String, uri: android.net.Uri, viaMention: Boolean) {
-        val client = api ?: return
-        if (mutable.value.selected?.id != thread || thread in mutable.value.attaching || mutable.value.sending != null) return
+    fun attach(thread: String, uris: List<android.net.Uri>, viaMention: Boolean, onFinished: () -> Unit = {}) {
+        val client = api
+        if (client == null || uris.isEmpty() || mutable.value.selected?.id != thread ||
+            thread in mutable.value.attaching || mutable.value.sending != null) {
+            onFinished()
+            return
+        }
         mutable.update { it.copy(attaching = it.attaching + thread, attachmentErrors = it.attachmentErrors - thread) }
         viewModelScope.launch {
             try {
-                val attachment = withContext(Dispatchers.IO) { readChatAttachment(getApplication<Application>().contentResolver, uri) }
+                val existing = mutable.value.attachments[thread].orEmpty()
+                val room = MAX_ATTACHMENTS - existing.size
+                if (uris.size > room) throw IOException("You can attach up to $MAX_ATTACHMENTS items.")
+                val wireBudget = MAX_ATTACHMENTS_WIRE - existing.sumOf { it.wireBytes }
+                val imageBudget = (wireBudget / uris.size - 1024) * 3 / 4
+                if (imageBudget < 1024) throw IOException("The attachments are already at the size limit.")
+                val added = withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    uris.map { readChatAttachment(resolver, it, imageBudget) }
+                }
                 if (api !== client) return@launch
                 mutable.update { state ->
                     val existing = state.attachments[thread].orEmpty()
-                    val next = existing + attachment
+                    val next = existing + added
                     val draft = state.drafts[thread].orEmpty()
                     if (next.size > MAX_ATTACHMENTS || next.sumOf { it.wireBytes } > MAX_ATTACHMENTS_WIRE) {
                         state.copy(attachmentErrors = state.attachmentErrors + (thread to "Too many attachments or the total is too large."))
@@ -405,9 +418,14 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 if (api === client) mutable.update { it.copy(attachmentErrors = it.attachmentErrors +
                     (thread to "Could not open the selected attachment.")) }
             } finally {
+                onFinished()
                 if (api === client) mutable.update { it.copy(attaching = it.attaching - thread) }
             }
         }
+    }
+
+    fun attachmentError(thread: String, message: String) {
+        mutable.update { it.copy(attachmentErrors = it.attachmentErrors + (thread to message)) }
     }
 
     fun removeAttachment(thread: String, index: Int) {
