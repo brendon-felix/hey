@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -108,7 +110,7 @@ private fun HeyApp(model: HeyModel) {
     BackHandler(selected != null) { model.select(null) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
-        Scaffold(topBar = {
+        Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
             TopAppBar(
                 title = { Text(if (!wide) selected?.title ?: "hey" else "hey", maxLines = 1,
                     overflow = TextOverflow.Ellipsis) },
@@ -116,7 +118,9 @@ private fun HeyApp(model: HeyModel) {
                     if (!wide && selected != null) TextButton(onClick = { model.select(null) }) { Text("Threads") }
                 },
                 actions = {
-                    if (state.host != null) TextButton(onClick = { settings = true }) { Text("Server") }
+                    if (state.host != null && (wide || selected == null)) {
+                        TextButton(onClick = { settings = true }) { Text("Server") }
+                    }
                 },
             )
         }) { padding ->
