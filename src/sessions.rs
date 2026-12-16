@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{compaction, mention};
 
+mod retention;
+
 const ID_FORMAT: &str = "%Y%m%d-%H%M%S%3f";
 
 /// Where the marks of a store's conversations are kept, beside its `logs/`;
@@ -147,6 +149,9 @@ pub struct Mark {
     pub pinned: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Manually restoring an archived conversation starts a new inactivity window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retention_reset_ms: Option<u64>,
     /// An answer ended that no client has shown yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
@@ -359,12 +364,14 @@ impl Sessions {
 
     /// When a conversation was last written, without loading its messages or blobs.
     pub fn modified_at(&self, id: &SessionId) -> Option<std::time::SystemTime> {
-        self.dir
-            .join("logs")
-            .join(format!("{}.jsonl", id.as_str()))
+        self.log_path(id)
             .metadata()
             .and_then(|meta| meta.modified())
             .ok()
+    }
+
+    fn log_path(&self, id: &SessionId) -> PathBuf {
+        self.dir.join("logs").join(format!("{}.jsonl", id.as_str()))
     }
 
     /// Every session with at least one message, newest first.
@@ -496,7 +503,7 @@ impl Sessions {
     pub fn delete(&self, id: &SessionId) -> Result<bool> {
         // The store keeps a log as `logs/<name>.jsonl` and has no call to
         // remove one.
-        let log = self.dir.join("logs").join(format!("{}.jsonl", id.as_str()));
+        let log = self.log_path(id);
         let removed = match fs::remove_file(&log) {
             Ok(()) => true,
             Err(error) if error.kind() == ErrorKind::NotFound => false,
@@ -549,8 +556,12 @@ impl Sessions {
         if *mark == Mark::default() {
             marks.remove(id);
         }
+        self.write_marks(&marks)
+    }
+
+    fn write_marks(&self, marks: &BTreeMap<SessionId, Mark>) -> Result<()> {
         let path = self.dir.join(MARKS);
-        crate::fsio::write_atomic(&path, serde_json::to_vec_pretty(&marks)?)
+        crate::fsio::write_atomic(&path, serde_json::to_vec_pretty(marks)?)
             .with_context(|| format!("cannot write {}", path.display()))
     }
 }

@@ -245,6 +245,50 @@ impl Host {
         })
     }
 
+    /// Run once at startup and once an hour thereafter, on the store owner.
+    pub fn start_retention(self: &Arc<Self>, enabled: bool) {
+        if !enabled {
+            return;
+        }
+        let host = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut hourly = tokio::time::interval(Duration::from_secs(3600));
+            hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                hourly.tick().await;
+                let Some(host) = host.upgrade() else { break };
+                let sweep = tokio::task::spawn_blocking(move || host.sweep_retention()).await;
+                match sweep {
+                    Ok(Ok(())) => (),
+                    Ok(Err(error)) => tracing::warn!(%error, "conversation retention failed"),
+                    Err(error) => tracing::warn!(%error, "conversation retention task failed"),
+                }
+            }
+        });
+    }
+
+    fn sweep_retention(&self) -> Result<()> {
+        let mut threads = self.lock();
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let counts = self.sessions.retain_recent(SystemTime::now(), |id| {
+            threads.get(id).is_some_and(|thread| thread.run.is_some()) || self.wakes.pending(id)
+        })?;
+        if counts.archived != 0 || !counts.trashed.is_empty() {
+            for id in &counts.trashed {
+                threads.remove(id);
+            }
+            tracing::info!(
+                archived = counts.archived,
+                trashed = counts.trashed.len(),
+                "conversation retention applied"
+            );
+            self.publish(&threads);
+        }
+        Ok(())
+    }
+
     /// What the config gave, as of the last time it was read.
     fn conf(&self) -> Arc<Conf> {
         self.conf
@@ -462,7 +506,7 @@ impl Host {
     }
 
     pub fn archive(&self, id: &SessionId, archived: bool) -> Result<()> {
-        self.sessions.mark(id, |mark| mark.archived = archived)?;
+        self.sessions.mark(id, |mark| mark.set_archived(archived))?;
         self.publish(&self.lock());
         Ok(())
     }
@@ -622,6 +666,11 @@ impl Host {
     /// Removes the thread, unless it is answering.
     pub fn delete(&self, id: &SessionId) -> Result<(), ThreadError> {
         let mut threads = self.lock();
+        if self.sessions.is_trashed(id).map_err(ThreadError::Other)? {
+            return Err(ThreadError::Other(anyhow::anyhow!(
+                "this conversation is in trash"
+            )));
+        }
         if threads.get(id).is_some_and(|thread| thread.run.is_some()) {
             return Err(ThreadError::Busy);
         }
@@ -650,6 +699,10 @@ impl Host {
 
     fn open_thread(&self, id: &SessionId, follow: Option<Option<String>>) -> Result<Opened> {
         let mut threads = self.lock();
+        anyhow::ensure!(
+            !self.sessions.is_trashed(id)?,
+            "this conversation is in trash"
+        );
         let thread = self.thread(&mut threads, id);
         let run = thread.run.clone();
         let plan = thread.notes.planning();
@@ -760,6 +813,11 @@ impl Host {
         let compactor = Compactor::new(&conf.compaction, &model, &conf.providers)
             .map_err(ThreadError::Other)?;
         let mut threads = self.lock();
+        if self.sessions.is_trashed(&id).map_err(ThreadError::Other)? {
+            return Err(ThreadError::Other(anyhow::anyhow!(
+                "this conversation is in trash"
+            )));
+        }
         let thread = self.thread(&mut threads, &id);
         let compactor = compactor.keeping(thread.notes.clone());
         if thread.run.is_some() {
@@ -2218,18 +2276,22 @@ impl Host {
             };
             (id.clone(), activity)
         });
-        let unseen = marks
+        let marked = marks
             .iter()
-            .filter(|(id, mark)| mark.unseen && !threads.contains_key(*id))
+            .filter(|(id, mark)| {
+                (mark.unseen || mark.archived)
+                    && !threads.contains_key(*id)
+                    && !self.sessions.is_trashed(id).unwrap_or(false)
+            })
             .map(|(id, mark)| {
                 let activity = Activity {
                     run: None,
-                    status: ThreadStatus::Unseen,
+                    status: status(None, mark),
                     archived: mark.archived,
                 };
                 (id.clone(), activity)
             });
-        let now: Activities = ran.chain(unseen).collect();
+        let now: Activities = ran.chain(marked).collect();
         self.activity.send_if_modified(|activity| {
             let changed = *activity != now;
             *activity = now;

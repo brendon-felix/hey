@@ -424,6 +424,8 @@ impl Default for Editor {
 #[serde(default, deny_unknown_fields)]
 pub struct Sessions {
     dir: Option<String>,
+    /// Automatically archive inactive conversations and move older logs to trash.
+    pub auto_retention: bool,
     /// Keep every conversation as a Markdown file, redrawn as it goes, to
     /// read in an editor, `bat` or Obsidian.
     markdown: bool,
@@ -435,6 +437,7 @@ impl Default for Sessions {
     fn default() -> Self {
         Self {
             dir: None,
+            auto_retention: false,
             markdown: true,
             markdown_dir: None,
         }

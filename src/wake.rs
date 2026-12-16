@@ -146,7 +146,6 @@ impl Wakes {
         self.take(id);
     }
 
-    #[cfg(test)]
     pub fn pending(&self, id: &SessionId) -> bool {
         self.waiting().contains_key(id)
     }

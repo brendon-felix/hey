@@ -117,6 +117,14 @@ outline_edit = "in_place"
 # `/resume` and `hey --resume` continue a saved conversation.
 # Default: the platform's data directory, under hey/sessions.
 # dir = "~/.hey/sessions"
+# On the machine that stores the conversations, archive after 7 days and
+# move logs to recoverable trash after 30 days since the last write.
+# Pinned threads and threads answering or waiting to resume are skipped.
+# Runs at startup and hourly. Trash is never emptied automatically.
+# To recover one, stop the store owner, refresh the log's modification time,
+# and move sessions/trash/<id>.jsonl back to sessions/logs/<id>.jsonl.
+# If it was archived, unarchive it from the conversation list after restarting.
+auto_retention = false
 
 [shared]
 # A repository of files and directories on the host that every client can

@@ -248,6 +248,7 @@ pub async fn run(config: &Config) -> Result<()> {
         Err(error) => return Err(error.into()),
     }
     let host = Arc::new(Host::new(config, Hosting::Background).await?);
+    host.start_retention(config.sessions.auto_retention);
     #[cfg(unix)]
     let listener = UnixListener::bind(&endpoint)
         .with_context(|| format!("cannot bind local worker socket {}", endpoint.display()))?;
