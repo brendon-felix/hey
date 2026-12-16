@@ -106,6 +106,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -302,13 +303,21 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
     // Capture the anchor before Compose lays out the new saved rows in place of the live tail.
     val followOnSave = remember(state.latestRevision) { !awayFromLatest }
     LaunchedEffect(state.latestRevision) { if (followOnSave) scroll.requestScrollToItem(0) }
-    val hasOlder = (state.historyWindow?.start ?: 0) > 0
-    LaunchedEffect(thread, hasOlder, state.olderError) {
-        if (hasOlder && state.olderError == null) {
+    val historyCursor = state.historyWindow?.start ?: 0
+    val hasOlder = historyCursor > 0
+    // Count the rows ahead of the history marker, including the live tail.
+    val olderBoundary = (transcript?.history?.size ?: 0) +
+        (if (transcript?.ending != null) 1 else 0) +
+        (if (live != null) 1 else 0) + (if (!live?.prompt.isNullOrBlank()) 1 else 0)
+    LaunchedEffect(thread, historyCursor, olderBoundary, state.loadingOlder, state.olderError, state.resumeEpoch) {
+        if (hasOlder && !state.loadingOlder && state.olderError == null) {
             snapshotFlow {
-                val moved = scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > 0
-                moved && scroll.layoutInfo.visibleItemsInfo.any { it.key == "older-history" }
-            }.collect { atOlderEdge -> if (atOlderEdge) model.loadOlder(thread) }
+                val layout = scroll.layoutInfo
+                // Wait for layout to catch up with the current page before deciding again.
+                layout.totalItemsCount == olderBoundary + 1 &&
+                    nearOlderHistory(layout.visibleItemsInfo.maxOfOrNull { it.index }, olderBoundary)
+            }.first { it }
+            model.loadOlder(thread)
         }
     }
     Column(modifier) {
@@ -349,9 +358,12 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
                     }) { _, message -> MessageRow(message) }
                     if (hasOlder) item("older-history") {
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                            state.olderError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                            if (state.loadingOlder) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else TextButton(onClick = { model.loadOlder(thread) }) { Text("Load older messages") }
+                            if (state.loadingOlder) CircularProgressIndicator(Modifier.size(20.dp)
+                                .semantics { contentDescription = "Loading older messages" }, strokeWidth = 2.dp)
+                            state.olderError?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { model.loadOlder(thread) }) { Text("Retry older messages") }
+                            }
                         }
                     }
                     if (!hasOlder && live == null && transcript.history.isEmpty()) {

@@ -5,7 +5,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-internal const val HISTORY_PAGE_SIZE = 40
+// Matches the v1 server's maximum raw entries per page.
+internal const val HISTORY_PAGE_SIZE = 100
+private const val HISTORY_PREFETCH_ROWS = 24
+
+/** Indices grow toward older history in the reversed transcript list. */
+internal fun nearOlderHistory(oldestVisible: Int?, boundary: Int): Boolean =
+    oldestVisible != null && oldestVisible in 0..boundary && boundary - oldestVisible <= HISTORY_PREFETCH_ROWS
 
 /** Raw history stays indexed by the host, independent of how rows are grouped. */
 internal data class HistoryWindow(

@@ -8,7 +8,7 @@ Type `/` at the start of the composer to see supported commands. Pick a suggesti
 
 Tap **+**, or type a standalone `@` and choose **Attach a file or photo**, to open the attachment menu. **Photos** opens Android’s photo picker with multi-select, **Camera** takes a photo, and **Files** opens Android’s document picker with recent items and search. Selected photos and documents appear as removable previews in the composer. The app reads only the items you choose. Add a message before sending. UTF-8 text files and images are supported; large photos are reduced to fit the server request. An attachment stays with a queued draft, but the Android app does not send attachments as live steering.
 
-Threads open at the newest 40 saved entries. Scroll back to load earlier pages, and use the down arrow above the composer to jump to the latest message. This does not change the conversation or what the model can see. On older servers, the app still displays history in pages, but downloads the full snapshot once per refresh because those servers cannot send partial history.
+Threads open at the newest 100 saved entries. As you scroll back, the app prefetches up to 100 more entries when you come within 24 visible transcript rows of the oldest loaded page. Use the down arrow above the composer to jump to the latest message. This does not change the conversation or what the model can see. On older servers, the app still displays history in pages, but downloads the full snapshot once per refresh because those servers cannot send partial history.
 
 ## Build and install
 
