@@ -157,9 +157,14 @@ private fun HeyApp(model: HeyModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
         val connected = state.host != null
-        LaunchedEffect(wide, connected, selected == null) {
-            if (connected && !wide && selected == null) drawer.open()
-            else if (!connected || wide) drawer.snapTo(DrawerValue.Closed)
+        LaunchedEffect(wide, connected) {
+            if (!connected || wide) drawer.snapTo(DrawerValue.Closed)
+        }
+        val newChat = {
+            keyboard?.hide()
+            model.select(null)
+            if (!wide) scope.launch { drawer.close() }
+            Unit
         }
         val chat: @Composable () -> Unit = {
             val showThread = connected && selected != null
@@ -176,11 +181,7 @@ private fun HeyApp(model: HeyModel) {
                     modifier = fade,
                     colors = if (showThread) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                         else TopAppBarDefaults.topAppBarColors(),
-                    expandedHeight = when {
-                        !showThread -> TopAppBarDefaults.TopAppBarExpandedHeight
-                        !wide || state.transcript?.planning == true -> 48.dp
-                        else -> 0.dp
-                    },
+                    expandedHeight = if (showThread) 48.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                     title = {
                         if (!showThread) Text("hey", style = MaterialTheme.typography.titleMedium)
                         else if (state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
@@ -192,13 +193,21 @@ private fun HeyApp(model: HeyModel) {
                             scope.launch { drawer.open() }
                         }) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
                     },
+                    actions = {
+                        if (selected != null) IconButton(onClick = newChat) { ChatIcon(ChatGlyph.NewChat, "New chat") }
+                    },
                 )
             }) { padding ->
                 val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
                 when {
                     !connected -> Setup(state, model::connect, content)
-                    selected == null -> Box(content, contentAlignment = Alignment.Center) {
-                        Text("Open a conversation to continue.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    selected == null -> key(state.newDraft) {
+                        Column(content) {
+                            Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Text("What can I help with?", style = MaterialTheme.typography.headlineSmall)
+                            }
+                            Composer(state.newDraft, state, model, Modifier.align(Alignment.CenterHorizontally), newChat = true)
+                        }
                     }
                     else -> key(selected.id) {
                         val bottomAndSides = PaddingValues(start = padding.calculateStartPadding(LocalLayoutDirection.current),
@@ -212,7 +221,7 @@ private fun HeyApp(model: HeyModel) {
         if (!connected) chat()
         else if (wide) Row(Modifier.fillMaxSize()) {
             Surface(Modifier.width(304.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Threads(state, model::select, model::refreshThreads, { settings = true },
+                Threads(state, model::select, model::refreshThreads, { settings = true }, newChat,
                     Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing))
             }
             Box(Modifier.weight(1f)) { chat() }
@@ -223,7 +232,7 @@ private fun HeyApp(model: HeyModel) {
                     keyboard?.hide()
                     model.select(row)
                     scope.launch { drawer.close() }
-                }, model::refreshThreads, { settings = true }, Modifier.fillMaxSize(),
+                }, model::refreshThreads, { settings = true }, newChat, Modifier.fillMaxSize(),
                     close = { keyboard?.hide(); scope.launch { drawer.close() } })
             }
         }, content = chat)
@@ -260,6 +269,7 @@ private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: 
 @Composable
 private fun Threads(
     state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, settings: () -> Unit,
+    newChat: () -> Unit,
     modifier: Modifier, close: (() -> Unit)? = null,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
@@ -274,6 +284,10 @@ private fun Threads(
             Text("Conversations", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
             if (close != null) IconButton(onClick = close) { ChatIcon(ChatGlyph.Close, "Close conversations") }
+        }
+        FilledTonalButton(onClick = newChat, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            ChatIcon(ChatGlyph.NewChat)
+            Text("New chat", Modifier.padding(start = 8.dp))
         }
         TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             placeholder = { Text("Find a thread") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
@@ -422,7 +436,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
 }
 
 @Composable
-private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier: Modifier) {
+private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier: Modifier, newChat: Boolean = false) {
     val keyboard = LocalSoftwareKeyboardController.current
     val draft = state.drafts[thread].orEmpty()
     val running = state.transcript?.live != null
@@ -479,7 +493,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val steering = state.steering[thread].orEmpty()
     val planning = state.transcript?.planning == true
     val slash = slashInput(draft)
-    val suggestions = commandSuggestions(draft)
+    val suggestions = if (newChat) emptyList() else commandSuggestions(draft)
     val action = composerAction(draft, running)
     val colors = MaterialTheme.colorScheme
     var field by remember(thread) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
@@ -492,6 +506,8 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
         Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
+            if (newChat && slash != null) Text("Send a message to start the chat. Use // for a literal slash.",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (suggestions.isNotEmpty()) SlashSuggestions(suggestions) { command ->
                 val selected = "/${command.keyword} "
                 field = TextFieldValue(selected, TextRange(selected.length))
@@ -542,7 +558,9 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(problem, Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { model.acknowledgeSendProblem(thread) }) { Text("Dismiss") }
+                    if (newChat && state.unconfirmedFirstSend) {
+                        TextButton(onClick = { model.checkFirstSend(thread) }, enabled = state.sending == null) { Text("Check delivery") }
+                    } else TextButton(onClick = { model.acknowledgeSendProblem(thread) }) { Text("Dismiss") }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
@@ -563,7 +581,11 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                         files = { launchSource { filePicker.launch(arrayOf("*/*")) } },
                     )
                 }
-                val hint = if (planning) "Describe what to plan" else "Reply in thread"
+                val hint = when {
+                    newChat -> "Message hey"
+                    planning -> "Describe what to plan"
+                    else -> "Reply in thread"
+                }
                 BasicTextField(fieldValue, {
                     field = it
                     if (it.text != draft) model.editDraft(thread, it.text)
@@ -576,9 +598,9 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                             input()
                         }
                     })
-                val enabled = state.transcript != null && state.sending == null && state.changingPlan == null && when (action) {
+                val enabled = (newChat || state.transcript != null) && state.sending == null && state.changingPlan == null && when (action) {
                     ComposerAction.Stop -> canControl
-                    ComposerAction.Run -> !slash?.name.isNullOrEmpty()
+                    ComposerAction.Run -> !newChat && !slash?.name.isNullOrEmpty()
                     ComposerAction.Send -> !attaching && draft.isNotBlank() && (running ||
                         (state.planError == null && problem == null && state.threadError == null))
                 }

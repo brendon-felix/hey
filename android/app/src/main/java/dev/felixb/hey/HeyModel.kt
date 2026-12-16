@@ -20,12 +20,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 
+internal fun newDraftId() = java.time.LocalDateTime.now().format(
+    java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmssSSS", java.util.Locale.ROOT),
+) + "_" + java.util.UUID.randomUUID()
+
 internal data class HeyState(
     val host: String? = null,
     val loadingConnection: Boolean = true,
     val threads: List<ThreadSummary>? = null,
     val activities: Map<String, ThreadActivity> = emptyMap(),
     val selected: ThreadSummary? = null,
+    val newDraft: String = newDraftId(),
+    val unconfirmedFirstSend: Boolean = false,
     val transcript: Transcript? = null,
     val listError: String? = null,
     val threadError: String? = null,
@@ -388,7 +394,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
 
     fun attach(thread: String, uris: List<android.net.Uri>, viaMention: Boolean, onFinished: () -> Unit = {}) {
         val client = api
-        if (client == null || uris.isEmpty() || mutable.value.selected?.id != thread ||
+        if (client == null || uris.isEmpty() || (mutable.value.selected?.id ?: mutable.value.newDraft) != thread ||
             thread in mutable.value.attaching || mutable.value.sending != null) {
             onFinished()
             return
@@ -569,7 +575,69 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     }
 
     fun send(thread: String) {
-        mutable.value.drafts[thread]?.takeIf(String::isNotBlank)?.let { submit(thread, it) }
+        val now = mutable.value
+        val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
+        if (thread == now.newDraft) sendFirst(now, draft) else submit(thread, draft)
+    }
+
+    private fun sendFirst(now: HeyState, draft: String) {
+        val client = api ?: return
+        val thread = now.newDraft
+        if (!foreground || now.selected != null || now.sending != null || now.unconfirmedFirstSend ||
+            thread in now.attaching || thread in now.sendProblems) return
+        mutable.update { it.copy(sending = thread) }
+        sendJob = viewModelScope.launch {
+            var posting = false
+            try {
+                val defaults = client.defaults()
+                posting = true
+                val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
+                client.start(thread, prompt, defaults, attachments = now.attachments[thread].orEmpty())
+                finishFirstSend(thread, prompt)
+            } catch (e: IOException) {
+                val uncertain = posting && (e !is HttpFailure || e.status !in listOf(400, 401, 403, 413, 422))
+                val problem = when {
+                    uncertain -> "Delivery wasn’t confirmed. Check before sending again."
+                    posting -> "The server refused the message. Your draft is still here."
+                    else -> "Couldn’t load the server settings. Your draft is still here."
+                }
+                mutable.update { it.copy(unconfirmedFirstSend = uncertain, sendProblems = it.sendProblems + (thread to problem)) }
+            } finally {
+                mutable.update { it.copy(sending = null) }
+            }
+        }
+    }
+
+    fun checkFirstSend(thread: String) {
+        val client = api ?: return
+        val now = mutable.value
+        if (!foreground || now.newDraft != thread || !now.unconfirmedFirstSend || now.sending != null) return
+        mutable.update { it.copy(sending = thread) }
+        sendJob = viewModelScope.launch {
+            try {
+                val line = client.openRecent(thread).first()
+                if (line["running"].obj() != null || line["messages"].array().isNotEmpty()) {
+                    finishFirstSend(thread, now.drafts[thread].orEmpty())
+                } else mutable.update { it.copy(unconfirmedFirstSend = false, sendProblems = it.sendProblems - thread) }
+            } catch (_: IOException) {
+                mutable.update { it.copy(sendProblems = it.sendProblems + (thread to "Couldn’t check delivery. Your draft is still here.")) }
+            } catch (_: NoSuchElementException) {
+                mutable.update { it.copy(sendProblems = it.sendProblems + (thread to "Couldn’t check delivery. Your draft is still here.")) }
+            } finally {
+                mutable.update { it.copy(sending = null) }
+            }
+        }
+    }
+
+    private fun finishFirstSend(thread: String, prompt: String) {
+        val now = mutable.value
+        val row = now.threads?.firstOrNull { it.id == thread } ?: ThreadSummary(thread,
+            prompt.lineSequence().firstOrNull().orEmpty().take(80).ifBlank { "New chat" }, "running")
+        mutable.update { it.copy(newDraft = newDraftId(), unconfirmedFirstSend = false, drafts = it.drafts - thread,
+            attachments = it.attachments - thread, attachmentErrors = it.attachmentErrors - thread,
+            sendProblems = it.sendProblems - thread) }
+        if (now.selected == null) select(row)
+        refreshThreads()
     }
 
     private fun submit(thread: String, draft: String, queued: QueuedReply? = null) {

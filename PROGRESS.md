@@ -14,4 +14,6 @@
 
 **Outbox verified in 0.3.8:** In the signed fermi emulator build against live fermi, three drafts queued while a run waited for approval. Two identical steering messages reached that original run before queued work started. The first queued reply then held for approval; Interrupt and send submitted the new draft before the two remaining queued replies, which kept their original order. Each submitted prompt was saved once in the existing thread. The queue is still local and dispatches when its thread is open in the foreground. Pixel installation of this build is pending.
 
-**Next:** Starting new threads, durable drafts and queues, and notification deep links are separate milestones.
+**New chat verified in 0.3.9:** The signed emulator build opened directly to the new-chat composer with the drawer closed. Typing a draft, opening an existing conversation, and choosing New chat restored the draft without creating a server thread. Sending created a new thread on live fermi, saved one user prompt, and displayed the reply. Choosing New chat again opened a blank composer.
+
+**Next:** Durable drafts and queues, and notification deep links are separate milestones.
