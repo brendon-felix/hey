@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::{Stream, StreamExt, stream};
 use rig_agent::agent::MultiTurnStreamItem;
@@ -30,6 +30,7 @@ use crate::steer::{self, Steering, Waiting};
 pub struct Run {
     id: RunId,
     started: Instant,
+    started_at: SystemTime,
     prompt: String,
     task: Task,
     /// The model answering, as `vendor/model`.
@@ -121,6 +122,7 @@ impl Run {
         Self {
             id,
             started: Instant::now(),
+            started_at: SystemTime::now(),
             prompt,
             task: Task::Answer,
             model,
@@ -201,6 +203,10 @@ impl Run {
 
     pub fn record(&self) -> &Record {
         &self.record
+    }
+
+    pub fn started_at(&self) -> SystemTime {
+        self.started_at
     }
 
     pub fn prompt(&self) -> &str {

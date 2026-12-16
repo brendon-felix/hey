@@ -303,8 +303,8 @@ impl Host {
         models::list(&self.conf().providers).await
     }
 
-    /// Every conversation, newest first: those saved, and those whose first
-    /// answer is still running.
+    /// Every conversation, most recently active first: those saved, and
+    /// those whose first answer is still running.
     pub fn threads(&self) -> Result<Vec<ThreadInfo>> {
         let mut summaries = self.sessions.list()?;
         let threads = self.lock();
@@ -319,7 +319,14 @@ impl Host {
             })
             .collect();
         summaries.extend(unsaved);
-        summaries.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+        summaries.sort_by_cached_key(|summary| {
+            let started = threads
+                .get(&summary.id)
+                .and_then(|thread| thread.run.as_ref())
+                .map(|run| run.started_at());
+            let modified = self.sessions.modified_at(&summary.id);
+            std::cmp::Reverse((started.max(modified), summary.id.clone()))
+        });
         Ok(summaries
             .into_iter()
             .map(|mut summary| {

@@ -357,6 +357,16 @@ impl Sessions {
             .with_context(|| format!("cannot save session {id}"))
     }
 
+    /// When a conversation was last written, without loading its messages or blobs.
+    pub fn modified_at(&self, id: &SessionId) -> Option<std::time::SystemTime> {
+        self.dir
+            .join("logs")
+            .join(format!("{}.jsonl", id.as_str()))
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+    }
+
     /// Every session with at least one message, newest first.
     pub fn list(&self) -> Result<Vec<Summary>> {
         let mut ids: Vec<SessionId> = self
