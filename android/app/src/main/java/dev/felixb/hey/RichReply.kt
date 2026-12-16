@@ -6,6 +6,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -18,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonPrimitive
@@ -30,22 +32,45 @@ internal fun hasRichReply(body: String): Boolean = body.length <= 60_000 && rich
 
 private const val HOST = "hey-renderer.invalid"
 private const val PAGE = "https://$HOST/rich/index.html"
+private const val CACHED_PAGE = "https://$HOST/rich/cached.html"
+
+private fun cachedDocument(key: RichReplyKey, reply: RenderedReply) = """
+    <!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'">
+    <link rel="stylesheet" href="renderer.css"></head>
+    <body style="color:${key.foreground};--panel:${key.panel};color-scheme:${if (key.dark) "dark" else "light"}">
+    <main id="reply">${reply.html}</main></body></html>
+""".trimIndent()
 private val assetPath = Regex("/rich/(?:index\\.html|renderer\\.(?:js|css)|fonts/[A-Za-z0-9_-]+\\.(?:woff2?|ttf))")
 private fun Color.css() = String.format(Locale.ROOT, "#%06x", toArgb() and 0xffffff)
 
-@SuppressLint("SetJavaScriptEnabled") // Only bundled scripts run; model output is JSON data, not code.
 @Composable
 internal fun RichReply(body: String, onFailure: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
-    key(body, colors.onSurface, colors.surfaceContainerLow, dark) {
-        var height by remember { mutableFloatStateOf(72f) }
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cacheKey = remember(body, colors.onSurface, colors.surfaceContainerLow, dark, maxWidth, fontScale) {
+            RichReplyKey(body, colors.onSurface.css(), colors.surfaceContainerLow.css(), dark, maxWidth.value, fontScale)
+        }
+        key(cacheKey) { RichReplyView(cacheKey, onFailure) }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled") // Only bundled scripts run; model output is JSON data, not code.
+@Composable
+private fun RichReplyView(cacheKey: RichReplyKey, onFailure: () -> Unit) {
+        val cached = remember { richReplyCache[cacheKey] }
+        var height by remember { mutableFloatStateOf(cached?.heightDp ?: 72f) }
+        val (body, foreground, panel, dark) = cacheKey
         val invocation = "window.renderReply(${JsonPrimitive(body)}, $dark, " +
-            "${JsonPrimitive(colors.onSurface.css())}, ${JsonPrimitive(colors.surfaceContainerLow.css())})"
+            "${JsonPrimitive(foreground)}, ${JsonPrimitive(panel)})"
         AndroidView(modifier = Modifier.fillMaxWidth().height(height.dp), factory = { context ->
             WebView(context).apply {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                settings.javaScriptEnabled = true
+                settings.javaScriptEnabled = cached == null
+                settings.textZoom = (cacheKey.fontScale * 100).toInt().coerceAtLeast(1)
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.domStorageEnabled = false
@@ -75,7 +100,7 @@ internal fun RichReply(body: String, onFailure: () -> Unit) {
                     }
 
                     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                        if (url != PAGE) view.stopLoading()
+                        if (url != PAGE && url != CACHED_PAGE) view.stopLoading()
                     }
 
                     override fun onPageFinished(view: WebView, url: String) {
@@ -84,11 +109,15 @@ internal fun RichReply(body: String, onFailure: () -> Unit) {
                         fun measure(remaining: Int) {
                             view.postDelayed({
                                 if (!view.isAttachedToWindow) return@postDelayed
-                                view.evaluateJavascript("window.replyHeight ? [window.replyHeight(),document.documentElement.dataset.rendered==='true'] : null") { result ->
+                                view.evaluateJavascript("window.replyHeight ? [window.replyHeight(),document.documentElement.dataset.rendered==='true' ? document.querySelector('#reply').innerHTML : null] : null") { result ->
+                                    if (!view.isAttachedToWindow) return@evaluateJavascript
                                     val values = (runCatching { parseLine(result) }.getOrNull()).array()
                                     val measured = values.getOrNull(0).text()?.toFloatOrNull()
-                                    if (measured != null && measured > 0) height = measured.coerceIn(1f, 6000f)
-                                    if (values.getOrNull(1).text() != "true") {
+                                    val html = values.getOrNull(1).text()
+                                    if (html != null && measured != null && measured > 0) {
+                                        height = measured.coerceIn(1f, 6000f)
+                                        richReplyCache.put(cacheKey, RenderedReply(html, height))
+                                    } else {
                                         if (remaining > 0) measure(remaining - 1) else onFailure()
                                     }
                                 }
@@ -97,8 +126,8 @@ internal fun RichReply(body: String, onFailure: () -> Unit) {
                         measure(50)
                     }
                 }
-                loadUrl(PAGE)
+                if (cached == null) loadUrl(PAGE)
+                else loadDataWithBaseURL(CACHED_PAGE, cachedDocument(cacheKey, cached), "text/html", "UTF-8", null)
             }
         }, onRelease = { it.stopLoading(); it.destroy() })
-    }
 }

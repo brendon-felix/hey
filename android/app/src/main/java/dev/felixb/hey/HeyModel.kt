@@ -110,6 +110,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     }
 
     fun disconnect() {
+        richReplyCache.clear()
         activityJob?.cancel()
         detailJob?.cancel()
         approvalJob?.cancel()

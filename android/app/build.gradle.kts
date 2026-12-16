@@ -13,8 +13,8 @@ android {
         applicationId = "dev.felixb.hey"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.3.12"
+        versionCode = 18
+        versionName = "0.3.13"
     }
 
     buildFeatures { compose = true }
