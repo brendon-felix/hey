@@ -17,8 +17,8 @@ class ResponseActivityTest {
                 {"role":"user","content":[{"type":"text","text":"Check this"},
                     {"type":"text","text":"<plan_mode>\nHost reminder\n</plan_mode>"}]},
                 {"role":"assistant","content":[{"type":"reasoning","text":"Summary"},
-                    {"type":"toolcall","function":{"name":"read"}}]},
-                {"role":"user","content":[{"type":"toolresult","content":[]}]},
+                    {"type":"toolcall","id":"read-first","function":{"name":"read"}}]},
+                {"role":"user","content":[{"type":"toolresult","call":"read-first","name":"read","content":[]}]},
                 {"role":"assistant","content":[{"type":"toolcall","function":{"name":"shell"}},
                     {"type":"toolcall","function":{"name":"read"}},
                     {"type":"toolcall","function":{"name":"exit_plan"}},
@@ -29,9 +29,12 @@ class ResponseActivityTest {
         }"""))
         assertTrue(transcript.planning)
         assertEquals(listOf("Check this", "Here is the plan.", "Next", "Done."), transcript.history.map(Message::text))
-        assertEquals("Thought, read 2 files, ran a command", transcript.history[1].activity.summary)
-        assertEquals(mapOf("read" to 2, "shell" to 1), transcript.history[1].activity.tools)
-        assertTrue(transcript.history.last().activity.summary.isEmpty())
+        val parts = transcript.history[1].parts
+        assertEquals(listOf("Thought, read a file", "Read a file"),
+            parts.filterIsInstance<ReplySection.Activity>().map { it.details.summary })
+        assertEquals("shell", (parts[1] as ReplySection.Call).name)
+        assertEquals("Here is the plan.", (parts.last() as ReplySection.Text).text)
+        assertTrue(transcript.history.last().parts.isEmpty())
     }
 
     @Test
@@ -48,8 +51,75 @@ class ResponseActivityTest {
         val base = Transcript.snapshot(line("""{"messages":[],"running":{"prompt":"Plan"},"plan":true}"""))
         val changed = events.fold(base) { transcript, event -> transcript.event(line(event)) }
         assertFalse(changed.planning)
-        assertEquals("Thought, read a file", changed.live?.activity?.summary)
-        assertEquals(2.5, changed.live?.activity?.thinkingSeconds ?: 0.0, 0.0)
+        val activity = changed.live?.parts?.displaySections()?.single() as ReplySection.Activity
+        assertEquals("Thought, read a file", activity.details.summary)
+        assertEquals(2.5, activity.details.thinkingSeconds, 0.0)
+    }
+
+    @Test
+    fun keepsVisibleToolOutcomesAndTextBetweenIndependentSummaries() {
+        val raw = listOf(
+            ReplySection.Call.read("read", "read1", null),
+            ReplySection.Text("First section", complete = true),
+            ReplySection.Call.read("shell", "shell1", line("""{"command":"printf ok"}""")),
+            ReplySection.Call.read("list", "list1", null),
+            ReplySection.Call.read("edit", "edit1", line("""{"path":"notes.md","old_text":"title","new_text":"heading"}""")),
+            ReplySection.Call.read("search", "failed1", null),
+            ReplySection.Text("Final section", complete = true),
+        ).finishCall(line("""{"call":"shell1","name":"shell","content":[{"type":"text","text":"ok\n[exit code 0]"}]}"""))
+            .finishCall(line("""{"call":"failed1","name":"search","is_error":true,"content":[{"type":"text","text":"Refused"}]}"""))
+        val shown = raw.displaySections()
+        assertEquals("Read a file", (shown[0] as ReplySection.Activity).details.summary)
+        assertEquals("First section", (shown[1] as ReplySection.Text).text)
+        assertEquals("Exit 0", (shown[2] as ReplySection.Call).outcome)
+        assertEquals("Listed a directory", (shown[3] as ReplySection.Activity).details.summary)
+        assertEquals("− title\n+ heading", (shown[4] as ReplySection.Call).changes)
+        assertTrue((shown[5] as ReplySection.Call).failed)
+        assertEquals("Final section", (shown[6] as ReplySection.Text).text)
+    }
+
+    @Test
+    fun steeringStaysVisibleInLiveAndSavedReplies() {
+        val result = line("""{"name":"read","content":[{"type":"text","text":"Result"},
+            {"type":"text","text":"<user_message>\nThe user sent this while you were working. Take it into account as you go on:\n\nUse the other file\n</user_message>"}]}""")
+        val saved = Transcript.snapshot(line("""{"messages":[{"role":"user","content":[{"type":"text","text":"Go"}]},
+            {"role":"user","content":[${result.toString().replaceFirst("{", "{\"type\":\"toolresult\",")}]},
+            {"role":"assistant","content":[{"type":"text","text":"Done"}]}]}"""))
+        assertEquals(listOf(ReplySection.User("Use the other file")),
+            saved.history.last().parts.filterIsInstance<ReplySection.User>())
+        val live = Transcript.snapshot(line("""{"messages":[],"running":{"prompt":"Go"}}"""))
+            .event(line("""{"event":"began","at":0,"run":99}"""))
+            .event(line("""{"event":"steered","at":1,"prompt":"Use the other file"}"""))
+        assertEquals(listOf(ReplySection.User("Use the other file")), live.live?.parts)
+    }
+
+    @Test
+    fun steeringCanBeSubmittedAndWithdrawn() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(204)) }
+            client.steer("existing", "Use the other file")
+            client.withdrawSteering("existing", "Use the other file")
+            val post = server.takeRequest()
+            val delete = server.takeRequest()
+            assertEquals("/v1/threads/existing/steer", post.path)
+            assertEquals("POST", post.method)
+            assertEquals("Use the other file", line(post.body.readUtf8()).text("prompt"))
+            assertEquals(post.path, delete.path)
+            assertEquals("DELETE", delete.method)
+            assertEquals("Use the other file", parseLine(delete.body.readUtf8()).text())
+        }
+    }
+
+    @Test
+    fun stopUsesTheNativeRunEndpoint() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(204))
+            HeyApi(server.url("/"), "test-token").stop("existing")
+            val request = server.takeRequest()
+            assertEquals("DELETE", request.method)
+            assertEquals("/v1/threads/existing/run", request.path)
+        }
     }
 
     @Test

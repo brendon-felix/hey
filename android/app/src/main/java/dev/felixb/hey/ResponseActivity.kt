@@ -68,5 +68,11 @@ internal data class ResponseActivity(
         return increment(kind).copy(tools = tools + (name to (tools.getOrDefault(name, 0) + 1)))
     }
 
+    fun merge(other: ResponseActivity) = copy(
+        counts = counts + other.counts.mapValues { (kind, count) -> counts.getOrDefault(kind, 0) + count },
+        tools = tools + other.tools.mapValues { (name, count) -> tools.getOrDefault(name, 0) + count },
+        thinkingSeconds = thinkingSeconds + other.thinkingSeconds,
+    )
+
     private fun increment(kind: ActivityKind) = copy(counts = counts + (kind to (counts.getOrDefault(kind, 0) + 1)))
 }

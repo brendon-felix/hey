@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,11 +35,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -121,6 +123,7 @@ private fun HeyApp(model: HeyModel) {
                     if (!wide && selected != null) TextButton(onClick = { model.select(null) }) { Text("Threads") }
                 },
                 actions = {
+                    if (selected != null) ThreadOptions(state, model, selected.id)
                     if (state.host != null && (wide || selected == null)) {
                         TextButton(onClick = { settings = true }) { Text("Server") }
                     }
@@ -260,7 +263,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     transcript.ending?.let { ending -> item("ending") { Text(ending) } }
                     if (live != null) {
-                        item("live") { key(live.id) { LiveReply(live, notFollowing) } }
+                        item("live") { key(live.id) { LiveReply(live, notFollowing, live.approvals.isNotEmpty()) } }
                         if (live.prompt.isNotBlank()) item("prompt") { MessageRow(Message("user", live.prompt)) }
                     }
                     itemsIndexed(transcript.history.asReversed(), key = { index, _ -> transcript.history.lastIndex - index }) { _, message ->
@@ -289,23 +292,20 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val running = state.transcript?.live != null
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
+    val queued = state.queued[thread]
+    val steering = state.steering[thread]
     val planning = state.transcript?.planning == true
-    var modeDialog by rememberSaveable { mutableStateOf(false) }
     Surface(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         color = if (planning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (state.transcript != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(onClick = { modeDialog = true },
-                        enabled = !running && state.sending == null && state.changingPlan == null && state.threadError == null,
-                        label = { Text(if (planning) "Plan mode" else "Work mode") })
-                    if (state.changingPlan == thread) Text("Updating…", style = MaterialTheme.typography.bodySmall)
-                    else if (running) Text("Draft while hey works", style = MaterialTheme.typography.bodySmall)
-                    else if (planning) Text("Review before work begins", style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
+            if (queued != null) PendingMessage(if (thread in state.pausedQueue) "Queued reply · paused" else "Queued reply",
+                queued, editEnabled = draft.isBlank(), edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
+            if (steering != null) PendingMessage("Steering · waiting for the run", steering,
+                editEnabled = draft.isBlank() && state.following && state.sending == null,
+                edit = { model.editSteering(thread) })
             state.planError?.let { Text(it, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall) }
             if (problem != null) {
@@ -317,9 +317,9 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                 OutlinedTextField(draft, { model.editDraft(thread, it) }, Modifier.weight(1f),
-                    label = { Text(if (planning) "Describe what to plan" else "Reply in thread") },
+                    readOnly = sending, label = { Text(if (planning) "Describe what to plan" else "Reply in thread") },
                     maxLines = 4, shape = MaterialTheme.shapes.large)
-                Button(
+                if (!running) Button(
                     onClick = { keyboard?.hide(); model.send(thread) },
                     enabled = draft.isNotBlank() && !running && state.sending == null &&
                         state.changingPlan != thread && state.planError == null && problem == null &&
@@ -329,16 +329,65 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                     else Text("Send")
                 }
             }
+            if (running) {
+                val canControl = state.following && state.sending == null
+                LiveActions(draft.isNotBlank(), canControl, queued == null && state.sending == null,
+                    steering == null && problem == null, problem == null,
+                    stop = { keyboard?.hide(); model.stop(thread) },
+                    interrupt = { keyboard?.hide(); model.stop(thread, sendDraft = true) },
+                    queue = { keyboard?.hide(); model.queue(thread) },
+                    steer = { keyboard?.hide(); model.steer(thread) })
+            }
         }
-    }
-    if (modeDialog) ModeDialog(planning, dismiss = { modeDialog = false }) {
-        modeDialog = false
-        model.setPlanning(thread, !planning)
     }
 }
 
 @Composable
-private fun MessageRow(message: Message, rich: Boolean = true) {
+private fun ThreadOptions(state: HeyState, model: HeyModel, thread: String) = key(thread) {
+    var menu by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Boolean?>(null) }
+    val planning = state.transcript?.planning == true
+    Box {
+        TextButton(onClick = { menu = true }) { Text("Options") }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(if (planning) "Plan mode · On" else "Plan mode") },
+                enabled = state.transcript != null && state.transcript.live == null && state.sending == null &&
+                    state.changingPlan == null && state.threadError == null,
+                onClick = { menu = false; confirm = !planning })
+        }
+    }
+    confirm?.let { target ->
+        ModeDialog(!target, dismiss = { confirm = null }) {
+            confirm = null
+            model.setPlanning(thread, target)
+        }
+    }
+}
+
+@Composable
+private fun LiveActions(
+    hasDraft: Boolean, canControl: Boolean, canQueue: Boolean, canSteer: Boolean, canInterrupt: Boolean,
+    stop: () -> Unit, interrupt: () -> Unit, queue: () -> Unit, steer: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = stop, enabled = canControl) { Text("Stop") }
+        if (hasDraft) Box {
+            FilledTonalButton(onClick = { menu = true }) { Text("Send options") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Queue reply") }, enabled = canQueue,
+                    onClick = { menu = false; queue() })
+                DropdownMenuItem(text = { Text("Steer run") }, enabled = canControl && canSteer,
+                    onClick = { menu = false; steer() })
+                DropdownMenuItem(text = { Text("Interrupt and send") }, enabled = canControl && canQueue && canInterrupt,
+                    onClick = { menu = false; interrupt() })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MessageRow(message: Message, rich: Boolean = true) {
     val user = message.role == "user"
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
@@ -346,8 +395,8 @@ private fun MessageRow(message: Message, rich: Boolean = true) {
             Column(Modifier.padding(horizontal = if (user) 16.dp else 4.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
-                ActivitySummary(message.activity)
-                if (message.text.isNotBlank()) {
+                if (message.parts.isNotEmpty()) ReplyTimeline(message.parts, rich)
+                else if (message.text.isNotBlank()) {
                     if (!user && rich) ResponseMarkdown(message.text)
                     else SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
                 }
@@ -357,14 +406,20 @@ private fun MessageRow(message: Message, rich: Boolean = true) {
 }
 
 @Composable
-private fun LiveReply(run: Run, reconnecting: String?) {
+private fun LiveReply(run: Run, reconnecting: String?, waitingForInput: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (run.text.isNotBlank() || run.activity.counts.isNotEmpty()) {
-            MessageRow(Message("assistant", run.text.trimEnd(), run.activity), rich = run.ended)
+        val sections = run.parts.displaySections()
+        if (sections.isNotEmpty()) {
+            MessageRow(Message("assistant", "", sections), rich = run.ended)
         }
-        if (!run.ended) Text(reconnecting ?: "Run in progress",
-            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!run.ended && (!waitingForInput || reconnecting != null)) {
+            Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(reconnecting ?: "hey is working", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 

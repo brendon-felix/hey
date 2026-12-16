@@ -37,7 +37,7 @@ internal fun JsonObject.activities() = mapNotNull { (id, value) ->
     value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived")) }
 }.toMap()
 
-internal data class Message(val role: String, val text: String, val activity: ResponseActivity = ResponseActivity())
+internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList())
 internal data class Approval(val id: Long, val ask: JsonObject)
 
 internal data class Transcript(
@@ -50,14 +50,17 @@ internal data class Transcript(
         fun snapshot(line: JsonObject): Transcript {
             val saved = line["messages"] as? JsonArray ?: throw WireException()
             val history = mutableListOf<Message>()
-            val reply = mutableListOf<String>()
-            var activity = ResponseActivity()
+            var reply = emptyList<ReplySection>()
             fun flushReply() {
-                if (reply.isNotEmpty() || activity.counts.isNotEmpty()) {
-                    history += Message("assistant", reply.joinToString("\n\n"), activity)
-                    reply.clear()
-                    activity = ResponseActivity()
+                val sections = reply.displaySections()
+                if (sections.isNotEmpty()) {
+                    val body = reply.replyText()
+                    // A plain reply needs no duplicate timeline representation.
+                    history += Message("assistant", body, sections.takeUnless {
+                        it.all { part -> part is ReplySection.Text }
+                    }.orEmpty())
                 }
+                reply = emptyList()
             }
             for (value in saved) {
                 val message = value.obj() ?: continue
@@ -70,17 +73,27 @@ internal data class Transcript(
                             index == 0 || !text.startsWith("<plan_mode>\n") || !text.endsWith("\n</plan_mode>")
                         }
                         // Rig records tool results as user messages too. They do not end a reply.
+                        for (block in blocks) {
+                            if (block.text("type") == "toolresult") {
+                                reply = reply.finishCall(block) + block.steeringMessages()
+                            }
+                        }
                         if (text.isNotEmpty()) {
                             flushReply()
-                            history += Message("user", text.joinToString("\n\n"))
+                            history += text.map { Message("user", it) }
                         }
                     }
                     "assistant" -> {
-                        reply.addAll(visibleText())
                         for (block in blocks) {
                             when (block.text("type")) {
-                                "reasoning" -> activity = activity.thought()
-                                "toolcall" -> block["function"].obj()?.text("name")?.let { activity = activity.tool(it) }
+                                "text" -> block.text("text")?.let { reply = reply + ReplySection.Text(it, complete = true) }
+                                "reasoning" -> reply = reply + ReplySection.Activity(ResponseActivity().thought())
+                                "toolcall" -> block["function"].obj()?.let { function ->
+                                    function.text("name")?.let { name ->
+                                        val args = function["arguments"].obj() ?: function.text("arguments").argumentsObject()
+                                        reply = reply + ReplySection.Call.read(name, block["id"].callKey(), args)
+                                    }
+                                }
                             }
                         }
                     }
@@ -109,13 +122,21 @@ internal data class Transcript(
         if (at != null && run.after != null && at <= run.after) return this
         val next = run.copy(after = at)
         return when (type) {
-            "text" -> copy(live = next.copy(text = run.text + line.text("text").orEmpty()))
-            "part_end" -> copy(live = next.copy(text = run.text.trimEnd() + "\n\n"))
-            "tool_call" -> copy(live = next.copy(activity = run.activity.tool(line.text("name") ?: "Tool")))
+            "text" -> copy(live = next.copy(parts = run.parts.appendText(line.text("text").orEmpty())))
+            "part_end" -> copy(live = next.copy(parts = run.parts.closeText()))
+            "tool_call" -> {
+                val call = ReplySection.Call.read(line.text("name") ?: "Tool", line["call"].callKey(),
+                    line.text("args").argumentsObject(), line.text("machine"))
+                copy(live = next.copy(parts = run.parts + call))
+            }
+            "output" -> copy(live = next.copy(parts = run.parts.appendCommandOutput(line.text("text").orEmpty())))
+            "tool_result" -> copy(live = next.copy(parts = run.parts.finishCall(line["result"].requiredObject())))
+            "steered" -> copy(live = next.copy(parts = run.parts + ReplySection.User(line.text("prompt").orEmpty())))
+            "notice" -> copy(live = next.copy(parts = run.parts + ReplySection.Notice(line.text("text").orEmpty())))
             "thought" -> {
                 val duration = line["duration"].obj()
                 val seconds = (duration?.number("secs") ?: 0L) + (duration?.number("nanos") ?: 0L) / 1e9
-                copy(live = next.copy(activity = run.activity.thought(seconds)))
+                copy(live = next.copy(parts = run.parts + ReplySection.Activity(ResponseActivity().thought(seconds))))
             }
             "plan" -> copy(live = next, planning = line.flag("on"))
             "approval" -> {
@@ -125,7 +146,7 @@ internal data class Transcript(
             }
             "decided" -> copy(live = next.copy(approvals = run.approvals - (line.number("id") ?: throw WireException())))
             "end" -> copy(
-                live = next.copy(ended = true, approvals = emptyMap()),
+                live = next.copy(ended = true, approvals = emptyMap(), parts = run.parts.closeText()),
                 ending = when (line["ending"].obj()?.text("outcome")) {
                     "failed" -> line["ending"].obj()?.text("error") ?: "The run failed."
                     "interrupted" -> "Run interrupted."
@@ -141,11 +162,12 @@ internal data class Run(
     val prompt: String,
     val id: ULong? = null,
     val after: Long? = null,
-    val text: String = "",
-    val activity: ResponseActivity = ResponseActivity(),
+    val parts: List<ReplySection> = emptyList(),
     val approvals: Map<Long, Approval> = emptyMap(),
     val ended: Boolean = false,
-)
+) {
+    val text: String get() = parts.replyText()
+}
 
 internal fun parseLine(line: String): JsonElement = try {
     Json.parseToJsonElement(line)
