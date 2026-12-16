@@ -42,6 +42,9 @@ internal data class HeyState(
     val queued: Map<String, String> = emptyMap(),
     val steering: Map<String, String> = emptyMap(),
     val pausedQueue: Set<String> = emptySet(),
+    val goals: Map<String, String> = emptyMap(),
+    val commandFeedback: String? = null,
+    val latestRevision: Long = 0,
 )
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
@@ -118,7 +121,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         if (thread?.id == mutable.value.selected?.id) return
         approvalJob?.cancel()
         mutable.update { it.copy(selected = thread, transcript = null, following = false,
-            submitted = emptySet(), approvalMessage = null, threadError = null, planError = null) }
+            submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null) }
         followSelected()
     }
 
@@ -201,7 +204,9 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                                 submitted = current.submitted.intersect(next.live?.approvals.orEmpty().keys),
                                 steering = if (next.live == null || next.live.ended ||
                                     next.live.parts.any { it is ReplySection.User && it.text == current.steering[thread] })
-                                    current.steering - thread else current.steering)
+                                    current.steering - thread else current.steering,
+                                latestRevision = if (before?.live != null && next.live == null &&
+                                    before.history != next.history) current.latestRevision + 1 else current.latestRevision)
                         }
                         if (next.live == null) sendQueued(thread)
                         backoff = 1_000L
@@ -264,7 +269,73 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     }
 
     fun editDraft(thread: String, text: String) {
-        mutable.update { it.copy(drafts = if (text.isEmpty()) it.drafts - thread else it.drafts + (thread to text)) }
+        mutable.update { it.copy(drafts = if (text.isEmpty()) it.drafts - thread else it.drafts + (thread to text),
+            commandFeedback = null) }
+    }
+
+    fun executeSlash(thread: String) {
+        val client = api ?: return
+        val now = mutable.value
+        val draft = now.drafts[thread] ?: return
+        val input = slashInput(draft) ?: return
+        val transcript = now.transcript ?: return
+        if (!foreground || now.selected?.id != thread || now.sending != null || now.changingPlan != null) return
+        fun feedback(text: String, clear: Boolean = false) {
+            mutable.update { state -> state.copy(
+                drafts = if (clear && state.drafts[thread] == draft) state.drafts - thread else state.drafts,
+                commandFeedback = if (state.selected?.id == thread) text else state.commandFeedback,
+            ) }
+        }
+        val live = transcript.live?.takeUnless { it.ended }
+        when (input.command) {
+            SlashCommand.Help -> feedback(SlashCommand.entries.joinToString("  ·  ") { "/${it.keyword}" }, clear = true)
+            SlashCommand.Plan -> {
+                val target = when (input.argument.lowercase()) {
+                    "" -> !transcript.planning
+                    "on" -> true
+                    "off" -> false
+                    else -> { feedback("Use /plan on or /plan off."); return }
+                }
+                if (live != null) feedback("Plan mode can be changed when the reply ends.")
+                else if (now.threadError != null) feedback("Reconnect before changing plan mode.")
+                else if (target == transcript.planning) feedback("Plan mode is already ${if (target) "on" else "off"}.", clear = true)
+                else {
+                    feedback("", clear = true)
+                    setPlanning(thread, target)
+                }
+            }
+            SlashCommand.Stop -> {
+                if (input.argument.isNotEmpty()) feedback("Use /stop without arguments.")
+                else if (!now.following || live == null) feedback("No connected reply to stop.")
+                else { feedback("", clear = true); stop(thread) }
+            }
+            SlashCommand.Goal, SlashCommand.Compact -> {
+                val isGoal = input.command == SlashCommand.Goal
+                val condition = input.argument.takeUnless { it.isBlank() || it.equals("clear", ignoreCase = true) }
+                if (live == null && !isGoal) { feedback("Use /compact during a reply."); return }
+                if (live != null && !now.following) { feedback("Reconnect before changing the active reply."); return }
+                mutable.update { it.copy(sending = thread) }
+                sendJob = viewModelScope.launch {
+                    try {
+                        if (isGoal) {
+                            if (live != null) client.goal(thread, condition)
+                            mutable.update { state -> state.copy(goals = if (condition == null) state.goals - thread
+                                else state.goals + (thread to condition)) }
+                            feedback(if (condition == null) "Goal cleared." else "Goal: $condition", clear = true)
+                        } else {
+                            client.compact(thread, input.argument)
+                            feedback("Compaction requested.", clear = true)
+                        }
+                    } catch (_: IOException) {
+                        feedback("The command wasn’t confirmed. Your text is still here.")
+                    } finally {
+                        mutable.update { it.copy(sending = null) }
+                        sendQueued(thread)
+                    }
+                }
+            }
+            null -> feedback("Unknown command. Type / for supported commands, or // to send a literal slash.")
+        }
     }
 
     fun acknowledgeSendProblem(thread: String) {
@@ -405,7 +476,9 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             try {
                 val defaults = client.defaults()
                 posting = true
-                client.start(thread, draft.trim(), defaults)
+                val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
+                client.start(thread, prompt, defaults, now.goals[thread])
+                mutable.update { it.copy(latestRevision = it.latestRevision + 1) }
                 mutable.update { current ->
                     current.copy(drafts = if (!queued && current.drafts[thread] == draft) current.drafts - thread else current.drafts)
                 }

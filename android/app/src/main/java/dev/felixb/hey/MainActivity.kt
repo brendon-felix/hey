@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,8 +29,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -231,6 +233,8 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
     )
     var reviewing by remember(live?.id) { mutableStateOf<Long?>(null) }
     val approval = live?.approvals?.get(reviewing)
+    val scroll = rememberLazyListState()
+    LaunchedEffect(state.latestRevision) { scroll.requestScrollToItem(0) }
     Column(modifier) {
         if (showTitle) Text(selected.title, Modifier.padding(16.dp),
             style = MaterialTheme.typography.titleLarge)
@@ -258,7 +262,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
             if (transcript == null) {
                 if (threadError == null) LoadingIndicator(Modifier.padding(24.dp))
             } else {
-                LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), reverseLayout = true,
+                LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), reverseLayout = true, state = scroll,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     transcript.ending?.let { ending -> item("ending") { Text(ending) } }
@@ -295,12 +299,26 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val queued = state.queued[thread]
     val steering = state.steering[thread]
     val planning = state.transcript?.planning == true
+    val slash = slashInput(draft)
+    val suggestions = commandSuggestions(draft)
+    var field by remember(thread) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    val fieldValue = if (field.text == draft) field else TextFieldValue(draft, TextRange(draft.length))
+    var sendDialog by remember(thread, running) { mutableStateOf(false) }
+    val canControl = state.following && state.sending == null
     Surface(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         color = if (planning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
+            if (suggestions.isNotEmpty()) SlashSuggestions(suggestions) { command ->
+                val selected = "/${command.keyword} "
+                field = TextFieldValue(selected, TextRange(selected.length))
+                model.editDraft(thread, selected)
+            }
+            state.commandFeedback?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (queued != null) PendingMessage(if (thread in state.pausedQueue) "Queued reply · paused" else "Queued reply",
                 queued, editEnabled = draft.isBlank(), edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
             if (steering != null) PendingMessage("Steering · waiting for the run", steering,
@@ -316,28 +334,37 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                OutlinedTextField(draft, { model.editDraft(thread, it) }, Modifier.weight(1f),
+                OutlinedTextField(fieldValue, {
+                    field = it
+                    if (it.text != draft) model.editDraft(thread, it.text)
+                }, Modifier.weight(1f),
                     readOnly = sending, label = { Text(if (planning) "Describe what to plan" else "Reply in thread") },
                     maxLines = 4, shape = MaterialTheme.shapes.large)
-                if (!running) Button(
-                    onClick = { keyboard?.hide(); model.send(thread) },
-                    enabled = draft.isNotBlank() && !running && state.sending == null &&
-                        state.changingPlan != thread && state.planError == null && problem == null &&
-                        state.transcript != null && state.threadError == null,
+                if (slash != null) Button(onClick = { keyboard?.hide(); model.executeSlash(thread) },
+                    enabled = state.transcript != null && state.sending == null && state.changingPlan == null && slash.name.isNotEmpty()) {
+                    Text("Run")
+                } else Button(
+                    onClick = { keyboard?.hide(); if (running) sendDialog = true else model.send(thread) },
+                    enabled = draft.isNotBlank() && state.sending == null && state.changingPlan != thread &&
+                        state.transcript != null && (if (running) queued == null ||
+                        (canControl && steering == null && problem == null) else
+                        state.planError == null && problem == null && state.threadError == null),
                 ) {
                     if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text("Send")
                 }
             }
-            if (running) {
-                val canControl = state.following && state.sending == null
-                LiveActions(draft.isNotBlank(), canControl, queued == null && state.sending == null,
-                    steering == null && problem == null, problem == null,
-                    stop = { keyboard?.hide(); model.stop(thread) },
-                    interrupt = { keyboard?.hide(); model.stop(thread, sendDraft = true) },
-                    queue = { keyboard?.hide(); model.queue(thread) },
-                    steer = { keyboard?.hide(); model.steer(thread) })
+            if (running) TextButton(onClick = { keyboard?.hide(); model.stop(thread) }, enabled = canControl) {
+                Text("Stop")
             }
+            if (sendDialog && running) SendReplyDialog(
+                canQueue = queued == null && state.sending == null,
+                canSteer = canControl && steering == null && problem == null,
+                canInterrupt = canControl && queued == null && problem == null,
+                dismiss = { sendDialog = false },
+                queue = { model.queue(thread) }, steer = { model.steer(thread) },
+                interrupt = { model.stop(thread, sendDraft = true) },
+            )
         }
     }
 }
@@ -365,25 +392,22 @@ private fun ThreadOptions(state: HeyState, model: HeyModel, thread: String) = ke
 }
 
 @Composable
-private fun LiveActions(
-    hasDraft: Boolean, canControl: Boolean, canQueue: Boolean, canSteer: Boolean, canInterrupt: Boolean,
-    stop: () -> Unit, interrupt: () -> Unit, queue: () -> Unit, steer: () -> Unit,
+private fun SendReplyDialog(
+    canQueue: Boolean, canSteer: Boolean, canInterrupt: Boolean,
+    dismiss: () -> Unit, queue: () -> Unit, steer: () -> Unit, interrupt: () -> Unit,
 ) {
-    var menu by remember { mutableStateOf(false) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = stop, enabled = canControl) { Text("Stop") }
-        if (hasDraft) Box {
-            FilledTonalButton(onClick = { menu = true }) { Text("Send options") }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Queue reply") }, enabled = canQueue,
-                    onClick = { menu = false; queue() })
-                DropdownMenuItem(text = { Text("Steer run") }, enabled = canControl && canSteer,
-                    onClick = { menu = false; steer() })
-                DropdownMenuItem(text = { Text("Interrupt and send") }, enabled = canControl && canQueue && canInterrupt,
-                    onClick = { menu = false; interrupt() })
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("How do you want to send?") },
+        text = {
+            Column {
+                TextButton(onClick = { dismiss(); queue() }, enabled = canQueue) { Text("Queue reply") }
+                TextButton(onClick = { dismiss(); steer() }, enabled = canSteer) { Text("Steer current reply") }
+                TextButton(onClick = { dismiss(); interrupt() }, enabled = canInterrupt) { Text("Interrupt and send") }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -412,11 +436,12 @@ private fun LiveReply(run: Run, reconnecting: String?, waitingForInput: Boolean)
         if (sections.isNotEmpty()) {
             MessageRow(Message("assistant", "", sections), rich = run.ended)
         }
-        if (!run.ended && (!waitingForInput || reconnecting != null)) {
+        val status = reconnecting ?: run.status
+        if (!run.ended && status != null && (!waitingForInput || reconnecting != null)) {
             Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                Text(reconnecting ?: "hey is working", style = MaterialTheme.typography.labelMedium,
+                Text(status, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

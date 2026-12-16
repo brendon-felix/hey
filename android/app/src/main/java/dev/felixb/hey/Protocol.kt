@@ -122,21 +122,28 @@ internal data class Transcript(
         if (at != null && run.after != null && at <= run.after) return this
         val next = run.copy(after = at)
         return when (type) {
-            "text" -> copy(live = next.copy(parts = run.parts.appendText(line.text("text").orEmpty())))
-            "part_end" -> copy(live = next.copy(parts = run.parts.closeText()))
+            "text" -> copy(live = next.copy(parts = run.parts.appendText(line.text("text").orEmpty()), status = null))
+            "part_end" -> copy(live = next.copy(parts = run.parts.closeText(), status = run.afterPartStatus()))
+            "reasoning" -> copy(live = next.copy(status = "Thinking"))
+            "tool_call_start" -> copy(live = next.copy(status = "Preparing ${line.text("name") ?: "tool"}"))
             "tool_call" -> {
                 val call = ReplySection.Call.read(line.text("name") ?: "Tool", line["call"].callKey(),
                     line.text("args").argumentsObject(), line.text("machine"))
-                copy(live = next.copy(parts = run.parts + call))
+                copy(live = next.copy(parts = run.parts + call, status = "Running ${call.name}"))
             }
             "output" -> copy(live = next.copy(parts = run.parts.appendCommandOutput(line.text("text").orEmpty())))
-            "tool_result" -> copy(live = next.copy(parts = run.parts.finishCall(line["result"].requiredObject())))
+            "tool_result" -> {
+                val parts = run.parts.finishCall(line["result"].requiredObject())
+                val pending = parts.filterIsInstance<ReplySection.Call>().lastOrNull { it.result == null }
+                copy(live = next.copy(parts = parts, status = pending?.let { "Running ${it.name}" } ?: "Waiting for model"))
+            }
             "steered" -> copy(live = next.copy(parts = run.parts + ReplySection.User(line.text("prompt").orEmpty())))
             "notice" -> copy(live = next.copy(parts = run.parts + ReplySection.Notice(line.text("text").orEmpty())))
             "thought" -> {
                 val duration = line["duration"].obj()
                 val seconds = (duration?.number("secs") ?: 0L) + (duration?.number("nanos") ?: 0L) / 1e9
-                copy(live = next.copy(parts = run.parts + ReplySection.Activity(ResponseActivity().thought(seconds))))
+                copy(live = next.copy(parts = run.parts + ReplySection.Activity(ResponseActivity().thought(seconds)),
+                    status = run.afterPartStatus()))
             }
             "plan" -> copy(live = next, planning = line.flag("on"))
             "approval" -> {
@@ -165,7 +172,9 @@ internal data class Run(
     val parts: List<ReplySection> = emptyList(),
     val approvals: Map<Long, Approval> = emptyMap(),
     val ended: Boolean = false,
+    val status: String? = "Waiting for model",
 ) {
+    fun afterPartStatus(): String = status?.takeIf { it.startsWith("Preparing ") } ?: "Waiting for model"
     val text: String get() = parts.replyText()
 }
 

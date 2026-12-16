@@ -16,6 +16,49 @@ class HandoffTest {
         .bufferedReader().use { it.readLines() }
 
     @Test
+    fun slashCommandsAreFilteredAndKeepTheirArguments() {
+        assertEquals(listOf(SlashCommand.Goal), commandSuggestions("/go"))
+        assertEquals(SlashInput("goal", "all tests pass"), slashInput(" /goal all tests pass "))
+        assertTrue(commandSuggestions("/goal ").isEmpty())
+        assertNull(slashInput("//goal"))
+        assertNull(slashInput("/home/user"))
+        assertNull(slashInput("Text with /goal"))
+    }
+
+    @Test
+    fun liveGoalUsesTheThreadControlInsteadOfPostingAReply() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/hey/"), "test-token")
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(204)) }
+            client.goal("thread", "all tests pass")
+            client.goal("thread", null)
+            for (expected in listOf("\"all tests pass\"", "null")) {
+                val request = server.takeRequest()
+                assertEquals("PUT", request.method)
+                assertEquals("/hey/v1/threads/thread/goal", request.path)
+                assertEquals(expected, request.body.readUtf8())
+            }
+        }
+    }
+
+    @Test
+    fun spinnerFollowsModelAndToolPhases() {
+        var state = Transcript.snapshot(parseLine(wire.first()).requiredObject())
+            .event(parseLine(wire[1]).requiredObject())
+        assertEquals("Waiting for model", state.live?.status)
+        fun event(json: String, status: String?) {
+            state = state.event(parseLine(json).requiredObject())
+            assertEquals(status, state.live?.status)
+        }
+        event("""{"event":"reasoning","text":"thinking"}""", "Thinking")
+        event("""{"event":"tool_call_start","name":"shell"}""", "Preparing shell")
+        event("""{"event":"part_end"}""", "Preparing shell")
+        event("""{"event":"tool_call","name":"shell","args":"{}"}""", "Running shell")
+        event("""{"event":"text","text":"Done"}""", null)
+        event("""{"event":"part_end"}""", "Waiting for model")
+    }
+
+    @Test
     fun followsFromTheLastCompleteLineAndReplacesTheLiveTailWithSavedHistory() = runBlocking {
         MockWebServer().use { server ->
             val client = HeyApi(server.url("/hey/"), "test-token")

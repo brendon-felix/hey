@@ -42,7 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownTypography
@@ -84,41 +84,8 @@ internal fun ResponseMarkdown(body: String) {
 @Composable
 internal fun ActivitySummary(activity: ResponseActivity, modifier: Modifier = Modifier) {
     if (activity.counts.isEmpty()) return
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Surface(
-        onClick = { expanded = !expanded },
-        modifier = modifier.fillMaxWidth().semantics {
-            role = Role.Button
-            stateDescription = if (expanded) "Expanded" else "Collapsed"
-        },
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Response activity", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(activity.summary, style = MaterialTheme.typography.bodyMedium)
-                }
-                Text(if (expanded) "Hide" else "Details", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary)
-            }
-            if (expanded) {
-                val seconds = activity.thinkingSeconds
-                if (ActivityKind.Thought in activity.counts) {
-                    Text(when {
-                        seconds >= 1 -> "Thinking · ${seconds.toLong()}s"
-                        seconds > 0 -> "Thinking · <1s"
-                        else -> "Thinking"
-                    }, style = MaterialTheme.typography.bodySmall)
-                }
-                activity.tools.forEach { (name, count) ->
-                    Text(if (count > 1) "$name ×$count" else name, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
+    Text(activity.summary, modifier.padding(vertical = 2.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -190,8 +157,9 @@ private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean) {
                 if (failures > 0) Text(count(failures, "action failed", "actions failed"), style = MaterialTheme.typography.bodySmall)
                 else if (pending) Text("In progress", style = MaterialTheme.typography.bodySmall)
             }
-            Text("Review", style = MaterialTheme.typography.labelMedium,
-                color = if (failures > 0) colors.onErrorContainer else colors.primary)
+            Text("›", Modifier.semantics { contentDescription = "Review actions" },
+                style = MaterialTheme.typography.titleMedium,
+                color = if (failures > 0) colors.onErrorContainer else colors.onSurfaceVariant)
         }
     }
     if (reviewing) {
