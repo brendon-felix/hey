@@ -1,6 +1,8 @@
 package dev.felixb.hey
 
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 internal data class QueuedReply(
     val text: String,
@@ -16,6 +18,24 @@ internal data class Outbox(val items: List<QueuedReply> = emptyList(), val pause
     fun restoreUnconfirmed(reply: QueuedReply) = prioritize(reply).copy(paused = true)
     fun remove(id: String): Outbox = copy(items = items.filterNot { it.id == id }).let {
         if (it.items.isEmpty()) Outbox() else it
+    }
+}
+
+internal data class SharedQueueItem(val id: String, val kind: String, val prompt: String, val state: String) {
+    val steering: Boolean get() = kind == "steer"
+    val removable: Boolean get() = state == "pending" || state == "needs_review"
+}
+
+internal data class SharedOutbox(val paused: Boolean, val items: List<SharedQueueItem>) {
+    companion object {
+        fun read(line: JsonObject): SharedOutbox {
+            val items = line["items"] as? JsonArray ?: throw WireException()
+            return SharedOutbox(line.flag("paused"), items.map { value ->
+                val row = value.requiredObject()
+                SharedQueueItem(row.text("id") ?: throw WireException(), row.text("kind") ?: throw WireException(),
+                    row.text("prompt") ?: throw WireException(), row.text("state") ?: throw WireException())
+            })
+        }
     }
 }
 

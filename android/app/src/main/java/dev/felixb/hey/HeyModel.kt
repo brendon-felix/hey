@@ -49,6 +49,9 @@ internal data class HeyState(
     val planError: String? = null,
     val resumeEpoch: Long = 0,
     val outboxes: Map<String, Outbox> = emptyMap(),
+    val sharedOutbox: SharedOutbox? = null,
+    val legacyQueue: Boolean = false,
+    val queueProblem: String? = null,
     val steering: Map<String, List<PendingSteer>> = emptyMap(),
     val goals: Map<String, String> = emptyMap(),
     val commandFeedback: String? = null,
@@ -76,6 +79,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var foreground = false
     private var activityJob: Job? = null
     private var detailJob: Job? = null
+    private var outboxJob: Job? = null
     private var historyJob: Job? = null
     private var approvalJob: Job? = null
     private var sendJob: Job? = null
@@ -116,6 +120,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         richReplyCache.clear()
         activityJob?.cancel()
         detailJob?.cancel()
+        outboxJob?.cancel()
         approvalJob?.cancel()
         sendJob?.cancel()
         planJob?.cancel()
@@ -134,9 +139,11 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             mutable.update { it.copy(resumeEpoch = it.resumeEpoch + 1) }
             refreshThreads()
             followSelected()
+            watchOutbox()
         } else {
             activityJob?.cancel()
             detailJob?.cancel()
+            outboxJob?.cancel()
             mutable.update { it.copy(following = false) }
         }
     }
@@ -147,8 +154,39 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         historyJob?.cancel()
         mutable.update { it.copy(selected = thread, transcript = null, following = false,
             submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null,
-            historyWindow = null, loadingOlder = false, olderError = null) }
+            historyWindow = null, loadingOlder = false, olderError = null, sharedOutbox = null, legacyQueue = false,
+            queueProblem = null) }
         followSelected()
+        watchOutbox()
+    }
+
+    // This state belongs to the selected thread, not to the app's local draft.
+    // Poll only while viewing a thread; switching away cancels any in-flight read.
+    private fun watchOutbox() {
+        outboxJob?.cancel()
+        val client = api ?: return
+        val thread = mutable.value.selected?.id ?: return
+        if (!foreground) return
+        outboxJob = viewModelScope.launch {
+            var delayMs = 2_000L
+            while (isActive) {
+                try {
+                    val snapshot = client.outbox(thread)
+                    mutable.update { it.copy(sharedOutbox = snapshot, legacyQueue = false, queueProblem = null) }
+                    delayMs = 2_000L
+                } catch (e: IOException) {
+                    if (e is HttpFailure && e.status == 404 && mutable.value.sharedOutbox == null) {
+                        mutable.update { it.copy(legacyQueue = true, queueProblem = null) }
+                        sendQueued(thread)
+                        delayMs = 30_000L
+                    } else {
+                        mutable.update { it.copy(queueProblem = "Couldn’t refresh the shared queue.") }
+                        delayMs = (delayMs * 2).coerceAtMost(30_000L)
+                    }
+                }
+                delay(delayMs)
+            }
+        }
     }
 
     suspend fun conversationProjects(): List<String> = api?.projects() ?: throw IOException("Not connected")
@@ -474,6 +512,26 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val draft = now.drafts[thread]?.trim().orEmpty()
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
             (sendDraft && (draft.isBlank() || thread in now.sendProblems || thread in now.attaching))) return
+        val shared = now.sharedOutbox
+        if (shared != null) {
+            // Pausing first keeps the host from dispatching a queued reply as we stop.
+            // Never prepend ahead of other clients' messages.
+            if (sendDraft && (shared.items.isNotEmpty() || shared.paused)) return
+            val raw = now.drafts[thread].orEmpty()
+            val attachments = now.attachments[thread].orEmpty()
+            changeSharedQueue(thread, "Interrupt wasn’t confirmed. Check the queue before retrying.") {
+                val defaults = if (sendDraft) defaults() else null
+                pauseQueue(thread, true)
+                this.stop(thread)
+                if (defaults != null) {
+                    enqueueReply(thread, QueuedReply(draft.toPrompt(), attachments), defaults, now.goals[thread])
+                    clearQueuedDraft(thread, raw, attachments)
+                    pauseQueue(thread, false)
+                }
+            }
+            return
+        }
+        if (!now.legacyQueue) return
         val reply = if (sendDraft) QueuedReply(draft, now.attachments[thread].orEmpty()) else null
         mutable.update { state ->
             state.copy(sending = thread).withOutbox(thread, state.outbox(thread).copy(paused = true))
@@ -496,6 +554,19 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     }
 
     fun queue(thread: String) {
+        val now = mutable.value
+        val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
+        if (now.selected?.id != thread || now.transcript == null || thread in now.attaching) return
+        if (now.sharedOutbox != null) {
+            val attachments = now.attachments[thread].orEmpty()
+            val reply = QueuedReply(draft.toPrompt(), attachments)
+            changeSharedQueue(thread, "Queueing wasn’t confirmed. Check the queue before retrying.") {
+                enqueueReply(thread, reply, defaults(), now.goals[thread])
+                clearQueuedDraft(thread, draft, attachments)
+            }
+            return
+        }
+        if (!now.legacyQueue) return
         mutable.update { state ->
             val draft = state.drafts[thread]?.trim().orEmpty()
             if (draft.isBlank() || state.selected?.id != thread || state.transcript == null ||
@@ -520,13 +591,54 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.update { it.withOutbox(thread, it.outbox(thread).remove(id)) }
     }
 
+    fun removeSharedQueueItem(thread: String, id: String) {
+        changeSharedQueue(thread, "Couldn’t remove the queued message. It may already be sending.") {
+            removeQueueItem(thread, id)
+        }
+    }
+
+    private fun changeSharedQueue(thread: String, failure: String, change: suspend HeyApi.() -> Unit) {
+        val client = api ?: return
+        val now = mutable.value
+        if (!foreground || now.selected?.id != thread || now.sending != null || now.sharedOutbox == null) return
+        mutable.update { it.copy(sending = thread, queueProblem = null, commandFeedback = null) }
+        sendJob = viewModelScope.launch {
+            try {
+                client.change()
+                if (mutable.value.selected?.id == thread) watchOutbox()
+            } catch (_: IOException) {
+                if (mutable.value.selected?.id == thread) {
+                    mutable.update { it.copy(commandFeedback = failure) }
+                    watchOutbox()
+                }
+            } finally {
+                mutable.update { it.copy(sending = null) }
+            }
+        }
+    }
+
+    private fun clearQueuedDraft(thread: String, draft: String, attachments: List<ChatAttachment>) {
+        mutable.update { state ->
+            if (state.drafts[thread] != draft || state.attachments[thread].orEmpty() != attachments) state
+            else state.copy(drafts = state.drafts - thread, attachments = state.attachments - thread)
+        }
+    }
+
+    private fun String.toPrompt() = trim().let { if (it.startsWith("//")) it.drop(1) else it }
+
     fun resumeQueue(thread: String) {
+        if (mutable.value.sharedOutbox?.paused == true) {
+            changeSharedQueue(thread, "Couldn’t resume the shared queue.") { pauseQueue(thread, false) }
+            return
+        }
         mutable.update { it.withOutbox(thread, it.outbox(thread).copy(paused = false)) }
         sendQueued(thread)
     }
 
     private fun sendQueued(thread: String) {
-        val message = mutable.value.outbox(thread).ready ?: return
+        val now = mutable.value
+        if (now.selected?.id != thread || !now.legacyQueue) return
+        val message = now.outbox(thread).ready ?: return
         submit(thread, message.text, queued = message)
     }
 
@@ -538,7 +650,16 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val runId = run.id ?: return
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
             thread in now.sendProblems || thread in now.attaching || now.attachments[thread].orEmpty().isNotEmpty()) return
-        val text = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
+        val text = draft.toPrompt()
+        if (now.sharedOutbox != null) {
+            val reply = QueuedReply(text)
+            changeSharedQueue(thread, "Steering wasn’t confirmed. Check the queue before retrying.") {
+                enqueueSteering(thread, runId, reply)
+                clearQueuedDraft(thread, draft, emptyList())
+            }
+            return
+        }
+        if (!now.legacyQueue) return
         val pending = now.steering[thread].orEmpty().filter { it.run == runId && it.text == text }
         val message = PendingSteer(runId, text, maxOf(run.steersOf(text), pending.maxOfOrNull { it.occurrence } ?: 0) + 1)
         mutable.update { it.copy(sending = thread) }

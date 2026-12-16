@@ -1,6 +1,7 @@
 package dev.felixb.hey
 
 import java.io.IOException
+import java.math.BigInteger
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -93,21 +94,56 @@ internal class HeyApi(
     suspend fun defaults(): JsonObject = parseLine(exchange(request("defaults").build(), Body.Json).single())
         .requiredObject()
 
-    suspend fun start(thread: String, prompt: String, defaults: JsonObject, goal: String? = null,
-        attachments: List<ChatAttachment> = emptyList()): ULong {
+    private fun runPayload(prompt: String, defaults: JsonObject, goal: String?,
+        attachments: List<ChatAttachment>): JsonObject {
         val model = defaults.text("model")?.takeIf(String::isNotBlank) ?: throw WireException()
-        val payload = JsonObject(mapOf(
+        return JsonObject(mapOf(
             "prompt" to JsonPrimitive(prompt),
             "model" to JsonPrimitive(model),
             "thinking" to (defaults["thinking"] ?: JsonNull),
             "goal" to (goal?.let(::JsonPrimitive) ?: JsonNull),
             "attachments" to JsonArray(attachments.map { it.payload }),
         ))
+    }
+
+    suspend fun start(thread: String, prompt: String, defaults: JsonObject, goal: String? = null,
+        attachments: List<ChatAttachment> = emptyList()): ULong {
+        val payload = runPayload(prompt, defaults, goal, attachments)
         // The host owns the run as soon as it sends Began. Leave this stream
         // and open the thread again so it reconciles with the same snapshot path.
         val write = request("threads", thread, "run").header("x-hey-surface", "android")
         val began = lines(write.post(oneShotJson(payload))).firstOrNull()
         return began?.takeIf { it.text("event") == "began" }?.runId("run") ?: throw WireException()
+    }
+
+    suspend fun outbox(thread: String): SharedOutbox = SharedOutbox.read(parseLine(
+        exchange(request("threads", thread, "outbox").build(), Body.Json).single(),
+    ).requiredObject())
+
+    suspend fun enqueueReply(thread: String, reply: QueuedReply, defaults: JsonObject, goal: String?) {
+        enqueue(thread, JsonObject(mapOf("id" to JsonPrimitive(reply.id), "kind" to JsonPrimitive("follow_up"),
+            "request" to runPayload(reply.text, defaults, goal, reply.attachments))))
+    }
+
+    suspend fun enqueueSteering(thread: String, run: ULong, reply: QueuedReply) {
+        enqueue(thread, JsonObject(mapOf("id" to JsonPrimitive(reply.id), "kind" to JsonPrimitive("steer"),
+            "run" to JsonPrimitive(BigInteger(run.toString())), "message" to JsonObject(mapOf(
+                "prompt" to JsonPrimitive(reply.text), "attachments" to JsonArray(reply.attachments.map { it.payload }),
+            )))))
+    }
+
+    private suspend fun enqueue(thread: String, payload: JsonObject) {
+        val write = request("threads", thread, "outbox").header("x-hey-surface", "android").post(oneShotJson(payload))
+        exchange(write.build(), Body.Empty).single()
+    }
+
+    suspend fun removeQueueItem(thread: String, id: String) {
+        exchange(request("threads", thread, "outbox", id).delete().build(), Body.Empty).single()
+    }
+
+    suspend fun pauseQueue(thread: String, paused: Boolean) {
+        val write = request("threads", thread, "outbox", "pause").put(oneShotJson(JsonPrimitive(paused)))
+        exchange(write.build(), Body.Empty).single()
     }
 
     suspend fun goal(thread: String, condition: String?) {

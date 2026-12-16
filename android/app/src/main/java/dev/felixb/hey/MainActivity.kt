@@ -538,6 +538,10 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
     val outbox = state.outboxes[thread] ?: Outbox()
+    val shared = state.sharedOutbox.takeUnless { newChat }
+    val sharedItems = shared?.items.orEmpty()
+    val queuePaused = outbox.paused || shared?.paused == true
+    val queueReady = state.legacyQueue || shared != null
     val attachments = state.attachments[thread].orEmpty()
     val attaching = thread in state.attaching
     val inputFocus = remember(thread) { FocusRequester() }
@@ -594,7 +598,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     var field by remember(thread) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     val fieldValue = if (field.text == draft) field else TextFieldValue(draft, TextRange(draft.length))
     var sendDialog by remember(thread, running) { mutableStateOf(false) }
-    val canControl = state.following && state.sending == null
+    val canControl = state.following && state.sending == null && queueReady
     val editor: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -609,23 +613,42 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             state.commandFeedback?.takeIf(String::isNotBlank)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (outbox.items.isNotEmpty() || steering.isNotEmpty()) {
-                var showOutbox by rememberSaveable { mutableStateOf(false) }
-                val count = outbox.items.size
+            if (!newChat) state.queueProblem?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            if (sharedItems.isNotEmpty() || shared?.paused == true || outbox.items.isNotEmpty() || steering.isNotEmpty()) {
+                var showOutbox by rememberSaveable(thread) { mutableStateOf(false) }
+                val count = outbox.items.size + sharedItems.count { !it.steering }
+                val steers = steering.size + sharedItems.count { it.steering }
                 val label = listOfNotNull(
                     "$count queued".takeIf { count > 0 },
-                    "${steering.size} steering".takeIf { steering.isNotEmpty() },
-                    "Paused".takeIf { outbox.paused },
+                    "$steers steering".takeIf { steers > 0 },
+                    "Paused".takeIf { queuePaused },
                 ).joinToString(" · ")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { showOutbox = !showOutbox }, modifier = Modifier.weight(1f, fill = false)) {
                         Text(if (showOutbox) "$label  ▴" else "$label  ▾")
                     }
-                    if (outbox.paused) TextButton(enabled = state.sending == null && problem == null,
+                    if (queuePaused) TextButton(enabled = state.sending == null && problem == null,
                         onClick = { model.resumeQueue(thread) }) { Text("Resume queue") }
+                }
+                if (!showOutbox) sharedItems.firstOrNull()?.let { item ->
+                    Text(item.prompt, Modifier.padding(horizontal = 12.dp), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 if (showOutbox) Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    sharedItems.forEach { item -> key(item.id) {
+                        val kind = if (item.steering) "Steering" else "Queued reply"
+                        val status = when (item.state) {
+                            "claimed" -> " · sending"
+                            "needs_review" -> " · delivery unconfirmed"
+                            else -> ""
+                        }
+                        PendingMessage(kind + status, item.prompt,
+                            remove = if (item.removable) ({ model.removeSharedQueueItem(thread, item.id) }) else null,
+                            removeEnabled = state.sending == null)
+                    } }
                     val canEdit = draft.isBlank() && attachments.isEmpty() && !attaching && state.sending == null
                     for (message in steering) key(message) {
                         PendingMessage("Steering · waiting for the run", message.text,
@@ -706,9 +729,10 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 }
             }
             if (sendDialog && running) SendReplyDialog(
-                canQueue = state.sending == null && !attaching,
+                canQueue = state.sending == null && !attaching && queueReady,
                 canSteer = canControl && problem == null && attachments.isEmpty() && !attaching,
-                canInterrupt = canControl && problem == null && !attaching,
+                canInterrupt = canControl && problem == null && !attaching &&
+                    sharedItems.isEmpty() && shared?.paused != true,
                 canStop = canControl, stop = { model.stop(thread) },
                 dismiss = { sendDialog = false },
                 queue = { model.queue(thread) }, steer = { model.steer(thread) },

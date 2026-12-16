@@ -97,7 +97,8 @@ internal fun ResponseMarkdown(body: String, streaming: Boolean = false) {
 }
 
 @Composable
-internal fun PendingMessage(title: String, text: String, editEnabled: Boolean, edit: () -> Unit, remove: (() -> Unit)? = null) {
+internal fun PendingMessage(title: String, text: String, editEnabled: Boolean = false, edit: (() -> Unit)? = null,
+    remove: (() -> Unit)? = null, removeEnabled: Boolean = true) {
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -105,9 +106,9 @@ internal fun PendingMessage(title: String, text: String, editEnabled: Boolean, e
             Text(text, style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = edit, enabled = editEnabled) { Text("Edit") }
+                if (edit != null) TextButton(onClick = edit, enabled = editEnabled) { Text("Edit") }
                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Collapse" else "Read") }
-                if (remove != null) TextButton(onClick = remove) { Text("Remove") }
+                if (remove != null) TextButton(onClick = remove, enabled = removeEnabled) { Text("Remove") }
             }
         }
     }
