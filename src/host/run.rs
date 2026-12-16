@@ -278,6 +278,10 @@ impl Run {
         decision.await.unwrap_or(Decision::Stop)
     }
 
+    pub fn answer_for(&self, run: RunId, id: ApprovalId, decision: Decision) -> bool {
+        self.id == run && self.answer(id, decision)
+    }
+
     /// False when `id` is not waiting, as when another client decided first.
     pub fn answer(&self, id: ApprovalId, decision: Decision) -> bool {
         let Some(decide) = lock(&self.approvals).remove(&id) else {
@@ -757,7 +761,11 @@ mod tests {
             "a pending approval replays"
         );
 
-        assert!(run.answer(ApprovalId(0), Decision::Once));
+        assert!(
+            !run.answer_for(RunId(run.id().0 ^ 1), ApprovalId(0), Decision::Decline),
+            "a stale client must not answer the same approval id in a different run"
+        );
+        assert!(run.answer_for(run.id(), ApprovalId(0), Decision::Once));
         assert!(
             !run.answer(ApprovalId(0), Decision::Decline),
             "decided only once"

@@ -924,6 +924,12 @@ recall = 20
 # enabled = false                           # turn memory off
 ```
 
+## Android client
+
+The experimental [native Android client](android/README.md) opens existing remote
+threads, follows replies started in the terminal, and answers in-app requests.
+It connects to a hey host over private HTTPS.
+
 ## Remote hosting
 
 `hey` can run the agent on another machine, such as a home server, which keeps the conversations.

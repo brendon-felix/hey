@@ -1,0 +1,8 @@
+{"messages":[{"role":"user","content":[{"type":"text","text":"Earlier prompt"}]},{"role":"assistant","content":[{"type":"text","text":"Earlier answer"}]}],"running":{"prompt":"Terminal prompt"},"plan":false,"origin":"user"}
+{"at":0,"event":"began","run":18446744073709551615,"elapsed":{"secs":0,"nanos":0}}
+{"at":1,"event":"text","text":"Working"}
+{"at":2,"event":"approval","id":0,"ask":{"kind":"question","question":"Continue?","choices":["Yes","No"]}}
+{"at":3,"event":"decided","id":0}
+{"at":4,"event":"text","text":"…done."}
+{"at":5,"event":"end","ending":{"outcome":"answered"},"saved":4}
+{"messages":[{"role":"user","content":[{"type":"text","text":"Earlier prompt"}]},{"role":"assistant","content":[{"type":"text","text":"Earlier answer"}]},{"role":"user","content":[{"type":"text","text":"Terminal prompt"}]},{"role":"assistant","content":[{"type":"text","text":"Working…done."}]}],"running":null,"plan":false,"origin":"user"}

@@ -1,0 +1,43 @@
+# hey for Android
+
+This experimental native client opens existing hey threads, follows runs started in the terminal, and answers in-app questions and plan or directory requests. It uses the same server transcript as the terminal. It doesn't start runs or send notifications yet. Tool approvals that would allow execution remain in the terminal, where the tool arguments can be reviewed.
+
+## Build and install
+
+Use JDK 17+ and Android SDK Platform 37 with Build Tools installed. Configure `ANDROID_HOME` or Android Studio's local SDK path.
+
+```sh
+cd android
+./gradlew assembleDebug testDebugUnitTest lintDebug assembleRelease
+```
+
+The release APK is unsigned by default. Sign with your own **release** key (keep it outside the repository), verify, then install the signed artifact:
+
+```sh
+apksigner sign --ks /path/to/hey-release.p12 --ks-key-alias hey-android \
+  --out app/build/outputs/apk/release/hey-release.apk \
+  app/build/outputs/apk/release/app-release-unsigned.apk
+apksigner verify app/build/outputs/apk/release/hey-release.apk
+adb install -r app/build/outputs/apk/release/hey-release.apk
+```
+
+## Connect
+
+Use a trusted HTTPS endpoint on a private network. For example, on a Tailscale host with HTTPS Serve enabled and hey listening locally on `127.0.0.1:7700`:
+
+```sh
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:7700
+```
+
+Use the tailnet HTTPS URL printed by Serve, connect the phone to that tailnet, and enter the server's hey bearer token. This is the token used by `hey --remote`, **not** a Cloudflare service credential. Do not use Tailscale Funnel or put the token into a URL, shell history, or a synced note. The app encrypts the token with Android Keystore and does not persist transcripts. Forgetting the server removes the phone's stored credentials, but does not revoke the server token.
+
+For approvals, the server must include `POST /v1/threads/{id}/runs/{run}/approvals/{approval}`. The app deliberately does not fall back to the older route: approval IDs can repeat across runs, so a delayed decision must name its run.
+
+## Handoff smoke test
+
+1. Open a shared thread on the phone and resume the same thread in the terminal.
+2. Start a harmless run in the terminal and confirm the phone receives the prompt and answer.
+3. While it streams, background the app or interrupt the phone's network. Return and verify the answer catches up without repeating text. After completion the app replaces the live tail with the saved transcript.
+4. In a disposable thread, ask hey to call `ask_user` with “Continue?” and two benign choices. Answer on the phone and verify the terminal continues and the request disappears. Repeat with the terminal answering first to check that the phone is no longer waiting.
+
+`HandoffTest` uses the same wire fixture checked against Rust serialization in `src/protocol.rs`, including an unsigned 64-bit run ID, a broken stream, a duplicate cursor, and a conflicting approval.

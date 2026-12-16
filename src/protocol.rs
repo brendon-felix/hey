@@ -758,6 +758,75 @@ mod tests {
     }
 
     #[test]
+    fn android_handoff_fixture_matches_the_host_wire() {
+        let history = || {
+            vec![
+                Message::user("Earlier prompt"),
+                Message::assistant("Earlier answer"),
+            ]
+        };
+        let snapshot = |messages, running| Snapshot {
+            messages,
+            running,
+            plan: false,
+            origin: ThreadOrigin::User,
+            last_message_at: None,
+        };
+        let initial = snapshot(
+            history(),
+            Some(Running {
+                prompt: "Terminal prompt".into(),
+            }),
+        );
+        let events = [
+            Event::Began {
+                run: RunId(u64::MAX),
+                elapsed: Duration::ZERO,
+                follower: None,
+            },
+            Event::Text {
+                text: "Working".into(),
+            },
+            Event::Approval {
+                id: ApprovalId(0),
+                ask: Ask::Question {
+                    question: "Continue?".into(),
+                    choices: vec!["Yes".into(), "No".into()],
+                },
+            },
+            Event::Decided { id: ApprovalId(0) },
+            Event::Text {
+                text: "…done.".into(),
+            },
+            Event::End {
+                ending: Ending::Answered,
+                saved: 4,
+                last_message_at: None,
+            },
+        ];
+        let mut saved = history();
+        saved.extend([
+            Message::user("Terminal prompt"),
+            Message::assistant("Working…done."),
+        ]);
+        let mut wire = vec![serde_json::to_value(initial).unwrap()];
+        wire.extend(events.into_iter().enumerate().map(|(at, event)| {
+            serde_json::to_value(Logged {
+                at: Some(at),
+                event,
+            })
+            .unwrap()
+        }));
+        wire.push(serde_json::to_value(snapshot(saved, None)).unwrap());
+        let fixture: Vec<serde_json::Value> =
+            include_str!("../android/app/src/test/resources/handoff.ndjson")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        assert_eq!(fixture, wire);
+    }
+
+    #[test]
     fn a_logged_event_reads_as_the_event_and_an_older_hosts_event_as_logged() {
         let logged = Logged {
             at: Some(7),

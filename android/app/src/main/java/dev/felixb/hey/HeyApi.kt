@@ -1,0 +1,138 @@
+package dev.felixb.hey
+
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.BufferedSink
+
+internal class HttpFailure(val status: Int) : IOException("hey returned HTTP $status.")
+internal class ProtocolMismatch : IOException("This server uses a different hey protocol version.")
+
+internal class Connection private constructor(val url: HttpUrl, val token: String) {
+    companion object {
+        fun read(host: String, token: String): Connection? {
+            val url = host.trim().toHttpUrlOrNull() ?: return null
+            val secret = token.trim()
+            if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                url.query != null || url.fragment != null || secret.isEmpty() ||
+                secret.any { it !in '!'..'~' }
+            ) return null
+            return Connection(url, secret)
+        }
+    }
+}
+
+internal class HeyApi(
+    private val url: HttpUrl,
+    private val token: String,
+    private val http: OkHttpClient = client,
+) {
+    constructor(connection: Connection) : this(connection.url, connection.token)
+
+    companion object {
+        private const val VERSION = "1"
+        private const val PROTOCOL = "x-hey-protocol"
+        private val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .readTimeout(65, TimeUnit.SECONDS) // The host sends a heartbeat every 30s.
+            .build()
+    }
+
+    private fun request(vararg path: String, after: Long? = null): Request.Builder {
+        val endpoint = url.newBuilder().addPathSegment("v1")
+        path.forEach(endpoint::addPathSegment)
+        if (after != null) endpoint.addQueryParameter("after", after.toString())
+        return Request.Builder().url(endpoint.build()).header(PROTOCOL, VERSION)
+            .header("Authorization", "Bearer $token")
+    }
+
+    suspend fun threads(): List<ThreadSummary> = withContext(Dispatchers.Default) {
+        val raw = exchange(request("threads").build(), Body.Json).single()
+        (parseLine(raw) as? JsonArray ?: throw WireException()).mapNotNull(ThreadSummary::read)
+    }
+
+    fun activity() = lines(request("activity"))
+    fun open(thread: String) = lines(request("threads", thread))
+    fun follow(thread: String, run: ULong, after: Long) =
+        lines(request("threads", thread, "runs", run.toString(), after = after))
+
+    suspend fun answer(thread: String, run: ULong, approval: Long, decision: JsonElement) {
+        val body = object : RequestBody() {
+            private val bytes = decision.toString().encodeToByteArray()
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength() = bytes.size.toLong()
+            override fun isOneShot() = true // No automatic HTTP follow-up can resubmit a decision.
+            override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+        }
+        val request = request("threads", thread, "runs", run.toString(), "approvals", approval.toString())
+        exchange(request.post(body).build(), Body.Empty).single()
+    }
+
+    private fun lines(builder: Request.Builder) =
+        exchange(builder.header("Accept", "application/x-ndjson").build(), Body.Lines)
+            .map { parseLine(it).requiredObject() }.flowOn(Dispatchers.Default)
+
+    private enum class Body { Lines, Json, Empty }
+
+    private fun exchange(request: Request, body: Body) = callbackFlow {
+        val call = http.newCall(request)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { close(e) }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    response.use {
+                        val announced = it.header(PROTOCOL)
+                        if (announced != null && announced.trim().toIntOrNull() != VERSION.toInt()) {
+                            throw ProtocolMismatch()
+                        }
+                        if (!it.isSuccessful) throw HttpFailure(it.code)
+                        if (body == Body.Empty) {
+                            if (it.code != 204) throw WireException()
+                            trySendBlocking("")
+                        } else {
+                            val payload = it.body ?: throw WireException()
+                            val expected = if (body == Body.Json) "json" else "x-ndjson"
+                            val type = payload.contentType()
+                            if (type?.type != "application" || type.subtype != expected) throw WireException()
+                            if (body == Body.Json) {
+                                trySendBlocking(payload.string())
+                            } else {
+                                val source = payload.source()
+                                while (!source.exhausted()) {
+                                    // A partial line at EOF is a broken stream, never an event.
+                                    val line = source.readUtf8LineStrict()
+                                    if (line.isNotBlank() && trySendBlocking(line).isFailure) break
+                                }
+                            }
+                        }
+                    }
+                    close()
+                } catch (e: IOException) {
+                    close(e)
+                }
+            }
+        })
+        awaitClose { call.cancel() }
+    }
+}

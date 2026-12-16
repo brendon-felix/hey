@@ -119,6 +119,10 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/threads/{id}/edit-latest", post(edit_latest))
         .route("/v1/threads/{id}/plan", put(plan))
         .route("/v1/threads/{id}/approvals/{approval}", post(answer))
+        .route(
+            "/v1/threads/{id}/runs/{run}/approvals/{approval}",
+            post(answer_run),
+        )
         .route("/v1/threads/{id}/calls/{call}", post(finish))
         .route("/v1/threads/{id}/calls/{call}/claim", post(claim))
         .route("/v1/threads/{id}/calls/{call}/events", post(call_event))
@@ -541,6 +545,17 @@ async fn answer(
     Json(decision): Json<Decision>,
 ) -> StatusCode {
     match host.answer(&id, ApprovalId(approval), decision) {
+        true => StatusCode::NO_CONTENT,
+        false => StatusCode::CONFLICT,
+    }
+}
+
+async fn answer_run(
+    State(host): State<Arc<Host>>,
+    Path((id, run, approval)): Path<(SessionId, u64, u64)>,
+    Json(decision): Json<Decision>,
+) -> StatusCode {
+    match host.answer_run(&id, RunId(run), ApprovalId(approval), decision) {
         true => StatusCode::NO_CONTENT,
         false => StatusCode::CONFLICT,
     }

@@ -969,6 +969,19 @@ impl Host {
             .is_some_and(|run| run.answer(approval, decision))
     }
 
+    /// Approval IDs are local to a run. Hold the same run across the check
+    /// and decision so a late client cannot answer a replacement run.
+    pub fn answer_run(
+        &self,
+        id: &SessionId,
+        run: RunId,
+        approval: ApprovalId,
+        decision: Decision,
+    ) -> bool {
+        self.run(id)
+            .is_some_and(|active| active.answer_for(run, approval, decision))
+    }
+
     /// False when the thread is not answering.
     pub fn stop(&self, id: &SessionId) -> bool {
         self.run(id).inspect(|run| run.stop()).is_some()

@@ -1,0 +1,106 @@
+package dev.felixb.hey
+
+import java.io.EOFException
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+
+class HandoffTest {
+    private val wire = checkNotNull(javaClass.getResourceAsStream("/handoff.ndjson"))
+        .bufferedReader().use { it.readLines() }
+
+    @Test
+    fun followsFromTheLastCompleteLineAndReplacesTheLiveTailWithSavedHistory() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/hey/"), "test-token")
+            // Deliberately break a line after a visible pending approval.
+            server.enqueue(stream(wire.take(4).joinToString("\n", postfix = "\n") + "{\"event\":"))
+            var state: Transcript? = null
+            val error = runCatching {
+                client.open("thread").collect { line ->
+                    state = state?.event(line) ?: Transcript.snapshot(line)
+                }
+            }.exceptionOrNull()
+            assertTrue(error is EOFException)
+            val active = requireNotNull(state?.live)
+            assertEquals(ULong.MAX_VALUE, active.id)
+            assertEquals(2L, active.after)
+            assertEquals("Terminal prompt", active.prompt)
+            assertEquals("Continue?", active.approvals[0]?.ask?.text("question"))
+            assertEquals("Working", active.text)
+            val open = server.takeRequest()
+            assertEquals("/hey/v1/threads/thread", open.path)
+            assertEquals("Bearer test-token", open.getHeader("Authorization"))
+            assertEquals("1", open.getHeader("x-hey-protocol"))
+            assertNull(open.getHeader("x-hey-machine"))
+
+            server.enqueue(MockResponse().setResponseCode(204).setHeader("x-hey-protocol", "1"))
+            client.answer("thread", ULong.MAX_VALUE, 0, JsonObject(mapOf("answer" to JsonPrimitive("Yes"))))
+            val decision = server.takeRequest()
+            assertEquals("POST", decision.method)
+            assertEquals("/hey/v1/threads/thread/runs/18446744073709551615/approvals/0", decision.path)
+            assertEquals("{\"answer\":\"Yes\"}", decision.body.readUtf8())
+
+            val resumeBegan = wire[1].replace("\"at\":0", "\"at\":2")
+            // Heartbeats are blank; a duplicate cursor and an unrecognized event cannot
+            // alter existing text. Gaps are legal (the host suppresses resolved asks).
+            val replay = listOf(resumeBegan, "", wire[2], wire[4], wire[5],
+                """{"at":7,"event":"from_a_newer_host"}""", wire[6].replace("\"at\":5", "\"at\":8"))
+            server.enqueue(stream(replay.joinToString("\n", postfix = "\n")))
+            client.follow("thread", ULong.MAX_VALUE, 2).collect { line -> state = requireNotNull(state).event(line) }
+            assertEquals("/hey/v1/threads/thread/runs/18446744073709551615?after=2", server.takeRequest().path)
+            val ended = requireNotNull(state.live)
+            assertTrue(ended.ended)
+            assertTrue(ended.approvals.isEmpty())
+            assertEquals("Working…done.", ended.text)
+            assertEquals(8L, ended.after)
+
+            server.enqueue(stream(wire.last() + "\n"))
+            val saved = Transcript.snapshot(client.open("thread").toList().single())
+            assertNull(saved.live)
+            assertEquals(listOf("Earlier prompt", "Earlier answer", "Terminal prompt", "Working…done."),
+                saved.history.map(Message::text))
+        }
+    }
+
+    @Test
+    fun rejectsADifferentVersionAndNeverRetriesAConflictingDecision() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            server.enqueue(stream(wire[0] + "\n").setHeader("x-hey-protocol", "2"))
+            assertTrue(runCatching { client.open("thread").toList() }.exceptionOrNull() is ProtocolMismatch)
+            server.enqueue(MockResponse().setResponseCode(409))
+            val error = runCatching { client.answer("thread", 5u, 0, JsonPrimitive("once")) }.exceptionOrNull()
+            assertEquals(409, (error as HttpFailure).status)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun neverAutomaticallyRetriesADecisionEvenWhenTheServerAsks() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+            server.enqueue(MockResponse().setResponseCode(204))
+            val error = runCatching { client.answer("thread", 5u, 0, JsonPrimitive("once")) }.exceptionOrNull()
+            assertEquals(503, (error as HttpFailure).status)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun connectionRejectsCleartextAndUserInfo() {
+        assertNull(Connection.read("http://example.test", "test-token"))
+        assertNull(Connection.read("https://user@example.test", "test-token"))
+        assertNotNull(Connection.read("https://example.test:8443", "test-token"))
+    }
+
+    private fun stream(text: String) = MockResponse().setHeader("Content-Type", "application/x-ndjson")
+        .setHeader("x-hey-protocol", "1").setBody(text)
+}

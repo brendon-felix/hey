@@ -1,0 +1,353 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+
+package dev.felixb.hey
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Recent-app previews and screen sharing should not reveal private conversations.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val model = ViewModelProvider(this)[HeyModel::class.java]
+        setContent { HeyTheme { HeyApp(model) } }
+    }
+}
+
+@Composable
+private fun HeyTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val dark = isSystemInDarkTheme()
+    val colors = if (android.os.Build.VERSION.SDK_INT >= 31) {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        if (dark) darkColorScheme() else lightColorScheme()
+    }
+    MaterialExpressiveTheme(colorScheme = colors, content = content)
+}
+
+@Composable
+private fun HeyApp(model: HeyModel) {
+    val state by model.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+    LifecycleResumeEffect(model) {
+        model.setForeground(true)
+        onPauseOrDispose { model.setForeground(false) }
+    }
+    val selected = state.selected
+    var settings by rememberSaveable { mutableStateOf(false) }
+    BackHandler(selected != null) { model.select(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 760.dp
+        Scaffold(topBar = {
+            TopAppBar(
+                title = { Text(if (!wide) selected?.title ?: "hey" else "hey", maxLines = 1,
+                    overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    if (!wide && selected != null) TextButton(onClick = { model.select(null) }) { Text("Threads") }
+                },
+                actions = {
+                    if (state.host != null) TextButton(onClick = { settings = true }) { Text("Server") }
+                },
+            )
+        }) { padding ->
+            val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            if (state.host == null) {
+                Setup(state, model::connect, content)
+            } else if (wide) {
+                Row(content) {
+                    Surface(Modifier.width(320.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Threads(state, model::select, model::refreshThreads, Modifier.fillMaxSize())
+                    }
+                    if (selected == null) {
+                        Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Open a thread to follow it here.")
+                        }
+                    } else key(selected.id) {
+                        Detail(state, model, Modifier.weight(1f).fillMaxSize(), showTitle = true)
+                    }
+                }
+            } else if (selected == null) {
+                Threads(state, model::select, model::refreshThreads, content)
+            } else key(selected.id) {
+                Detail(state, model, content)
+            }
+        }
+    }
+    if (settings) AlertDialog(
+        onDismissRequest = { settings = false },
+        title = { Text("Server connection") },
+        text = { Text(state.host.orEmpty()) },
+        confirmButton = { TextButton(onClick = { settings = false }) { Text("Done") } },
+        dismissButton = {
+            TextButton(onClick = { settings = false; model.disconnect() }) { Text("Forget server") }
+        },
+    )
+}
+
+@Composable
+private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: Modifier) {
+    var host by rememberSaveable { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    Box(modifier, contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Connect to hey", style = MaterialTheme.typography.headlineMedium)
+            Text("Open the same threads you use in your terminal. Use your server’s private HTTPS address and hey token.")
+            OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("Server URL") },
+                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Hey token") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            state.setupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Button(onClick = { connect(host, token) }, enabled = !state.loadingConnection &&
+                host.isNotBlank() && token.isNotBlank()) { Text("Connect") }
+        }
+    }
+}
+
+@Composable
+private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, modifier: Modifier) {
+    var search by rememberSaveable { mutableStateOf("") }
+    val rows = state.threads.orEmpty().filter { row ->
+        state.activities[row.id]?.archived != true &&
+            (row.title.contains(search, ignoreCase = true) || row.id.contains(search, ignoreCase = true))
+    }
+    LazyColumn(modifier, contentPadding = PaddingValues(vertical = 8.dp)) {
+        item {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Recent threads", style = MaterialTheme.typography.headlineSmall)
+                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Find a thread") }, singleLine = true)
+                state.listError?.let { ConnectionError(it, refresh) }
+                if (state.threads == null && state.listError == null) LoadingIndicator()
+                if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No threads yet." else "No matches.")
+            }
+        }
+        items(rows, key = { it.id }) { row ->
+            val status = when (state.activities[row.id]?.status ?: row.status) {
+                "unseen" -> "Unread"
+                "running" -> "Running"
+                "asking" -> "Waiting for you"
+                else -> null
+            }
+            Surface(onClick = { select(row) },
+                color = if (state.selected?.id == row.id) MaterialTheme.colorScheme.secondaryContainer
+                    else MaterialTheme.colorScheme.surface,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium)
+                    status?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTitle: Boolean = false) {
+    val transcript = state.transcript
+    val live = transcript?.live
+    var reviewing by remember(live?.id) { mutableStateOf<Long?>(null) }
+    val approval = live?.approvals?.get(reviewing)
+    Column(modifier) {
+        if (showTitle) Text(state.selected?.title.orEmpty(), Modifier.padding(16.dp),
+            style = MaterialTheme.typography.titleLarge)
+        state.threadError?.let { ConnectionError(it) { model.followSelected() } }
+        state.approvalMessage?.let { Text(it, Modifier.padding(16.dp)) }
+        if (live != null && !live.ended && live.approvals.isNotEmpty()) {
+            Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val available = live.approvals.values.firstOrNull { it.id !in state.submitted }
+                    Text(if (available == null) "Decision sent" else "Waiting for you", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium)
+                    Button(enabled = state.following && available != null,
+                        onClick = { reviewing = available?.id }) { Text("Review") }
+                }
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            if (transcript == null) {
+                if (state.threadError == null) LoadingIndicator(Modifier.padding(24.dp))
+            } else {
+                LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), reverseLayout = true,
+                    contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    transcript.ending?.let { ending -> item("ending") { Text(ending) } }
+                    if (live != null) {
+                        item("live") { LiveReply(live, state.following) }
+                        if (live.prompt.isNotBlank()) item("prompt") { MessageRow(Message("user", live.prompt)) }
+                    }
+                    items(transcript.history.asReversed()) { MessageRow(it) }
+                    if (live == null && transcript.history.isEmpty()) item("empty") { Text("No saved messages in this thread.") }
+                }
+            }
+        }
+    }
+    if (approval != null && live.id != null && state.following && approval.id !in state.submitted) {
+        ApprovalDialog(approval, dismiss = { reviewing = null }) { decision ->
+            reviewing = null
+            model.answer(live.id, approval.id, decision)
+        }
+    }
+}
+
+@Composable
+private fun MessageRow(message: Message) {
+    val user = message.role == "user"
+    Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
+            SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
+        }
+    }
+}
+
+@Composable
+private fun LiveReply(run: Run, following: Boolean) {
+    var expanded by remember(run.id) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (run.tools.isNotEmpty()) {
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Hide tool calls" else "Show tool calls (${run.tools.size})")
+            }
+            if (expanded) Text(run.tools.joinToString("\n"), Modifier.padding(horizontal = 16.dp))
+        }
+        if (run.text.isNotBlank()) MessageRow(Message("assistant", run.text.trimEnd()))
+        if (!run.ended) Text(if (following) "Run in progress" else "Connecting to run…",
+            Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun ConnectionError(message: String, retry: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+        TextButton(onClick = retry) { Text("Retry") }
+    }
+}
+
+@Composable
+private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kotlinx.serialization.json.JsonElement) -> Unit) {
+    val ask = approval.ask
+    val kind = ask.text("kind")
+    val question = kind == "question"
+    // A tool ask only names the tool; its exact arguments are not bound to the ask.
+    val canApprove = kind in setOf("directory", "plan", "question")
+    var reply by remember(approval.id) { mutableStateOf("") }
+    val answer = { text: String -> submit(JsonObject(mapOf("answer" to JsonPrimitive(text)))) }
+    val message = when (kind) {
+        "tool" -> listOfNotNull(ask.text("name"), ask.text("agent")?.let { "Requested by $it" },
+            ask.text("machine")?.let { "Runs on $it" },
+            "Open the terminal to review the tool arguments and allow this call.").joinToString("\n\n")
+        "directory" -> "${ask.text("path")} on ${ask.text("machine")}"
+        "plan" -> ask.text("plan").orEmpty()
+        "question" -> ask.text("question").orEmpty()
+        else -> "Open this thread in the terminal to answer this type of request."
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(when (kind) {
+            "question" -> "Question"
+            "plan" -> "Review plan"
+            "directory" -> "Allow directory access?"
+            "tool" -> "Allow tool call?"
+            else -> "Request"
+        }) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SelectionContainer { Text(message) }
+                if (question) {
+                    ask["choices"].array().mapNotNull { it.text() }.forEach { choice ->
+                        FilledTonalButton(onClick = { answer(choice) }, modifier = Modifier.fillMaxWidth()) { Text(choice) }
+                    }
+                    OutlinedTextField(reply, { reply = it }, label = { Text("Your reply") })
+                } else if (kind == "plan") {
+                    OutlinedTextField(reply, { reply = it }, label = { Text("Feedback (optional)") })
+                    if (reply.isNotBlank()) TextButton(onClick = { answer(reply.trim()) }) { Text("Send feedback") }
+                }
+            }
+        },
+        confirmButton = {
+            if (canApprove) TextButton(enabled = !question || reply.isNotBlank(), onClick = {
+                if (question) answer(reply.trim()) else submit(JsonPrimitive("once"))
+            }) { Text(if (question) "Send reply" else if (kind == "plan") "Approve" else "Allow once") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = dismiss) { Text("Close") }
+                if (kind == "tool" || kind == "directory") {
+                    TextButton(onClick = { submit(JsonPrimitive("decline")) }) { Text("Deny") }
+                }
+            }
+        },
+    )
+}
