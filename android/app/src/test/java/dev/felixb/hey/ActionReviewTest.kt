@@ -65,6 +65,40 @@ class ActionReviewTest {
     }
 
     @Test
+    fun readAndEditHighlightSourceWithoutTreatingToolNotesAsCode() {
+        val read = ReplySection.Call.read("read", null, line("""{"path":"src/Main.kt"}"""))
+        val text = "    val value = 42\n\n[1 line was cut at 80 characters]\n[2 more lines; read on with offset 8]\n"
+        val rows = sourceOutputLines(read, text)!!
+        assertEquals(text, rows.joinToString("\n") { it.prefix + it.code })
+        assertEquals("val", rows[0].lexer!!.find(rows[0].code)!!.value)
+        assertEquals("[1 line was cut at 80 characters]", rows[2].prefix)
+        assertEquals("[2 more lines; read on with offset 8]", rows[3].prefix)
+        assertNull(rows[2].lexer)
+        assertNull(rows[3].lexer)
+        assertNull(sourceOutputLines(read.copy(failed = true), "File not found"))
+        assertNull(sourceOutputLines(read.copy(label = "notes.txt"), "Read me"))
+
+        val edit = read.copy(name = "edit")
+        val returned = sourceOutputLines(edit, "[lines 4-5]\nval changed = true")!!
+        assertNull(returned[0].lexer)
+        assertNotNull(returned[1].lexer)
+    }
+
+    @Test
+    fun searchHighlightsEachHitByItsOwnFileTypeAndKeepsTheLocation() {
+        val search = ReplySection.Call.read("search", null, null)
+        val text = "C:\\src\\test.py:3:     def main():\nsrc/lib.rs:25: pub fn open() {}\nnotes.txt:1: plain text\n…"
+        val rows = sourceOutputLines(search, text)!!
+        assertEquals(text, rows.joinToString("\n") { it.prefix + it.code })
+        assertEquals("C:\\src\\test.py:3: ", rows[0].prefix)
+        assertEquals("def", rows[0].lexer!!.find(rows[0].code)!!.value)
+        assertEquals("pub", rows[1].lexer!!.find(rows[1].code)!!.value)
+        assertNull(rows[2].lexer)
+        assertNull(rows[3].lexer)
+        assertNull(sourceOutputLines(search, "src/lib.rs\nsrc/main.rs"))
+    }
+
+    @Test
     fun diffMarkersPreserveSourceIndentationAndSyntaxTokens() {
         assertEquals(ReviewDiffLine("−", "  val old = true"), parseReviewDiffLine("−   val old = true"))
         assertEquals(ReviewDiffLine("+", "  val new = 123"), parseReviewDiffLine("+   val new = 123"))

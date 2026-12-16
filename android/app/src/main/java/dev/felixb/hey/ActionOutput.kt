@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,11 +39,11 @@ internal fun ActionOutput(call: ReplySection.Call) {
                         if (!call.failed && text.substringBefore('\n') == call.outcome) text.substringAfter('\n', "")
                         else text
                     }
-                    if (output.isNotBlank()) CodeText(AnnotatedString(output))
+                    if (output.isNotBlank()) SourceOutput(call, output)
                 }
                 else -> {
                     call.label?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                    if (call.output.isNotBlank()) CodeText(AnnotatedString(call.output))
+                    if (call.output.isNotBlank()) SourceOutput(call, call.output)
                 }
             }
         }
@@ -83,6 +84,33 @@ private fun TerminalOutput(call: ReplySection.Call) {
 }
 
 @Composable
+private fun SourceOutput(call: ReplySection.Call, output: String) {
+    val colors = MaterialTheme.colorScheme
+    val lines = remember(call.name, call.label, call.failed, output) { sourceOutputLines(call, output) }
+    if (lines == null) {
+        CodeText(AnnotatedString(output))
+        return
+    }
+    val code = remember(lines, colors) {
+        buildAnnotatedString {
+            lines.forEachIndexed { index, line ->
+                if (index > 0) append('\n')
+                if (line.prefix.isNotEmpty()) {
+                    pushStyle(SpanStyle(color = colors.onSurfaceVariant))
+                    append(line.prefix)
+                    pop()
+                }
+                appendHighlightedCode(line.code, line.lexer, colors)
+            }
+        }
+    }
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerHigh, contentColor = colors.onSurface) {
+        CodeText(code, Modifier.padding(12.dp))
+    }
+}
+
+@Composable
 private fun FileDiff(diff: String, path: String?, write: Boolean) {
     val colors = MaterialTheme.colorScheme
     val base = colors.surfaceContainerHigh
@@ -103,20 +131,7 @@ private fun FileDiff(diff: String, path: String?, write: Boolean) {
                 }
                 val background = if (line.mark.isEmpty()) base else changeColor.copy(alpha = 0.12f).compositeOver(base)
                 val code = remember(line, lexer, colors) {
-                    buildAnnotatedString {
-                        append(line.text)
-                        lexer?.findAll(line.text)?.forEach { token ->
-                            val color = when {
-                                token.groups[1] != null -> colors.onSurfaceVariant
-                                token.groups[2] != null -> colors.tertiary
-                                token.groups[3] != null -> colors.primary
-                                else -> colors.secondary
-                            }
-                            addStyle(SpanStyle(color = color,
-                                fontWeight = if (token.groups[3] != null) FontWeight.Bold else null),
-                                token.range.first, token.range.last + 1)
-                        }
-                    }
+                    buildAnnotatedString { appendHighlightedCode(line.text, lexer, colors) }
                 }
                 Row(Modifier.fillMaxWidth().background(background).padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -131,6 +146,59 @@ private fun FileDiff(diff: String, path: String?, write: Boolean) {
 @Composable
 private fun CodeText(text: AnnotatedString, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
     Text(text, modifier, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = color)
+}
+
+private fun AnnotatedString.Builder.appendHighlightedCode(code: String, lexer: Regex?, colors: ColorScheme) {
+    val start = length
+    append(code)
+    lexer?.findAll(code)?.forEach { token ->
+        val color = when {
+            token.groups[1] != null -> colors.onSurfaceVariant
+            token.groups[2] != null -> colors.tertiary
+            token.groups[3] != null -> colors.primary
+            else -> colors.secondary
+        }
+        addStyle(SpanStyle(color = color, fontWeight = if (token.groups[3] != null) FontWeight.Bold else null),
+            start + token.range.first, start + token.range.last + 1)
+    }
+}
+
+internal data class ReviewSourceLine(val prefix: String, val code: String, val lexer: Regex? = null)
+
+private val searchHit = Regex("^(.+?):[1-9]\\d*: ")
+private val readNote = Regex(
+    """^\[(?:empty file|\d+ more lines; read on .*|\d+ (?:line was|lines were) cut at .*|offset \d+ is past the end.*)]$"""
+)
+private val editNote = Regex("^\\[(?:lines \\d+-\\d+|… \\d+ (?:more )?lines)]$")
+
+internal fun sourceOutputLines(call: ReplySection.Call, output: String): List<ReviewSourceLine>? {
+    if (call.failed) return null
+    val lines = output.lines()
+    return when (call.name) {
+        "read", "edit" -> {
+            val lexer = reviewLexer(call.label) ?: return null
+            // Read footers only occur at the end; a source line that looks like one may occur earlier.
+            val footerStart = if (call.name == "read")
+                lines.indexOfLast { it.isNotBlank() && !readNote.matches(it) } + 1
+            else lines.size
+            lines.mapIndexed { index, line ->
+                when {
+                    line == "…" || (index >= footerStart && readNote.matches(line)) ||
+                        (call.name == "edit" && editNote.matches(line)) -> ReviewSourceLine(line, "")
+                    else -> ReviewSourceLine("", line, lexer)
+                }
+            }
+        }
+        "search" -> {
+            val hits = lines.map { line ->
+                val hit = searchHit.find(line)
+                if (hit == null) ReviewSourceLine("", line)
+                else ReviewSourceLine(hit.value, line.substring(hit.value.length), reviewLexer(hit.groupValues[1]))
+            }
+            hits.takeIf { rows -> rows.any { it.prefix.isNotEmpty() } }
+        }
+        else -> null
+    }
 }
 
 internal data class ReviewDiffLine(val mark: String, val text: String)
