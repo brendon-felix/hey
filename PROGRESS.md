@@ -6,4 +6,6 @@
 
 **Verified in 0.3.3:** On the signed emulator release, opened saved thread A, switched to B and sent a context-dependent follow-up, returned to A and sent a different context-dependent follow-up, then reopened B and saw its saved reply. Each prompt appeared once under its original thread ID and no new thread was created. Also verified the slash picker, changing and clearing a goal on the same active run, and the Send dialog preserving a draft on cancel. The signed release was streamed to the physical Pixel; its accessibility inspector failed, so this release’s two-thread acceptance test is verified on the emulator, not the Pixel.
 
+**Verified in 0.3.4:** On the signed emulator release against the older live host, a 43-entry fixture opened at the newest reply and scrolling back exposed its earliest reply without changing the saved transcript. Repeated the two-thread switch/continue smoke successfully. Rust and Android wire tests cover server-sized pages, stable existing rows when older pages are inserted, and the fallback for older hosts. The live host must be upgraded before phones fetch partial snapshots over the network; on the current host they page locally.
+
 **Next:** Starting new threads, durable drafts and queues, and notification deep links are separate milestones.

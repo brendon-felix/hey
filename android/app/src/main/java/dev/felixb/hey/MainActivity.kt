@@ -65,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -235,6 +236,15 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
     val approval = live?.approvals?.get(reviewing)
     val scroll = rememberLazyListState()
     LaunchedEffect(state.latestRevision) { scroll.requestScrollToItem(0) }
+    val hasOlder = (state.historyWindow?.start ?: 0) > 0
+    LaunchedEffect(thread, hasOlder, state.olderError) {
+        if (hasOlder && state.olderError == null) {
+            snapshotFlow {
+                val moved = scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > 0
+                moved && scroll.layoutInfo.visibleItemsInfo.any { it.key == "older-history" }
+            }.collect { atOlderEdge -> if (atOlderEdge) model.loadOlder(thread) }
+        }
+    }
     Column(modifier) {
         if (showTitle) Text(selected.title, Modifier.padding(16.dp),
             style = MaterialTheme.typography.titleLarge)
@@ -270,10 +280,19 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
                         item("live") { key(live.id) { LiveReply(live, notFollowing, live.approvals.isNotEmpty()) } }
                         if (live.prompt.isNotBlank()) item("prompt") { MessageRow(Message("user", live.prompt)) }
                     }
-                    itemsIndexed(transcript.history.asReversed(), key = { index, _ -> transcript.history.lastIndex - index }) { _, message ->
-                        MessageRow(message)
+                    itemsIndexed(transcript.history.asReversed(), key = { index, _ ->
+                        transcript.historyKeys[transcript.history.lastIndex - index]
+                    }) { _, message -> MessageRow(message) }
+                    if (hasOlder) item("older-history") {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            state.olderError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            if (state.loadingOlder) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else TextButton(onClick = { model.loadOlder(thread) }) { Text("Load older messages") }
+                        }
                     }
-                    if (live == null && transcript.history.isEmpty()) item("empty") { Text("No saved messages in this thread.") }
+                    if (!hasOlder && live == null && transcript.history.isEmpty()) {
+                        item("empty") { Text("No saved messages in this thread.") }
+                    }
                 }
             }
         }

@@ -612,6 +612,15 @@ impl Host {
     /// The thread as saved and its run's events; a client on `machine`
     /// that runs tool calls follows the run while it holds them.
     pub fn open(&self, id: &SessionId, machine: Option<String>) -> Result<Opened> {
+        self.open_thread(id, Some(machine))
+    }
+
+    /// Reads saved history without joining the active run.
+    pub fn open_history(&self, id: &SessionId) -> Result<Opened> {
+        self.open_thread(id, None)
+    }
+
+    fn open_thread(&self, id: &SessionId, follow: Option<Option<String>>) -> Result<Opened> {
         let mut threads = self.lock();
         let thread = self.thread(&mut threads, id);
         let run = thread.run.clone();
@@ -637,7 +646,9 @@ impl Host {
                     .map_or(ThreadOrigin::Unknown, |mark| mark.origin),
                 last_message_at,
             },
-            events: run.map(|run| run.events(machine, 0).boxed()),
+            events: run
+                .zip(follow)
+                .map(|(run, machine)| run.events(machine, 0).boxed()),
         })
     }
 

@@ -6,6 +6,8 @@ Replies show text and activity in order. Background steps use compact, non-expan
 
 Type `/` at the start of the composer to see supported commands. Pick a suggestion to insert it without running it, then use **Run**. `/goal <condition>` sets the goal for Android follow-ups in this thread while the app is running and updates the current reply without interrupting it. Use `/goal clear` to clear it. `/compact [focus]` requests compaction during a reply, `/stop` stops a reply, and `/plan on` or `/plan off` changes Plan mode between replies. Use `//` to send a literal leading slash.
 
+Threads open at the newest 40 saved entries. Scroll back to load earlier pages; this does not change the conversation or what the model can see. On older servers, the app still displays history in pages, but downloads the full snapshot once per refresh because those servers cannot send partial history.
+
 ## Build and install
 
 Use JDK 17+ and Android SDK Platform 37 with Build Tools installed. Configure `ANDROID_HOME` or Android Studio's local SDK path.

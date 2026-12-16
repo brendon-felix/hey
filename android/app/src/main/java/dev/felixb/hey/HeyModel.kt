@@ -45,6 +45,9 @@ internal data class HeyState(
     val goals: Map<String, String> = emptyMap(),
     val commandFeedback: String? = null,
     val latestRevision: Long = 0,
+    val historyWindow: HistoryWindow? = null,
+    val loadingOlder: Boolean = false,
+    val olderError: String? = null,
 )
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
@@ -55,6 +58,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var foreground = false
     private var activityJob: Job? = null
     private var detailJob: Job? = null
+    private var historyJob: Job? = null
     private var approvalJob: Job? = null
     private var sendJob: Job? = null
     private var planJob: Job? = null
@@ -97,6 +101,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         sendJob?.cancel()
         planJob?.cancel()
         api = null
+        historyJob?.cancel()
         mutable.value = HeyState()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { store.clear() }
@@ -120,8 +125,10 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     fun select(thread: ThreadSummary?) {
         if (thread?.id == mutable.value.selected?.id) return
         approvalJob?.cancel()
+        historyJob?.cancel()
         mutable.update { it.copy(selected = thread, transcript = null, following = false,
-            submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null) }
+            submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null,
+            historyWindow = null, loadingOlder = false, olderError = null) }
         followSelected()
     }
 
@@ -164,6 +171,30 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun loadOlder(thread: String) {
+        val client = api ?: return
+        val now = mutable.value
+        val window = now.historyWindow ?: return
+        if (!foreground || now.selected?.id != thread || window.start == 0 || now.loadingOlder) return
+        mutable.update { it.copy(loadingOlder = true, olderError = null) }
+        historyJob = viewModelScope.launch {
+            try {
+                val older = window.localOlder() ?: window.prepend(client.olderHistory(thread, window.start))
+                val rendered = withContext(Dispatchers.Default) { Transcript.snapshot(older.transcriptFields()) }
+                mutable.update { state ->
+                    if (state.selected?.id == thread && state.historyWindow == window) state.copy(
+                        historyWindow = older,
+                        transcript = state.transcript?.copy(history = rendered.history, historyKeys = rendered.historyKeys),
+                    ) else state
+                }
+            } catch (e: IOException) {
+                mutable.update { if (it.selected?.id == thread) it.copy(olderError = e.userMessage()) else it }
+            } finally {
+                if (isActive) mutable.update { if (it.selected?.id == thread) it.copy(loadingOlder = false) else it }
+            }
+        }
+    }
+
     fun followSelected(fromSnapshot: Boolean = false) {
         detailJob?.cancel()
         val client = api ?: return
@@ -181,15 +212,18 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                     val lines = if (resume) {
                         client.follow(thread, prior.id, prior.after)
                     } else {
-                        client.open(thread)
+                        client.openRecent(thread)
                     }
                     // End and an idle snapshot close naturally. Never append a finished run
                     // to history: the next snapshot replaces the provisional tail.
                     lines.firstOrNull { line ->
-                        val before = mutable.value.transcript
+                        val currentState = mutable.value
+                        val before = currentState.transcript
                         val freshSnapshot = snapshot
+                        val window = if (freshSnapshot) HistoryWindow.read(line, recent = true)
+                            .refreshed(currentState.historyWindow) else currentState.historyWindow
                         val next = if (freshSnapshot) {
-                            val loaded = Transcript.snapshot(line)
+                            val loaded = Transcript.snapshot(requireNotNull(window).transcriptFields(line))
                             snapshot = false
                             reopen = false
                             loaded.copy(ending = before?.ending.takeIf { loaded.live == null })
@@ -197,7 +231,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                             (before ?: throw WireException()).event(line)
                         }
                         mutable.update { current ->
-                            current.copy(transcript = next,
+                            current.copy(transcript = next, historyWindow = window,
+                                olderError = current.olderError.takeIf { window?.start == current.historyWindow?.start },
                                 following = next.live?.let { it.id != null && !it.ended } == true,
                                 threadError = null,
                                 planError = current.planError.takeUnless { freshSnapshot },

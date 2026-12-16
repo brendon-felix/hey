@@ -45,16 +45,20 @@ internal data class Transcript(
     val live: Run? = null,
     val ending: String? = null,
     val planning: Boolean = false,
+    val historyKeys: List<String> = emptyList(),
 ) {
     companion object {
         fun snapshot(line: JsonObject): Transcript {
             val saved = line["messages"] as? JsonArray ?: throw WireException()
             val history = mutableListOf<Message>()
+            val keys = mutableListOf<String>()
+            val start = line.number("history_start") ?: 0L
             var reply = emptyList<ReplySection>()
-            fun flushReply() {
+            fun flushReply(index: Int) {
                 val sections = reply.displaySections()
                 if (sections.isNotEmpty()) {
                     val body = reply.replyText()
+                    keys += "assistant:${start + index - 1}"
                     // A plain reply needs no duplicate timeline representation.
                     history += Message("assistant", body, sections.takeUnless {
                         it.all { part -> part is ReplySection.Text }
@@ -62,7 +66,7 @@ internal data class Transcript(
                 }
                 reply = emptyList()
             }
-            for (value in saved) {
+            for ((index, value) in saved.withIndex()) {
                 val message = value.obj() ?: continue
                 val blocks = message["content"].array().mapNotNull { it.obj() }
                 fun visibleText() = blocks.filter { it.text("type") == "text" }
@@ -79,8 +83,11 @@ internal data class Transcript(
                             }
                         }
                         if (text.isNotEmpty()) {
-                            flushReply()
-                            history += text.map { Message("user", it) }
+                            flushReply(index)
+                            text.forEachIndexed { part, body ->
+                                keys += "user:${start + index}:$part"
+                                history += Message("user", body)
+                            }
                         }
                     }
                     "assistant" -> {
@@ -99,10 +106,10 @@ internal data class Transcript(
                     }
                 }
             }
-            flushReply()
+            flushReply(saved.size)
             return Transcript(
                 history, line["running"].obj()?.let { Run(prompt = it.text("prompt").orEmpty()) },
-                planning = line.flag("plan"),
+                planning = line.flag("plan"), historyKeys = keys,
             )
         }
     }

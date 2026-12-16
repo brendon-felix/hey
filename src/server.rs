@@ -335,15 +335,94 @@ fn machine(headers: &HeaderMap) -> Option<String> {
     Some(name.to_owned()).filter(|name| !name.is_empty())
 }
 
-/// The thread's snapshot on the first line, then its run's events, if one is
-/// in progress.
+#[derive(Default, Deserialize)]
+struct HistoryQuery {
+    history_limit: Option<usize>,
+    history_before: Option<usize>,
+}
+
+impl HistoryQuery {
+    fn range(&self, len: usize) -> Reply<Option<std::ops::Range<usize>>> {
+        let Some(limit) = self.history_limit else {
+            return if self.history_before.is_none() {
+                Ok(None)
+            } else {
+                Err(Failure(
+                    StatusCode::BAD_REQUEST,
+                    "history_before needs history_limit".into(),
+                ))
+            };
+        };
+        let end = self.history_before.unwrap_or(len);
+        if end > len || limit == 0 {
+            return Err(Failure(
+                StatusCode::BAD_REQUEST,
+                "invalid history range".into(),
+            ));
+        }
+        Ok(Some(end.saturating_sub(limit.min(100))..end))
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn history_ranges_are_bounded_and_do_not_change_unpaged_clients() {
+        let range = |limit, before| {
+            HistoryQuery {
+                history_limit: limit,
+                history_before: before,
+            }
+            .range(130)
+        };
+        assert_eq!(range(None, None).ok(), Some(None));
+        assert_eq!(range(Some(40), None).ok(), Some(Some(90..130)));
+        assert_eq!(range(Some(40), Some(90)).ok(), Some(Some(50..90)));
+        assert_eq!(range(Some(40), Some(10)).ok(), Some(Some(0..10)));
+        assert_eq!(range(Some(999), None).ok(), Some(Some(30..130)));
+        assert!(range(Some(0), None).is_err());
+        assert!(range(Some(40), Some(131)).is_err());
+        assert!(range(None, Some(40)).is_err());
+    }
+}
+
+#[derive(Serialize)]
+struct HistorySnapshot {
+    #[serde(flatten)]
+    snapshot: crate::protocol::Snapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_start: Option<usize>,
+}
+
+/// The thread's snapshot on the first line, then its live events. A page
+/// before a cursor is a history-only read and does not join the run.
 async fn open(
     State(host): State<Arc<Host>>,
     Path(id): Path<SessionId>,
+    Query(query): Query<HistoryQuery>,
     headers: HeaderMap,
 ) -> Reply<Response> {
-    let opened = host.open(&id, machine(&headers))?;
-    let snapshot = stream::once(async move { opened.snapshot });
+    let older = query.history_before.is_some();
+    let opened = if older {
+        host.open_history(&id)?
+    } else {
+        host.open(&id, machine(&headers))?
+    };
+    let mut snapshot = opened.snapshot;
+    let range = query.range(snapshot.messages.len())?;
+    let history_start = range.as_ref().map(|range| range.start);
+    if let Some(range) = range {
+        snapshot.messages.truncate(range.end);
+        snapshot.messages.drain(..range.start);
+    }
+    let snapshot = stream::once(async move {
+        HistorySnapshot {
+            snapshot,
+            history_start,
+        }
+    });
     let lines = ndjson(snapshot).chain(ndjson(
         opened.events.unwrap_or_else(|| stream::empty().boxed()),
     ));

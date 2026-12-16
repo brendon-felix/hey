@@ -77,6 +77,16 @@ internal class HeyApi(
 
     fun activity() = lines(request("activity"))
     fun open(thread: String) = lines(request("threads", thread))
+    fun openRecent(thread: String) = lines(historyRequest(thread))
+    suspend fun olderHistory(thread: String, before: Int): HistoryWindow =
+        HistoryWindow.read(lines(historyRequest(thread, before)).firstOrNull() ?: throw WireException(), recent = false)
+
+    private fun historyRequest(thread: String, before: Int? = null): Request.Builder {
+        val request = request("threads", thread).build()
+        val endpoint = request.url.newBuilder().addQueryParameter("history_limit", HISTORY_PAGE_SIZE.toString())
+        if (before != null) endpoint.addQueryParameter("history_before", before.toString())
+        return request.newBuilder().url(endpoint.build())
+    }
     fun follow(thread: String, run: ULong, after: Long) =
         lines(request("threads", thread, "runs", run.toString(), after = after))
 
