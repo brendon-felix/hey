@@ -17,6 +17,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -70,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.darkColorScheme
@@ -88,6 +92,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
@@ -96,10 +101,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -155,15 +162,29 @@ private fun HeyApp(model: HeyModel) {
             else if (!connected || wide) drawer.snapTo(DrawerValue.Closed)
         }
         val chat: @Composable () -> Unit = {
+            val showThread = connected && selected != null
             Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
+                val surface = MaterialTheme.colorScheme.surface
+                val fade = if (showThread) Modifier.background(Brush.verticalGradient(
+                    0f to surface,
+                    .32f to surface.copy(alpha = .98f),
+                    .62f to surface.copy(alpha = .90f),
+                    .82f to surface.copy(alpha = .55f),
+                    1f to surface.copy(alpha = 0f),
+                )).padding(bottom = 24.dp) else Modifier
                 TopAppBar(
+                    modifier = fade,
+                    colors = if (showThread) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                        else TopAppBarDefaults.topAppBarColors(),
+                    expandedHeight = when {
+                        !showThread -> TopAppBarDefaults.TopAppBarExpandedHeight
+                        !wide || state.transcript?.planning == true -> 48.dp
+                        else -> 0.dp
+                    },
                     title = {
-                        Column {
-                            Text(selected?.title ?: "hey", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium)
-                            if (state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary)
-                        }
+                        if (!showThread) Text("hey", style = MaterialTheme.typography.titleMedium)
+                        else if (state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary)
                     },
                     navigationIcon = {
                         if (connected && !wide) IconButton(onClick = {
@@ -179,7 +200,12 @@ private fun HeyApp(model: HeyModel) {
                     selected == null -> Box(content, contentAlignment = Alignment.Center) {
                         Text("Open a conversation to continue.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    else -> key(selected.id) { Detail(state, model, content) }
+                    else -> key(selected.id) {
+                        val bottomAndSides = PaddingValues(start = padding.calculateStartPadding(LocalLayoutDirection.current),
+                            end = padding.calculateEndPadding(LocalLayoutDirection.current), bottom = padding.calculateBottomPadding())
+                        Detail(state, model, Modifier.fillMaxSize().padding(bottomAndSides).consumeWindowInsets(padding),
+                            headerHeight = padding.calculateTopPadding())
+                    }
                 }
             }
         }
@@ -282,7 +308,7 @@ private fun Threads(
 }
 
 @Composable
-private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
+private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerHeight: Dp) {
     val selected = state.selected ?: return
     val thread = selected.id
     val transcript = state.transcript
@@ -320,7 +346,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
             model.loadOlder(thread)
         }
     }
-    Column(modifier) {
+    val notices: @Composable () -> Unit = {
         threadError?.let { ConnectionError(it) { model.followSelected() } }
         state.approvalMessage?.let { Text(it, Modifier.padding(16.dp)) }
         if (live != null && !live.ended && live.approvals.isNotEmpty()) {
@@ -341,12 +367,15 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
                 }
             }
         }
+    }
+    Column(modifier) {
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             if (transcript == null) {
-                if (threadError == null) LoadingIndicator(Modifier.padding(24.dp))
+                if (threadError == null) LoadingIndicator(Modifier.padding(top = headerHeight + 24.dp))
             } else {
                 LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), reverseLayout = true, state = scroll,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    // Reserve space for the first row at rest, without clipping it during scroll.
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = headerHeight + 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     transcript.ending?.let { ending -> item("ending") { Text(ending) } }
                     if (live != null) {
@@ -379,6 +408,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
                 ) { ChatIcon(ChatGlyph.Latest, "Jump to latest message") }
             }
         }
+        notices()
         Composer(thread, state, model, Modifier.align(Alignment.CenterHorizontally))
     }
     if (approval != null && live.id != null && state.following && approval.id !in state.submitted) {
