@@ -36,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -49,25 +48,6 @@ import com.mikepenz.markdown.m3.markdownTypography
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-
-@Composable
-internal fun ThreadStatusBadge(status: String) {
-    val colors = MaterialTheme.colorScheme
-    val (label, background, foreground) = when (status) {
-        "running" -> Triple("Running", colors.primary, colors.onPrimary)
-        "asking" -> Triple("Waiting for you", colors.tertiaryContainer, colors.onTertiaryContainer)
-        "unseen" -> Triple("Unread", colors.secondaryContainer, colors.onSecondaryContainer)
-        else -> return
-    }
-    Surface(color = background, contentColor = foreground, shape = MaterialTheme.shapes.small) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (status == "running") CircularProgressIndicator(Modifier.size(12.dp), color = foreground, strokeWidth = 2.dp)
-            Text(label, style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (status == "running") FontWeight.Bold else FontWeight.Medium)
-        }
-    }
-}
 
 @Composable
 internal fun ResponseMarkdown(body: String) {
@@ -111,15 +91,20 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
         var index = 0
         while (index < parts.size) {
             val part = parts[index]
-            if (part is ReplySection.Call) {
+            if (part is ReplySection.Call || part is ReplySection.Activity) {
                 var end = index + 1
-                while (end < parts.size && parts[end] is ReplySection.Call) end++
-                ToolGroup(parts.subList(index, end).filterIsInstance<ReplySection.Call>(), complete)
+                while (end < parts.size && (parts[end] is ReplySection.Call || parts[end] is ReplySection.Activity)) end++
+                val group = parts.subList(index, end)
+                val calls = group.filterIsInstance<ReplySection.Call>()
+                val activity = group.filterIsInstance<ReplySection.Activity>()
+                    .fold(ResponseActivity()) { acc, item -> acc.merge(item.details) }
+                if (calls.isEmpty()) ActivitySummary(activity)
+                else ToolGroup(calls, complete, activity)
                 index = end
                 continue
             }
             when (part) {
-                is ReplySection.Activity -> ActivitySummary(part.details)
+                is ReplySection.Activity -> Unit // Rendered with adjacent work above.
                 is ReplySection.Text -> {
                     if (complete || part.complete) ResponseMarkdown(part.text)
                     else SelectionContainer { Text(part.text, style = MaterialTheme.typography.bodyLarge) }
@@ -135,7 +120,7 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
 }
 
 @Composable
-private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean) {
+private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean, activity: ResponseActivity) {
     var reviewing by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val commands = calls.count { it.isCommand }
@@ -148,18 +133,19 @@ private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean) {
         edits.takeIf { it > 0 }?.let { count(it, "file change", "file changes") },
         (calls.size - commands - edits).takeIf { it > 0 }?.let { count(it, "other action", "other actions") },
     ).joinToString(" · ")
-    Surface(onClick = { reviewing = true }, color = if (failures > 0) colors.errorContainer else colors.surfaceContainerLow,
+    Surface(onClick = { reviewing = true }, color = colors.surfaceContainerLow,
         shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().semantics { role = Role.Button }) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.labelLarge)
-                if (failures > 0) Text(count(failures, "action failed", "actions failed"), style = MaterialTheme.typography.bodySmall)
+                if (failures > 0) Text(count(failures, "action failed", "actions failed"),
+                    style = MaterialTheme.typography.bodySmall, color = colors.error)
                 else if (pending) Text("In progress", style = MaterialTheme.typography.bodySmall)
             }
             Text("›", Modifier.semantics { contentDescription = "Review actions" },
                 style = MaterialTheme.typography.titleMedium,
-                color = if (failures > 0) colors.onErrorContainer else colors.onSurfaceVariant)
+                color = colors.onSurfaceVariant)
         }
     }
     if (reviewing) {
@@ -169,6 +155,7 @@ private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.85f).verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Review actions", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                ActivitySummary(activity)
                 calls.forEachIndexed { index, call ->
                     if (index > 0) HorizontalDivider()
                     Text(when {
@@ -225,18 +212,6 @@ internal fun ServerDetails(address: String, model: HeyModel, dismiss: () -> Unit
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
         dismissButton = { TextButton(onClick = forget) { Text("Forget server") } },
-    )
-}
-
-@Composable
-internal fun ModeDialog(planning: Boolean, dismiss: () -> Unit, change: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(if (planning) "Leave plan mode?" else "Enter plan mode?") },
-        text = { Text(if (planning) "Turn off plan mode without approving a plan. The next reply is no longer restricted to planning."
-            else "hey can investigate and propose a plan. Approve the plan before hey starts carrying it out.") },
-        confirmButton = { Button(onClick = change) { Text(if (planning) "Turn off plan mode" else "Enter plan mode") } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
 }
 

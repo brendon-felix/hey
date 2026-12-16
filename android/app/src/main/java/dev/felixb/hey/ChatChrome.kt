@@ -1,0 +1,76 @@
+package dev.felixb.hey
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+
+internal enum class ChatGlyph { Conversations, Close, Settings, Search, Add, Send, Stop, Run, Attention, Unread }
+
+@Composable
+internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = LocalContentColor.current) {
+    Canvas(Modifier.size(24.dp).semantics { if (label != null) contentDescription = label }) {
+        val factor = size.width / 24f
+        scale(factor, factor, pivot = Offset.Zero) {
+            fun line(x: Int, y: Int, x2: Int, y2: Int) = drawLine(tint, Offset(x.toFloat(), y.toFloat()),
+                Offset(x2.toFloat(), y2.toFloat()), strokeWidth = 2f, cap = StrokeCap.Round)
+            when (glyph) {
+                ChatGlyph.Conversations -> { line(4, 8, 20, 8); line(4, 15, 15, 15) }
+                ChatGlyph.Close -> { line(6, 6, 18, 18); line(6, 18, 18, 6) }
+                ChatGlyph.Search -> {
+                    drawCircle(tint, 5.5f, Offset(10f, 10f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    line(14, 14, 20, 20)
+                }
+                ChatGlyph.Settings -> {
+                    line(5, 6, 19, 6); line(5, 12, 19, 12); line(5, 18, 19, 18)
+                    line(9, 4, 9, 8); line(15, 10, 15, 14); line(10, 16, 10, 20)
+                }
+                ChatGlyph.Add -> { line(5, 12, 19, 12); line(12, 5, 12, 19) }
+                ChatGlyph.Send -> { line(12, 19, 12, 5); line(6, 11, 12, 5); line(18, 11, 12, 5) }
+                ChatGlyph.Stop -> drawRoundRect(tint, Offset(6f, 6f), Size(12f, 12f), CornerRadius(2f))
+                ChatGlyph.Run -> { line(6, 7, 11, 12); line(11, 12, 6, 17); line(13, 17, 19, 17) }
+                ChatGlyph.Attention -> {
+                    drawCircle(tint, 8f, Offset(12f, 12f), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    line(12, 8, 12, 12)
+                    drawCircle(tint, 1f, Offset(12f, 15.5f))
+                }
+                ChatGlyph.Unread -> drawCircle(tint, 3.5f, Offset(12f, 12f))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ThreadStatusIcon(status: String) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+        when (status) {
+            "running" -> CircularProgressIndicator(Modifier.size(14.dp).semantics { contentDescription = "Running" },
+                color = colors.primary, strokeWidth = 2.dp)
+            "asking" -> ChatIcon(ChatGlyph.Attention, "Waiting for you", colors.tertiary)
+            "unseen" -> ChatIcon(ChatGlyph.Unread, "Unread", colors.secondary)
+        }
+    }
+}
+
+internal enum class ComposerAction { Send, Stop, Run }
+
+internal fun composerAction(draft: String, running: Boolean): ComposerAction = when {
+    running && draft.isBlank() -> ComposerAction.Stop
+    slashInput(draft) != null -> ComposerAction.Run
+    else -> ComposerAction.Send
+}

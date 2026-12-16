@@ -16,6 +16,15 @@ class HandoffTest {
         .bufferedReader().use { it.readLines() }
 
     @Test
+    fun composerKeepsSendStopAndCommandsInTheSameSlot() {
+        assertEquals(ComposerAction.Send, composerAction("", running = false))
+        assertEquals(ComposerAction.Stop, composerAction("  ", running = true))
+        assertEquals(ComposerAction.Send, composerAction("follow up", running = true))
+        assertEquals(ComposerAction.Run, composerAction("/goal done", running = true))
+        assertEquals(ComposerAction.Send, composerAction("//goal", running = true))
+    }
+
+    @Test
     fun slashCommandsAreFilteredAndKeepTheirArguments() {
         assertEquals(listOf(SlashCommand.Goal), commandSuggestions("/go"))
         assertEquals(SlashInput("goal", "all tests pass"), slashInput(" /goal all tests pass "))
@@ -160,6 +169,25 @@ class HandoffTest {
             val history = Transcript.snapshot(client.open("existing").toList().single()).history
             assertEquals(listOf(Message("user", "Terminal prompt"), Message("assistant", "Working…done.")),
                 history.takeLast(2))
+        }
+    }
+
+    @Test
+    fun composerOffersAttachmentsForStandaloneAtAndSendsBytesOnTheSameThread() = runBlocking {
+        assertTrue(attachmentTrigger("Compare with @"))
+        assertTrue(attachmentTrigger("@"))
+        assertFalse(attachmentTrigger("name@"))
+        assertFalse(attachmentTrigger("/goal @"))
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            val model = JsonObject(mapOf("model" to JsonPrimitive("example/model")))
+            val attachment = parseLine("""{"kind":"file","path":"test.txt","text":"test content"}""").requiredObject()
+            server.enqueue(stream(wire[1] + "\n"))
+            client.start("existing", "Read this", model, attachments = listOf(ChatAttachment("test.txt", attachment)))
+            val request = server.takeRequest()
+            assertEquals("/v1/threads/existing/run", request.path)
+            val payload = parseLine(request.body.readUtf8()).requiredObject()
+            assertEquals(attachment, payload["attachments"].array().single())
         }
     }
 

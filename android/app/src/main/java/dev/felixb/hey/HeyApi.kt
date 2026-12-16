@@ -93,13 +93,15 @@ internal class HeyApi(
     suspend fun defaults(): JsonObject = parseLine(exchange(request("defaults").build(), Body.Json).single())
         .requiredObject()
 
-    suspend fun start(thread: String, prompt: String, defaults: JsonObject, goal: String? = null): ULong {
+    suspend fun start(thread: String, prompt: String, defaults: JsonObject, goal: String? = null,
+        attachments: List<ChatAttachment> = emptyList()): ULong {
         val model = defaults.text("model")?.takeIf(String::isNotBlank) ?: throw WireException()
         val payload = JsonObject(mapOf(
             "prompt" to JsonPrimitive(prompt),
             "model" to JsonPrimitive(model),
             "thinking" to (defaults["thinking"] ?: JsonNull),
             "goal" to (goal?.let(::JsonPrimitive) ?: JsonNull),
+            "attachments" to JsonArray(attachments.map { it.payload }),
         ))
         // The host owns the run as soon as it sends Began. Leave this stream
         // and open the thread again so it reconciles with the same snapshot path.

@@ -6,8 +6,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -31,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -41,8 +45,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -52,6 +60,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -63,10 +73,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -79,6 +95,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -115,46 +132,63 @@ private fun HeyApp(model: HeyModel) {
     }
     val selected = state.selected
     var settings by rememberSaveable { mutableStateOf(false) }
-    BackHandler(selected != null) { model.select(null) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
-        Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
-            TopAppBar(
-                title = { Text(if (!wide) selected?.title ?: "hey" else "hey", maxLines = 1,
-                    overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    if (!wide && selected != null) TextButton(onClick = { model.select(null) }) { Text("Threads") }
-                },
-                actions = {
-                    if (selected != null) ThreadOptions(state, model, selected.id)
-                    if (state.host != null && (wide || selected == null)) {
-                        TextButton(onClick = { settings = true }) { Text("Server") }
-                    }
-                },
-            )
-        }) { padding ->
-            val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-            if (state.host == null) {
-                Setup(state, model::connect, content)
-            } else if (wide) {
-                Row(content) {
-                    Surface(Modifier.width(320.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                        Threads(state, model::select, model::refreshThreads, Modifier.fillMaxSize())
-                    }
-                    if (selected == null) {
-                        Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Open a thread to follow it here.")
+        val connected = state.host != null
+        LaunchedEffect(wide, connected, selected == null) {
+            if (connected && !wide && selected == null) drawer.open()
+            else if (!connected || wide) drawer.snapTo(DrawerValue.Closed)
+        }
+        val chat: @Composable () -> Unit = {
+            Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(selected?.title ?: "hey", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium)
+                            if (state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary)
                         }
-                    } else key(selected.id) {
-                        Detail(state, model, Modifier.weight(1f).fillMaxSize(), showTitle = true)
+                    },
+                    navigationIcon = {
+                        if (connected && !wide) IconButton(onClick = {
+                            keyboard?.hide()
+                            scope.launch { drawer.open() }
+                        }) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
+                    },
+                )
+            }) { padding ->
+                val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                when {
+                    !connected -> Setup(state, model::connect, content)
+                    selected == null -> Box(content, contentAlignment = Alignment.Center) {
+                        Text("Open a conversation to continue.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    else -> key(selected.id) { Detail(state, model, content) }
                 }
-            } else if (selected == null) {
-                Threads(state, model::select, model::refreshThreads, content)
-            } else key(selected.id) {
-                Detail(state, model, content)
             }
         }
+        if (!connected) chat()
+        else if (wide) Row(Modifier.fillMaxSize()) {
+            Surface(Modifier.width(304.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Threads(state, model::select, model::refreshThreads, { settings = true },
+                    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing))
+            }
+            Box(Modifier.weight(1f)) { chat() }
+        } else ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+            ModalDrawerSheet(drawer, Modifier.widthIn(max = 336.dp).fillMaxWidth(.88f),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Threads(state, { row ->
+                    keyboard?.hide()
+                    model.select(row)
+                    scope.launch { drawer.close() }
+                }, model::refreshThreads, { settings = true }, Modifier.fillMaxSize(),
+                    close = { keyboard?.hide(); scope.launch { drawer.close() } })
+            }
+        }, content = chat)
     }
     if (settings) {
         ServerDetails(state.host.orEmpty(), model, dismiss = { settings = false }, forget = {
@@ -186,36 +220,49 @@ private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: 
 }
 
 @Composable
-private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, modifier: Modifier) {
+private fun Threads(
+    state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, settings: () -> Unit,
+    modifier: Modifier, close: (() -> Unit)? = null,
+) {
     var search by rememberSaveable { mutableStateOf("") }
     val listError = afterReconnectGrace(state.listError, state.resumeEpoch)
     val rows = state.threads.orEmpty().filter { row ->
         state.activities[row.id]?.archived != true &&
             (row.title.contains(search, ignoreCase = true) || row.id.contains(search, ignoreCase = true))
     }
-    LazyColumn(modifier, contentPadding = PaddingValues(vertical = 8.dp)) {
-        item {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Recent threads", style = MaterialTheme.typography.headlineSmall)
-                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Find a thread") }, singleLine = true)
-                listError?.let { ConnectionError(it, refresh) }
-                if (state.threads == null && listError == null) LoadingIndicator()
-                if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No threads yet." else "No matches.")
-            }
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.padding(top = 8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Conversations", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
+            if (close != null) IconButton(onClick = close) { ChatIcon(ChatGlyph.Close, "Close conversations") }
         }
-        items(rows, key = { it.id }) { row ->
-            val status = state.activities[row.id]?.status ?: row.status
-            Surface(onClick = { select(row) },
-                color = if (state.selected?.id == row.id) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surface,
-                shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium)
-                    ThreadStatusBadge(status)
+        TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            placeholder = { Text("Find a thread") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+            leadingIcon = { ChatIcon(ChatGlyph.Search) },
+            trailingIcon = if (search.isEmpty()) null else ({
+                IconButton(onClick = { search = "" }) { ChatIcon(ChatGlyph.Close, "Clear search") }
+            }), colors = TextFieldDefaults.colors(focusedContainerColor = colors.surfaceContainerHigh,
+                unfocusedContainerColor = colors.surfaceContainer, focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent))
+        listError?.let { ConnectionError(it, refresh) }
+        if (state.threads == null && listError == null) LoadingIndicator(Modifier.padding(16.dp))
+        if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No conversations yet." else "No matches.",
+            Modifier.padding(20.dp), color = colors.onSurfaceVariant)
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            items(rows, key = { it.id }) { row ->
+                val status = state.activities[row.id]?.status ?: row.status
+                val active = state.selected?.id == row.id
+                Surface(onClick = { select(row) }, shape = MaterialTheme.shapes.large,
+                    color = if (active) colors.secondaryContainer else Color.Transparent,
+                    contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
+                    modifier = Modifier.fillMaxWidth().semantics { selected = active }) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = if (active) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
+                        ThreadStatusIcon(status)
+                    }
                 }
             }
         }
@@ -223,7 +270,7 @@ private fun Threads(state: HeyState, select: (ThreadSummary) -> Unit, refresh: (
 }
 
 @Composable
-private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTitle: Boolean = false) {
+private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier) {
     val selected = state.selected ?: return
     val thread = selected.id
     val transcript = state.transcript
@@ -246,8 +293,6 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, showTit
         }
     }
     Column(modifier) {
-        if (showTitle) Text(selected.title, Modifier.padding(16.dp),
-            style = MaterialTheme.typography.titleLarge)
         threadError?.let { ConnectionError(it) { model.followSelected() } }
         state.approvalMessage?.let { Text(it, Modifier.padding(16.dp)) }
         if (live != null && !live.ended && live.approvals.isNotEmpty()) {
@@ -316,18 +361,31 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
     val queued = state.queued[thread]
+    val attachments = state.attachments[thread].orEmpty()
+    val attaching = thread in state.attaching
+    var viaMention by rememberSaveable(thread) { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.attach(thread, uri, viaMention)
+    }
+    fun pick(mention: Boolean) {
+        viaMention = mention
+        keyboard?.hide()
+        picker.launch(arrayOf("*/*"))
+    }
     val steering = state.steering[thread]
     val planning = state.transcript?.planning == true
     val slash = slashInput(draft)
     val suggestions = commandSuggestions(draft)
+    val action = composerAction(draft, running)
+    val colors = MaterialTheme.colorScheme
     var field by remember(thread) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     val fieldValue = if (field.text == draft) field else TextFieldValue(draft, TextRange(draft.length))
     var sendDialog by remember(thread, running) { mutableStateOf(false) }
     val canControl = state.following && state.sending == null
     Surface(modifier.widthIn(max = 760.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         color = if (planning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.large) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
             if (suggestions.isNotEmpty()) SlashSuggestions(suggestions) { command ->
@@ -338,8 +396,26 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
             state.commandFeedback?.takeIf(String::isNotBlank)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (queued != null) PendingMessage(if (thread in state.pausedQueue) "Queued reply · paused" else "Queued reply",
-                queued, editEnabled = draft.isBlank(), edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
+            if (queued != null) {
+                val names = state.queuedAttachments[thread].orEmpty().joinToString(", ") { it.name }
+                PendingMessage(if (thread in state.pausedQueue) "Queued reply · paused" else "Queued reply",
+                    if (names.isEmpty()) queued else "$queued\n$names",
+                    editEnabled = draft.isBlank() && attachments.isEmpty() && !attaching,
+                    edit = { model.editQueued(thread) }, remove = { model.removeQueued(thread) })
+            }
+            for ((index, attachment) in attachments.withIndex()) {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(attachment.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium)
+                    IconButton(onClick = { model.removeAttachment(thread, index) }, enabled = !sending) {
+                        ChatIcon(ChatGlyph.Close, "Remove ${attachment.name}")
+                    }
+                }
+            }
+            state.attachmentErrors[thread]?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+            if (attachmentTrigger(draft) && !attaching && !sending && attachments.size < MAX_ATTACHMENTS) {
+                TextButton(onClick = { pick(true) }) { Text("Attach a file or photo") }
+            }
             if (steering != null) PendingMessage("Steering · waiting for the run", steering,
                 editEnabled = draft.isBlank() && state.following && state.sending == null,
                 edit = { model.editSteering(thread) })
@@ -352,34 +428,53 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                     TextButton(onClick = { model.acknowledgeSendProblem(thread) }) { Text("Dismiss") }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                OutlinedTextField(fieldValue, {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+                IconButton(onClick = { pick(attachmentTrigger(draft)) }, enabled = !attaching && !sending &&
+                    attachments.size < MAX_ATTACHMENTS) {
+                    if (attaching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    else ChatIcon(ChatGlyph.Add, "Add attachment")
+                }
+                val hint = if (planning) "Describe what to plan" else "Reply in thread"
+                BasicTextField(fieldValue, {
                     field = it
                     if (it.text != draft) model.editDraft(thread, it.text)
-                }, Modifier.weight(1f),
-                    readOnly = sending, label = { Text(if (planning) "Describe what to plan" else "Reply in thread") },
-                    maxLines = 4, shape = MaterialTheme.shapes.large)
-                if (slash != null) Button(onClick = { keyboard?.hide(); model.executeSlash(thread) },
-                    enabled = state.transcript != null && state.sending == null && state.changingPlan == null && slash.name.isNotEmpty()) {
-                    Text("Run")
-                } else Button(
-                    onClick = { keyboard?.hide(); if (running) sendDialog = true else model.send(thread) },
-                    enabled = draft.isNotBlank() && state.sending == null && state.changingPlan != thread &&
-                        state.transcript != null && (if (running) queued == null ||
-                        (canControl && steering == null && problem == null) else
-                        state.planError == null && problem == null && state.threadError == null),
-                ) {
-                    if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Text("Send")
+                }, Modifier.weight(1f).semantics { contentDescription = hint }, readOnly = sending,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                    cursorBrush = SolidColor(colors.primary), maxLines = 5, decorationBox = { input ->
+                        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.CenterStart) {
+                            if (draft.isEmpty()) Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                            input()
+                        }
+                    })
+                val enabled = state.transcript != null && state.sending == null && state.changingPlan == null && when (action) {
+                    ComposerAction.Stop -> canControl
+                    ComposerAction.Run -> !slash?.name.isNullOrEmpty()
+                    ComposerAction.Send -> !attaching && draft.isNotBlank() && (if (running) queued == null || canControl
+                        else state.planError == null && problem == null && state.threadError == null)
+                }
+                FilledIconButton(enabled = enabled, onClick = {
+                    keyboard?.hide()
+                    when (action) {
+                        ComposerAction.Stop -> model.stop(thread)
+                        ComposerAction.Run -> model.executeSlash(thread)
+                        ComposerAction.Send -> if (running) sendDialog = true else model.send(thread)
+                    }
+                }) {
+                    if (sending) CircularProgressIndicator(Modifier.size(18.dp).semantics { contentDescription = "Working" },
+                        color = colors.onSurfaceVariant, strokeWidth = 2.dp)
+                    else when (action) {
+                        ComposerAction.Stop -> ChatIcon(ChatGlyph.Stop, "Stop reply")
+                        ComposerAction.Run -> ChatIcon(ChatGlyph.Run, "Run command")
+                        ComposerAction.Send -> ChatIcon(ChatGlyph.Send, "Send")
+                    }
                 }
             }
-            if (running) TextButton(onClick = { keyboard?.hide(); model.stop(thread) }, enabled = canControl) {
-                Text("Stop")
-            }
             if (sendDialog && running) SendReplyDialog(
-                canQueue = queued == null && state.sending == null,
-                canSteer = canControl && steering == null && problem == null,
-                canInterrupt = canControl && queued == null && problem == null,
+                canQueue = queued == null && state.sending == null && !attaching,
+                canSteer = canControl && steering == null && problem == null && attachments.isEmpty() && !attaching,
+                canInterrupt = canControl && queued == null && problem == null && !attaching,
+                canStop = canControl, stop = { model.stop(thread) },
                 dismiss = { sendDialog = false },
                 queue = { model.queue(thread) }, steer = { model.steer(thread) },
                 interrupt = { model.stop(thread, sendDraft = true) },
@@ -389,31 +484,9 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
 }
 
 @Composable
-private fun ThreadOptions(state: HeyState, model: HeyModel, thread: String) = key(thread) {
-    var menu by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<Boolean?>(null) }
-    val planning = state.transcript?.planning == true
-    Box {
-        TextButton(onClick = { menu = true }) { Text("Options") }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(if (planning) "Plan mode · On" else "Plan mode") },
-                enabled = state.transcript != null && state.transcript.live == null && state.sending == null &&
-                    state.changingPlan == null && state.threadError == null,
-                onClick = { menu = false; confirm = !planning })
-        }
-    }
-    confirm?.let { target ->
-        ModeDialog(!target, dismiss = { confirm = null }) {
-            confirm = null
-            model.setPlanning(thread, target)
-        }
-    }
-}
-
-@Composable
 private fun SendReplyDialog(
-    canQueue: Boolean, canSteer: Boolean, canInterrupt: Boolean,
-    dismiss: () -> Unit, queue: () -> Unit, steer: () -> Unit, interrupt: () -> Unit,
+    canQueue: Boolean, canSteer: Boolean, canInterrupt: Boolean, canStop: Boolean,
+    dismiss: () -> Unit, queue: () -> Unit, steer: () -> Unit, interrupt: () -> Unit, stop: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = dismiss,
@@ -423,6 +496,7 @@ private fun SendReplyDialog(
                 TextButton(onClick = { dismiss(); queue() }, enabled = canQueue) { Text("Queue reply") }
                 TextButton(onClick = { dismiss(); steer() }, enabled = canSteer) { Text("Steer current reply") }
                 TextButton(onClick = { dismiss(); interrupt() }, enabled = canInterrupt) { Text("Interrupt and send") }
+                TextButton(onClick = { dismiss(); stop() }, enabled = canStop) { Text("Stop and keep draft") }
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
@@ -432,18 +506,24 @@ private fun SendReplyDialog(
 @Composable
 internal fun MessageRow(message: Message, rich: Boolean = true) {
     val user = message.role == "user"
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
-        Surface(color = if (user) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-            shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth(if (user) .91f else 1f)) {
-            Column(Modifier.padding(horizontal = if (user) 16.dp else 4.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (user) "You" else "hey", style = MaterialTheme.typography.labelLarge)
-                if (message.parts.isNotEmpty()) ReplyTimeline(message.parts, rich)
-                else if (message.text.isNotBlank()) {
-                    if (!user && rich) ResponseMarkdown(message.text)
-                    else SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
+    val colors = MaterialTheme.colorScheme
+    if (user) {
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Surface(color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer,
+                shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = maxWidth * .88f)
+                    .semantics { contentDescription = "You" }) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (message.attachmentContext) Text("With attachments", style = MaterialTheme.typography.labelSmall)
+                    SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
                 }
             }
+        }
+    } else Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (message.parts.isNotEmpty()) ReplyTimeline(message.parts, rich)
+        else if (message.text.isNotBlank()) {
+            if (rich) ResponseMarkdown(message.text)
+            else SelectionContainer { Text(message.text, style = MaterialTheme.typography.bodyLarge) }
         }
     }
 }

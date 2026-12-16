@@ -37,8 +37,13 @@ internal fun JsonObject.activities() = mapNotNull { (id, value) ->
     value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived")) }
 }.toMap()
 
-internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList())
+internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList(),
+    val attachmentContext: Boolean = false)
 internal data class Approval(val id: Long, val ask: JsonObject)
+
+private fun isAttachmentContext(text: String): Boolean = text.startsWith(
+    "<context>\nThe following items were attached by the user. They are up-to-date and don't need to be re-read.\n",
+) && text.endsWith("\n</context>")
 
 internal data class Transcript(
     val history: List<Message>,
@@ -73,8 +78,11 @@ internal data class Transcript(
                     .mapNotNull { it.text("text")?.takeIf(String::isNotBlank) }
                 when (message.text("role")) {
                     "user" -> {
-                        val text = visibleText().filterIndexed { index, text ->
-                            index == 0 || !text.startsWith("<plan_mode>\n") || !text.endsWith("\n</plan_mode>")
+                        val raw = visibleText()
+                        val attachmentContext = blocks.any { it.text("type") == "image" } || raw.drop(1).any(::isAttachmentContext)
+                        val text = raw.filterIndexed { index, text ->
+                            index == 0 || (!isAttachmentContext(text) &&
+                                !(text.startsWith("<plan_mode>\n") && text.endsWith("\n</plan_mode>")))
                         }
                         // Rig records tool results as user messages too. They do not end a reply.
                         for (block in blocks) {
@@ -86,7 +94,7 @@ internal data class Transcript(
                             flushReply(index)
                             text.forEachIndexed { part, body ->
                                 keys += "user:${start + index}:$part"
-                                history += Message("user", body)
+                                history += Message("user", body, attachmentContext = part == 0 && attachmentContext)
                             }
                         }
                     }

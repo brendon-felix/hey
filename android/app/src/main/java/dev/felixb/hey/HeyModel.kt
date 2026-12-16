@@ -48,6 +48,10 @@ internal data class HeyState(
     val historyWindow: HistoryWindow? = null,
     val loadingOlder: Boolean = false,
     val olderError: String? = null,
+    val attachments: Map<String, List<ChatAttachment>> = emptyMap(),
+    val queuedAttachments: Map<String, List<ChatAttachment>> = emptyMap(),
+    val attachmentErrors: Map<String, String> = emptyMap(),
+    val attaching: Set<String> = emptySet(),
 )
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
@@ -377,12 +381,49 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.update { it.copy(sendProblems = it.sendProblems - thread) }
     }
 
+    fun attach(thread: String, uri: android.net.Uri, viaMention: Boolean) {
+        val client = api ?: return
+        if (mutable.value.selected?.id != thread || thread in mutable.value.attaching || mutable.value.sending != null) return
+        mutable.update { it.copy(attaching = it.attaching + thread, attachmentErrors = it.attachmentErrors - thread) }
+        viewModelScope.launch {
+            try {
+                val attachment = withContext(Dispatchers.IO) { readChatAttachment(getApplication<Application>().contentResolver, uri) }
+                if (api !== client) return@launch
+                mutable.update { state ->
+                    val existing = state.attachments[thread].orEmpty()
+                    val next = existing + attachment
+                    val draft = state.drafts[thread].orEmpty()
+                    if (next.size > MAX_ATTACHMENTS || next.sumOf { it.wireBytes } > MAX_ATTACHMENTS_WIRE) {
+                        state.copy(attachmentErrors = state.attachmentErrors + (thread to "Too many attachments or the total is too large."))
+                    } else state.copy(attachments = state.attachments + (thread to next),
+                        drafts = if (viaMention && attachmentTrigger(draft)) state.drafts + (thread to draft.dropLast(1)) else state.drafts)
+                }
+            } catch (e: IOException) {
+                if (api === client) mutable.update { it.copy(attachmentErrors = it.attachmentErrors +
+                    (thread to (e.message ?: "Could not read the selected attachment."))) }
+            } catch (_: SecurityException) {
+                if (api === client) mutable.update { it.copy(attachmentErrors = it.attachmentErrors +
+                    (thread to "Could not open the selected attachment.")) }
+            } finally {
+                if (api === client) mutable.update { it.copy(attaching = it.attaching - thread) }
+            }
+        }
+    }
+
+    fun removeAttachment(thread: String, index: Int) {
+        mutable.update { state ->
+            if (state.sending == thread) state else state.copy(
+                attachments = state.attachments + (thread to state.attachments[thread].orEmpty().filterIndexed { i, _ -> i != index }),
+                attachmentErrors = state.attachmentErrors - thread)
+        }
+    }
+
     fun stop(thread: String, sendDraft: Boolean = false) {
         val client = api ?: return
         val now = mutable.value
         val draft = now.drafts[thread]?.trim().orEmpty()
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
-            (sendDraft && (draft.isBlank() || thread in now.queued || thread in now.sendProblems))) return
+            (sendDraft && (draft.isBlank() || thread in now.queued || thread in now.sendProblems || thread in now.attaching))) return
         mutable.update { state ->
             state.copy(sending = thread, pausedQueue = if (!sendDraft && thread in state.queued)
                 state.pausedQueue + thread else state.pausedQueue)
@@ -392,7 +433,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 client.stop(thread)
                 if (sendDraft) mutable.update { state ->
                     state.copy(queued = state.queued + (thread to draft), drafts = state.drafts - thread,
-                        pausedQueue = state.pausedQueue - thread)
+                        queuedAttachments = state.queuedAttachments + (thread to state.attachments[thread].orEmpty()),
+                        attachments = state.attachments - thread, pausedQueue = state.pausedQueue - thread)
                 }
             } catch (_: IOException) {
                 mutable.update { it.copy(sendProblems = it.sendProblems + (thread to "Stop wasn’t confirmed. Your draft is still here.")) }
@@ -408,23 +450,26 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.update { state ->
             val draft = state.drafts[thread]?.trim().orEmpty()
             if (draft.isBlank() || thread in state.queued || state.selected?.id != thread ||
-                state.transcript?.live?.ended != false || state.sending != null) state
+                state.transcript?.live?.ended != false || state.sending != null || thread in state.attaching) state
             else state.copy(queued = state.queued + (thread to draft), drafts = state.drafts - thread,
-                pausedQueue = state.pausedQueue - thread)
+                queuedAttachments = state.queuedAttachments + (thread to state.attachments[thread].orEmpty()),
+                attachments = state.attachments - thread, pausedQueue = state.pausedQueue - thread)
         }
     }
 
     fun editQueued(thread: String) {
         mutable.update { state ->
             val message = state.queued[thread] ?: return@update state
-            if (state.drafts[thread].orEmpty().isNotBlank()) state
+            if (state.drafts[thread].orEmpty().isNotBlank() || state.attachments[thread].orEmpty().isNotEmpty() || thread in state.attaching) state
             else state.copy(queued = state.queued - thread, drafts = state.drafts + (thread to message),
-                pausedQueue = state.pausedQueue - thread)
+                attachments = state.attachments + (thread to state.queuedAttachments[thread].orEmpty()),
+                queuedAttachments = state.queuedAttachments - thread, pausedQueue = state.pausedQueue - thread)
         }
     }
 
     fun removeQueued(thread: String) {
-        mutable.update { it.copy(queued = it.queued - thread, pausedQueue = it.pausedQueue - thread) }
+        mutable.update { it.copy(queued = it.queued - thread, queuedAttachments = it.queuedAttachments - thread,
+            pausedQueue = it.pausedQueue - thread) }
     }
 
     private fun sendQueued(thread: String) {
@@ -438,7 +483,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val draft = now.drafts[thread]?.takeIf(String::isNotBlank) ?: return
         val runId = now.transcript?.live?.id ?: return
         if (!foreground || now.selected?.id != thread || !now.following || now.sending != null ||
-            thread in now.steering || thread in now.sendProblems) return
+            thread in now.steering || thread in now.sendProblems || thread in now.attaching ||
+            now.attachments[thread].orEmpty().isNotEmpty()) return
         mutable.update { it.copy(sending = thread) }
         sendJob = viewModelScope.launch {
             try {
@@ -503,7 +549,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val now = mutable.value
         if (!foreground || now.selected?.id != thread || now.transcript == null ||
             now.transcript.live != null || now.threadError != null || now.sending != null ||
-            now.changingPlan == thread || now.planError != null || thread in now.sendProblems
+            now.changingPlan == thread || now.planError != null || thread in now.sendProblems || (!queued && thread in now.attaching)
         ) return false
         mutable.update { it.copy(sending = thread) }
         sendJob = viewModelScope.launch {
@@ -512,10 +558,13 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 val defaults = client.defaults()
                 posting = true
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
-                client.start(thread, prompt, defaults, now.goals[thread])
+                val attachments = (if (queued) now.queuedAttachments else now.attachments)[thread].orEmpty()
+                client.start(thread, prompt, defaults, now.goals[thread], attachments)
                 mutable.update { it.copy(latestRevision = it.latestRevision + 1) }
                 mutable.update { current ->
-                    current.copy(drafts = if (!queued && current.drafts[thread] == draft) current.drafts - thread else current.drafts)
+                    val sentDraft = !queued && current.drafts[thread] == draft
+                    current.copy(drafts = if (sentDraft) current.drafts - thread else current.drafts,
+                        attachments = if (sentDraft) current.attachments - thread else current.attachments)
                 }
             } catch (e: IOException) {
                 val problem = when {
@@ -526,6 +575,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 }
                 mutable.update { it.copy(sendProblems = it.sendProblems + (thread to problem),
                     queued = if (queued) it.queued + (thread to draft) else it.queued,
+                    queuedAttachments = if (queued) it.queuedAttachments + (thread to now.queuedAttachments[thread].orEmpty()) else it.queuedAttachments,
                     pausedQueue = if (queued) it.pausedQueue + thread else it.pausedQueue) }
             } finally {
                 mutable.update { it.copy(sending = null) }
