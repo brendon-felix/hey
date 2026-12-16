@@ -70,6 +70,22 @@ internal sealed interface ReplySection {
     }
 }
 
+internal fun actionSummary(calls: List<ReplySection.Call>, complete: Boolean): String {
+    val commands = calls.count { it.isCommand }
+    val edits = calls.count { it.isFileChange }
+    val failures = calls.count { it.failed }
+    return buildList {
+        fun count(n: Int, singular: String, plural: String) {
+            if (n > 0) add("$n ${if (n == 1) singular else plural}")
+        }
+        count(commands, "command", "commands")
+        count(edits, "file change", "file changes")
+        count(calls.size - commands - edits, "other action", "other actions")
+        if (failures > 0) add("$failures failed")
+        if (!complete && calls.any { it.result == null }) add("in progress")
+    }.joinToString(" - ")
+}
+
 private fun diffPreview(old: String?, new: String?): String? {
     if (old == null || new == null || old == new) return null
     val before = old.lines()

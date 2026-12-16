@@ -10,6 +10,16 @@ class ResponseActivityTest {
     private fun line(value: String) = parseLine(value).requiredObject()
 
     @Test
+    fun actionSummaryKeepsCountsAndStatusInOneLabel() {
+        fun call(name: String) = ReplySection.Call.read(name, null, null)
+        val calls = listOf(call("shell").copy(result = "exit 1", failed = true),
+            call("write").copy(result = "written"), call("edit"))
+        assertEquals("1 command - 2 file changes - 1 failed", actionSummary(calls, complete = true))
+        assertEquals("1 command - 2 file changes - 1 failed - in progress", actionSummary(calls, complete = false))
+        assertEquals("1 other action", actionSummary(listOf(call("todo").copy(result = "done")), complete = false))
+    }
+
+    @Test
     fun savesOneResponseAcrossToolResultsAndKeepsActivityInFirstSeenOrder() {
         val transcript = Transcript.snapshot(line("""{
             "plan":true,

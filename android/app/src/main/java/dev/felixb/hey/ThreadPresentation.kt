@@ -155,26 +155,12 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
 private fun ToolGroup(calls: List<ReplySection.Call>, complete: Boolean, activity: ResponseActivity) {
     var reviewing by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val commands = calls.count { it.isCommand }
-    val edits = calls.count { it.isFileChange }
-    val failures = calls.count { it.failed }
-    val pending = !complete && calls.any { it.result == null }
-    fun count(n: Int, singular: String, plural: String) = "$n ${if (n == 1) singular else plural}"
-    val title = listOfNotNull(
-        commands.takeIf { it > 0 }?.let { count(it, "command", "commands") },
-        edits.takeIf { it > 0 }?.let { count(it, "file change", "file changes") },
-        (calls.size - commands - edits).takeIf { it > 0 }?.let { count(it, "other action", "other actions") },
-    ).joinToString(" · ")
+    val title = actionSummary(calls, complete)
     Surface(onClick = { reviewing = true }, color = colors.surfaceContainerLow,
         shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().semantics { role = Role.Button }) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelLarge)
-                if (failures > 0) Text(count(failures, "action failed", "actions failed"),
-                    style = MaterialTheme.typography.bodySmall, color = colors.error)
-                else if (pending) Text("In progress", style = MaterialTheme.typography.bodySmall)
-            }
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
             Text("›", Modifier.semantics { contentDescription = "Review actions" },
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurfaceVariant)
