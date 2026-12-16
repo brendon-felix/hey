@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -33,7 +32,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
@@ -55,9 +53,8 @@ private fun ActivitySummary(activity: ResponseActivity, viewDetails: () -> Unit)
         Row(Modifier.heightIn(min = 48.dp).combinedClickable(
             role = Role.Button, onClickLabel = "View details", onLongClickLabel = "Show activity menu",
             onClick = viewDetails, onLongClick = { menu = true },
-        ), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        ), verticalAlignment = Alignment.CenterVertically) {
             Text(activity.summary, Modifier.weight(1f, fill = false), style = style, color = colors.onSurfaceVariant)
-            ActionSheetIcon()
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("View details") }, onClick = {
@@ -83,9 +80,8 @@ internal fun ToolGroup(group: List<ReplySection>, complete: Boolean) {
             onClick(label = "Review actions", action = null)
         }) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            verticalAlignment = Alignment.CenterVertically) {
             Text(actionSummary(calls, complete), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            ActionSheetIcon()
         }
     }
     reviewTitle?.let { title ->
@@ -98,12 +94,6 @@ internal fun ToolGroup(group: List<ReplySection>, complete: Boolean) {
         }
         ActionReview(title, ordered, complete, activity) { reviewTitle = null }
     }
-}
-
-@Composable
-private fun ActionSheetIcon() {
-    Icon(painterResource(R.drawable.ic_action_sheet), contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
