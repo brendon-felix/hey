@@ -152,7 +152,7 @@ struct Ended {
 
 /// What a thread is doing: its run's state while it has one, else what
 /// its mark says.
-fn status(run: Option<&Run>, mark: Mark) -> ThreadStatus {
+fn status(run: Option<&Run>, mark: &Mark) -> ThreadStatus {
     match run {
         Some(run) if run.asking() => ThreadStatus::Asking,
         Some(_) => ThreadStatus::Running,
@@ -322,14 +322,20 @@ impl Host {
         summaries.sort_unstable_by(|a, b| b.id.cmp(&a.id));
         Ok(summaries
             .into_iter()
-            .map(|summary| {
-                let mark = marks.get(&summary.id).copied().unwrap_or_default();
+            .map(|mut summary| {
+                let default = Mark::default();
+                let mark = marks.get(&summary.id).unwrap_or(&default);
+                if let Some(title) = &mark.title {
+                    summary.title.clone_from(title);
+                }
                 let run = threads
                     .get(&summary.id)
                     .and_then(|thread| thread.run.as_deref());
                 ThreadInfo {
                     summary,
                     status: status(run, mark),
+                    pinned: mark.pinned,
+                    project: mark.project.clone(),
                     archived: mark.archived,
                     origin: mark.origin,
                 }
@@ -431,6 +437,21 @@ impl Host {
         self.sessions.mark(id, |mark| mark.unseen = false)?;
         self.publish(&self.lock());
         Ok(())
+    }
+
+    pub fn update_thread_mark(
+        &self,
+        id: &SessionId,
+        update: impl FnOnce(&mut Mark),
+    ) -> Result<bool> {
+        let threads = self.lock();
+        if !threads.get(id).is_some_and(|thread| thread.run.is_some())
+            && self.sessions.find(id.as_str()).is_none()
+        {
+            return Ok(false);
+        }
+        self.sessions.mark(id, update)?;
+        Ok(true)
     }
 
     pub fn archive(&self, id: &SessionId, archived: bool) -> Result<()> {
@@ -2180,7 +2201,8 @@ impl Host {
     /// that ran since the host started, and those with something new.
     fn publish(&self, threads: &HashMap<SessionId, Thread>) {
         let marks = self.sessions.marks().unwrap_or_default();
-        let mark = |id: &SessionId| marks.get(id).copied().unwrap_or_default();
+        let default = Mark::default();
+        let mark = |id: &SessionId| marks.get(id).unwrap_or(&default);
         let ran = threads.iter().map(|(id, thread)| {
             let activity = Activity {
                 run: thread.last,

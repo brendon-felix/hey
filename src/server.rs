@@ -113,6 +113,9 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/threads/{id}/undo", post(undo))
         .route("/v1/threads/{id}/viewed", post(viewed))
         .route("/v1/threads/{id}/archived", put(archive))
+        .route("/v1/threads/{id}/title", put(thread_title))
+        .route("/v1/threads/{id}/pinned", put(thread_pinned))
+        .route("/v1/threads/{id}/project", put(thread_project))
         .route("/v1/threads/{id}/fork", post(fork))
         .route("/v1/threads/{id}/fork-at", post(fork_at))
         .route("/v1/threads/{id}/rewind", post(rewind))
@@ -559,6 +562,54 @@ async fn archive(
 ) -> Reply<StatusCode> {
     host.archive(&id, archived)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn marked(found: bool) -> StatusCode {
+    if found {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
+async fn thread_title(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(title): Json<String>,
+) -> Reply<StatusCode> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 160 || title.chars().any(char::is_control) {
+        return Ok(StatusCode::BAD_REQUEST);
+    }
+    Ok(marked(host.update_thread_mark(&id, |mark| {
+        mark.title = Some(title.into())
+    })?))
+}
+
+async fn thread_pinned(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(pinned): Json<bool>,
+) -> Reply<StatusCode> {
+    Ok(marked(
+        host.update_thread_mark(&id, |mark| mark.pinned = pinned)?,
+    ))
+}
+
+async fn thread_project(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(project): Json<Option<String>>,
+) -> Reply<StatusCode> {
+    if project
+        .as_ref()
+        .is_some_and(|name| !host.projects().contains_key(name))
+    {
+        return Ok(StatusCode::BAD_REQUEST);
+    }
+    Ok(marked(
+        host.update_thread_mark(&id, |mark| mark.project = project)?,
+    ))
 }
 
 /// Puts the thread in plan mode, or takes it out, as the body says.

@@ -671,6 +671,10 @@ pub struct Working {
 pub struct ThreadInfo {
     #[serde(flatten)]
     pub summary: Summary,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub status: ThreadStatus,
     #[serde(default)]
     pub archived: bool,

@@ -502,6 +502,8 @@ mod tests {
                 title: title.into(),
             },
             status: ThreadStatus::Idle,
+            pinned: false,
+            project: None,
             archived: false,
             origin: ThreadOrigin::Unknown,
         }

@@ -136,9 +136,15 @@ impl ThreadOrigin {
 }
 
 /// What a listing shows of a conversation beside its messages.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mark {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
     /// An answer ended that no client has shown yet.
@@ -525,7 +531,7 @@ impl Sessions {
         let _marking = self.marking.lock().unwrap_or_else(PoisonError::into_inner);
         let mut marks = self.marks()?;
         let mark = marks.entry(id.clone()).or_default();
-        let before = *mark;
+        let before = mark.clone();
         change(mark);
         if *mark == before {
             return Ok(());
@@ -599,6 +605,28 @@ mod tests {
         let id: SessionId = "a".parse().unwrap();
         sessions.mark(&id, |mark| mark.unseen = true).unwrap();
         assert!(sessions.marks().unwrap()[&id].unseen);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conversation_metadata_survives_reopen_and_archive_changes() {
+        let dir = std::env::temp_dir().join(format!("hey-thread-metadata-{}", std::process::id()));
+        let id = SessionId::new();
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        sessions
+            .mark(&id, |mark| {
+                mark.title = Some("Manual title".into());
+                mark.project = Some("example".into());
+                mark.pinned = true;
+            })
+            .unwrap();
+        let sessions = Sessions::open(dir.clone(), None).unwrap();
+        sessions.mark(&id, |mark| mark.archived = true).unwrap();
+        let marks = sessions.marks().unwrap();
+        let mark = &marks[&id];
+        assert_eq!(mark.title.as_deref(), Some("Manual title"));
+        assert_eq!(mark.project.as_deref(), Some("example"));
+        assert!(mark.pinned && mark.archived);
         fs::remove_dir_all(dir).unwrap();
     }
 
