@@ -109,7 +109,8 @@ class HandoffTest {
             val payload = parseLine(request.body.readUtf8()).requiredObject()
             assertEquals("example/model", payload.text("model"))
             assertEquals("high", payload.text("thinking"))
-            assertEquals("android", payload.text("surface"))
+            assertEquals("android", request.getHeader("x-hey-surface"))
+            assertFalse("Older v1 hosts cannot decode an Android body variant", "surface" in payload)
             assertEquals("Terminal prompt", payload.text("prompt"))
 
             server.enqueue(stream(wire.last() + "\n"))

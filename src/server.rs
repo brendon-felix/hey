@@ -378,8 +378,15 @@ async fn start(
     State(host): State<Arc<Host>>,
     Path(id): Path<SessionId>,
     headers: HeaderMap,
-    Json(request): Json<RunRequest>,
+    Json(mut request): Json<RunRequest>,
 ) -> Reply<Response> {
+    // Older v1 hosts ignore this optional header and still accept the run.
+    if headers
+        .get("x-hey-surface")
+        .is_some_and(|value| value == "android")
+    {
+        request.surface = crate::protocol::Surface::Android;
+    }
     let events = host
         .start(id, request, machine(&headers))
         .await

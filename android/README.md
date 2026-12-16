@@ -31,7 +31,7 @@ sudo tailscale serve --bg --https=8443 http://127.0.0.1:7700
 
 Use the tailnet HTTPS URL printed by Serve, connect the phone to that tailnet, and enter the server's hey bearer token. This is the token used by `hey --remote`, **not** a Cloudflare service credential. Do not use Tailscale Funnel or put the token into a URL, shell history, or a synced note. The app encrypts the token with Android Keystore and does not persist transcripts. Forgetting the server removes the phone's stored credentials, but does not revoke the server token.
 
-For sending replies, the server must support the `android` run surface. The phone uses the host's default model and thinking settings. Failed sends are never automatically retried; check the thread before resending an unconfirmed draft.
+The phone uses the host's default model and thinking settings. New hosts recognize the Android surface; older v1 hosts can still serve threads and accept replies. Failed sends are never automatically retried; check the thread before resending an unconfirmed draft.
 
 For approvals, the server must include `POST /v1/threads/{id}/runs/{run}/approvals/{approval}`. The app deliberately does not fall back to the older route: approval IDs can repeat across runs, so a delayed decision must name its run.
 

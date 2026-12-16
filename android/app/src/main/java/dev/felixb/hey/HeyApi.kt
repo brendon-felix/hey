@@ -89,11 +89,11 @@ internal class HeyApi(
             "prompt" to JsonPrimitive(prompt),
             "model" to JsonPrimitive(model),
             "thinking" to (defaults["thinking"] ?: JsonNull),
-            "surface" to JsonPrimitive("android"),
         ))
         // The host owns the run as soon as it sends Began. Leave this stream
         // and open the thread again so it reconciles with the same snapshot path.
-        val began = lines(request("threads", thread, "run").post(oneShotJson(payload))).firstOrNull()
+        val write = request("threads", thread, "run").header("x-hey-surface", "android")
+        val began = lines(write.post(oneShotJson(payload))).firstOrNull()
         return began?.takeIf { it.text("event") == "began" }?.runId("run") ?: throw WireException()
     }
 
