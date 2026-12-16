@@ -10,4 +10,6 @@
 
 **Refined in 0.3.5:** After inspecting ChatGPT on the Pixel and referencing Codex Remote and Happier, Android uses a slide-out conversation drawer, icon statuses, a quieter transcript, and a single composer action for Send, Stop, or Run. Plan mode stays available through `/plan`; the Options button is gone. The emulator verified switching through the drawer, retaining drafts, and moving between Stop and Send in the same position. Both + and `@` opened Android’s file picker; a text attachment sent through the live host produced the expected answer from its contents. The signed release was streamed to the Pixel. Android unit tests, lint, and release build passed.
 
+**Photo delivery verified in 0.3.5:** In the signed emulator release against live fermi, selected two distinct PNG images through Android’s document picker. One was sent directly; the other stayed visibly queued while an active run waited for approval, then dispatched after that run finished. Fermi saved each image on its own user turn in the same thread, with SHA-256 matching the selected file. The model read the different codes visible only in the two images. No app or server changes were needed for this verification.
+
 **Next:** Starting new threads, durable drafts and queues, and notification deep links are separate milestones.
