@@ -54,6 +54,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -105,6 +106,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -350,49 +352,63 @@ private fun Threads(
         if (state.threads == null && listError == null) LoadingIndicator(Modifier.padding(16.dp))
         if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No conversations yet." else "No matches.",
             Modifier.padding(20.dp), color = colors.onSurfaceVariant)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            items(rows, key = { it.id }) { row ->
-                val status = state.activities[row.id]?.status ?: row.status
-                val active = state.selected?.id == row.id
-                var contextMenu by remember { mutableStateOf(false) }
-                Box {
-                    Surface(shape = MaterialTheme.shapes.large,
-                        color = if (active) colors.secondaryContainer else Color.Transparent,
-                        contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
-                        modifier = Modifier.fillMaxWidth().semantics { selected = active }) {
-                        Row(Modifier.heightIn(min = 48.dp).combinedClickable(onClick = { select(row) },
-                            onLongClickLabel = "Conversation actions", onLongClick = { contextMenu = true })
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (row.pinned) ChatIcon(ChatGlyph.Pin, "Pinned")
-                            Column(Modifier.weight(1f)) {
-                                Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    style = if (active) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
-                                row.project?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant) }
-                            }
-                            ThreadStatusIcon(status)
+        var actionHeightPx by remember { mutableStateOf(0) }
+        val actionClearance = 12.dp + with(LocalDensity.current) { actionHeightPx.toDp() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
+                start = 8.dp, end = 8.dp, top = 4.dp, bottom = actionClearance,
+            )) {
+                items(rows, key = { it.id }) { row ->
+                    ConversationRow(row, state.activities[row.id]?.status ?: row.status, state.selected?.id == row.id,
+                        select = { select(row) }, openAction = { openAction(row, it) })
+                }
+            }
+            // No toolbar background: rows scroll behind these two independent groups.
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { actionHeightPx = it.height }
+                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = newChat, elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)) {
+                    ChatIcon(ChatGlyph.NewChat)
+                    Text("New", Modifier.padding(start = 8.dp))
+                }
+                Surface(shape = CircleShape, color = colors.surfaceContainerHighest, shadowElevation = 2.dp) {
+                    Row {
+                        IconButton(onClick = { editingSearch = true }, enabled = searchAvailable) {
+                            ChatIcon(ChatGlyph.Search, "Find a thread")
                         }
+                        IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
                     }
-                    ConversationMenu(row, contextMenu, { contextMenu = false }) { openAction(row, it) }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = newChat) {
-                ChatIcon(ChatGlyph.NewChat)
-                Text("New", Modifier.padding(start = 8.dp))
-            }
-            Surface(shape = CircleShape, color = colors.surfaceContainerHighest) {
-                Row {
-                    IconButton(onClick = { editingSearch = true }, enabled = searchAvailable) {
-                        ChatIcon(ChatGlyph.Search, "Find a thread")
-                    }
-                    IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
+    }
+}
+
+@Composable
+private fun ConversationRow(row: ThreadSummary, status: String, active: Boolean,
+    select: () -> Unit, openAction: (ConversationAction) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var contextMenu by remember { mutableStateOf(false) }
+    Box {
+        Surface(shape = MaterialTheme.shapes.large,
+            color = if (active) colors.secondaryContainer else Color.Transparent,
+            contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
+            modifier = Modifier.fillMaxWidth().semantics { selected = active }) {
+            Row(Modifier.heightIn(min = 48.dp).combinedClickable(onClick = select,
+                onLongClickLabel = "Conversation actions", onLongClick = { contextMenu = true })
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (row.pinned) ChatIcon(ChatGlyph.Pin, "Pinned")
+                Column(Modifier.weight(1f)) {
+                    Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = if (active) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
+                    row.project?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant) }
                 }
+                ThreadStatusIcon(status)
             }
         }
+        ConversationMenu(row, contextMenu, { contextMenu = false }, select = openAction)
     }
 }
 
