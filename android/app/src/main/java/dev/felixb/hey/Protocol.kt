@@ -20,13 +20,14 @@ internal fun JsonElement?.requiredObject(): JsonObject = obj() ?: throw WireExce
 
 internal class WireException : IOException("Unexpected response from hey.")
 
-internal data class ThreadSummary(val id: String, val title: String, val status: String) {
+internal data class ThreadSummary(val id: String, val title: String, val status: String,
+    val archived: Boolean = false, val pinned: Boolean = false, val project: String? = null) {
     companion object {
         fun read(value: JsonElement): ThreadSummary? {
             val row = value.obj() ?: return null
-            if (row.flag("archived")) return null
             val id = row.text("id") ?: return null
-            return ThreadSummary(id, row.text("title").orEmpty().ifBlank { id }, row.text("status") ?: "idle")
+            return ThreadSummary(id, row.text("title").orEmpty().ifBlank { id }, row.text("status") ?: "idle",
+                row.flag("archived"), row.flag("pinned"), row.text("project"))
         }
     }
 }

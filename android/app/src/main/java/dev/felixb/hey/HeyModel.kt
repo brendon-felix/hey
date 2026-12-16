@@ -146,6 +146,22 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         followSelected()
     }
 
+    suspend fun conversationProjects(): List<String> = api?.projects() ?: throw IOException("Not connected")
+
+    suspend fun changeConversation(thread: ThreadSummary, field: String, value: JsonElement) {
+        val client = api ?: throw IOException("Not connected")
+        if (field == "delete") client.deleteConversation(thread.id)
+        else client.updateConversation(thread.id, field, value)
+        if (api !== client) return
+        if (mutable.value.selected?.id == thread.id && (field == "delete" ||
+                field == "archived" && value == JsonPrimitive(true))) select(null)
+        if (field == "delete") mutable.update { state ->
+            state.copy(drafts = state.drafts - thread.id, attachments = state.attachments - thread.id,
+                outboxes = state.outboxes - thread.id, goals = state.goals - thread.id)
+        }
+        refreshThreads()
+    }
+
     fun refreshThreads() {
         activityJob?.cancel()
         val client = api ?: return

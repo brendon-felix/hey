@@ -19,7 +19,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-internal enum class ChatGlyph { Conversations, NewChat, Close, Settings, Search, Add, Camera, Photos, Files, Send, Stop, Run, Latest, Attention, Unread }
+internal enum class ChatGlyph { Conversations, NewChat, Close, Settings, Search, Add, Camera, Photos, Files, Send, Stop, Run, Latest, Attention, Unread, More, Rename, Pin, Archive, Delete }
 
 @Composable
 internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = LocalContentColor.current) {
@@ -69,6 +69,15 @@ internal fun ChatIcon(glyph: ChatGlyph, label: String? = null, tint: Color = Loc
                     line(12, 8, 12, 12)
                     drawCircle(tint, 1f, Offset(12f, 15.5f))
                 }
+                ChatGlyph.More -> for (y in listOf(5f, 12f, 19f)) drawCircle(tint, 1.8f, Offset(12f, y))
+                ChatGlyph.Rename -> { line(5, 19, 6, 14); line(6, 14, 16, 4); line(16, 4, 20, 8); line(20, 8, 10, 18); line(10, 18, 5, 19) }
+                ChatGlyph.Pin -> { line(5, 19, 11, 13); line(7, 9, 15, 17); line(7, 9, 12, 8); line(12, 8, 16, 4); line(16, 4, 20, 8); line(20, 8, 16, 12); line(16, 12, 15, 17) }
+                ChatGlyph.Archive -> {
+                    drawRoundRect(tint, Offset(4f, 5f), Size(16f, 15f), CornerRadius(2f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                    line(4, 9, 20, 9); line(10, 13, 14, 13)
+                }
+                ChatGlyph.Delete -> { line(4, 7, 20, 7); line(9, 4, 15, 4); line(6, 7, 7, 20); line(7, 20, 17, 20); line(17, 20, 18, 7); line(10, 10, 10, 16); line(14, 10, 14, 16) }
                 ChatGlyph.Unread -> drawCircle(tint, 3.5f, Offset(12f, 12f))
             }
         }

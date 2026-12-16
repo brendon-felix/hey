@@ -120,6 +120,18 @@ internal class HeyApi(
         exchange(write.build(), Body.Empty).single()
     }
 
+    suspend fun projects(): List<String> = parseLine(exchange(request("projects").build(), Body.Json).single())
+        .requiredObject().keys.sorted()
+
+    suspend fun updateConversation(thread: String, field: String, value: JsonElement) {
+        val write = request("threads", thread, field).put(oneShotJson(value))
+        exchange(write.build(), Body.Empty).single()
+    }
+
+    suspend fun deleteConversation(thread: String) {
+        exchange(request("threads", thread).delete().build(), Body.Empty).single()
+    }
+
     suspend fun stop(thread: String) {
         exchange(request("threads", thread, "run").delete().build(), Body.Empty).single()
     }

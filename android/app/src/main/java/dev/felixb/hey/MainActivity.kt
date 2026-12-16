@@ -18,6 +18,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -153,6 +155,12 @@ private fun HeyApp(model: HeyModel) {
         onPauseOrDispose { model.setForeground(false) }
     }
     val selected = state.selected
+    val current = selected?.let { row -> state.threads?.firstOrNull { it.id == row.id } ?: row }
+    var threadMenu by remember(selected?.id) { mutableStateOf(false) }
+    var conversationAction by remember { mutableStateOf<Pair<ThreadSummary, ConversationAction>?>(null) }
+    val openAction = { row: ThreadSummary, action: ConversationAction ->
+        conversationAction = row to action
+    }
     var settings by rememberSaveable { mutableStateOf(false) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -213,9 +221,13 @@ private fun HeyApp(model: HeyModel) {
                         ) { ChatIcon(ChatGlyph.Conversations, "Open conversations") }
                     },
                     actions = {
-                        if (selected != null) IconButton(onClick = newChat, modifier = Modifier.padding(end = 12.dp),
-                            colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
-                        ) { ChatIcon(ChatGlyph.NewChat, "New chat") }
+                        if (current != null) Box(Modifier.padding(end = 12.dp)) {
+                            IconButton(onClick = { threadMenu = true }, colors = IconButtonDefaults.iconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+                            ) { ChatIcon(ChatGlyph.More, "Conversation actions") }
+                            ConversationMenu(current, threadMenu, { threadMenu = false },
+                                newChat = { threadMenu = false; newChat() }) { openAction(current, it) }
+                        }
                     },
                 )
             }) { padding ->
@@ -242,7 +254,7 @@ private fun HeyApp(model: HeyModel) {
         if (!connected) chat()
         else if (wide) Row(Modifier.fillMaxSize()) {
             Surface(Modifier.width(304.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Threads(state, model::select, model::refreshThreads, { settings = true }, newChat,
+                Threads(state, model::select, model::refreshThreads, { settings = true }, newChat, openAction,
                     Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing))
             }
             Box(Modifier.weight(1f)) { chat() }
@@ -253,11 +265,14 @@ private fun HeyApp(model: HeyModel) {
                     keyboard?.hide()
                     model.select(row)
                     scope.launch { drawer.close() }
-                }, model::refreshThreads, { settings = true }, newChat, Modifier.fillMaxSize(),
+                }, model::refreshThreads, { settings = true }, newChat, openAction, Modifier.fillMaxSize(),
                     close = { keyboard?.hide(); scope.launch { drawer.close() } },
                     searchAvailable = drawer.currentValue == DrawerValue.Open && drawer.targetValue == DrawerValue.Open)
             }
         }, content = chat)
+    }
+    conversationAction?.let { (row, action) ->
+        key(row.id, action) { ConversationActionDialog(row, action, model) { conversationAction = null } }
     }
     if (settings) {
         ServerDetails(state.host.orEmpty(), model, dismiss = { settings = false }, forget = {
@@ -291,7 +306,7 @@ private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: 
 @Composable
 private fun Threads(
     state: HeyState, select: (ThreadSummary) -> Unit, refresh: () -> Unit, settings: () -> Unit,
-    newChat: () -> Unit,
+    newChat: () -> Unit, openAction: (ThreadSummary, ConversationAction) -> Unit,
     modifier: Modifier, close: (() -> Unit)? = null, searchAvailable: Boolean = true,
 ) {
     var search by rememberSaveable { mutableStateOf("") }
@@ -305,31 +320,24 @@ private fun Threads(
         }
     }
     val listError = afterReconnectGrace(state.listError, state.resumeEpoch)
-    val rows = state.threads.orEmpty().filter { row ->
-        state.activities[row.id]?.archived != true &&
-            (row.title.contains(search, ignoreCase = true) || row.id.contains(search, ignoreCase = true))
-    }
+    var archived by rememberSaveable { mutableStateOf(false) }
+    val rows = state.threads.orEmpty().map { row ->
+        row.copy(archived = state.activities[row.id]?.archived ?: row.archived)
+    }.filter { row ->
+        row.archived == archived && (row.title.contains(search, ignoreCase = true) ||
+            row.id.contains(search, ignoreCase = true) || row.project?.contains(search, ignoreCase = true) == true)
+    }.sortedByDescending { it.pinned }
     val colors = MaterialTheme.colorScheme
     Column(modifier.padding(top = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Conversations", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
+            Text(if (archived) "Archived conversations" else "Conversations", Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge)
+            IconButton(onClick = { archived = !archived }) {
+                ChatIcon(ChatGlyph.Archive, if (archived) "Show conversations" else "Archived conversations")
+            }
             if (close != null) IconButton(onClick = close) { ChatIcon(ChatGlyph.Close, "Close conversations") }
         }
-        FilledTonalButton(onClick = newChat, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-            ChatIcon(ChatGlyph.NewChat)
-            Text("New chat", Modifier.padding(start = 8.dp))
-        }
-        if (!editingSearch) Surface(onClick = { editingSearch = true }, enabled = searchAvailable,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainer, contentColor = colors.onSurfaceVariant) {
-            Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                ChatIcon(ChatGlyph.Search)
-                Text(search.ifBlank { "Find a thread" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge)
-            }
-        } else TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+        if (editingSearch) TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
             .focusRequester(searchFocus),
             placeholder = { Text("Find a thread") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
             leadingIcon = { ChatIcon(ChatGlyph.Search) },
@@ -346,16 +354,42 @@ private fun Threads(
             items(rows, key = { it.id }) { row ->
                 val status = state.activities[row.id]?.status ?: row.status
                 val active = state.selected?.id == row.id
-                Surface(onClick = { select(row) }, shape = MaterialTheme.shapes.large,
-                    color = if (active) colors.secondaryContainer else Color.Transparent,
-                    contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
-                    modifier = Modifier.fillMaxWidth().semantics { selected = active }) {
-                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(row.title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = if (active) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
-                        ThreadStatusIcon(status)
+                var contextMenu by remember { mutableStateOf(false) }
+                Box {
+                    Surface(shape = MaterialTheme.shapes.large,
+                        color = if (active) colors.secondaryContainer else Color.Transparent,
+                        contentColor = if (active) colors.onSecondaryContainer else colors.onSurface,
+                        modifier = Modifier.fillMaxWidth().semantics { selected = active }) {
+                        Row(Modifier.heightIn(min = 48.dp).combinedClickable(onClick = { select(row) },
+                            onLongClickLabel = "Conversation actions", onLongClick = { contextMenu = true })
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (row.pinned) ChatIcon(ChatGlyph.Pin, "Pinned")
+                            Column(Modifier.weight(1f)) {
+                                Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = if (active) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
+                                row.project?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant) }
+                            }
+                            ThreadStatusIcon(status)
+                        }
                     }
+                    ConversationMenu(row, contextMenu, { contextMenu = false }) { openAction(row, it) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = newChat) {
+                ChatIcon(ChatGlyph.NewChat)
+                Text("New", Modifier.padding(start = 8.dp))
+            }
+            Surface(shape = CircleShape, color = colors.surfaceContainerHighest) {
+                Row {
+                    IconButton(onClick = { editingSearch = true }, enabled = searchAvailable) {
+                        ChatIcon(ChatGlyph.Search, "Find a thread")
+                    }
+                    IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
                 }
             }
         }
