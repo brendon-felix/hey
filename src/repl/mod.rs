@@ -304,6 +304,9 @@ impl Session {
             let read = editor.read();
             (editor, read)
         });
+        let start = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut outbox_tick = tokio::time::interval_at(start, Duration::from_secs(2));
+        outbox_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let (editor, read) = loop {
             let following = self.current.as_mut().filter(|_| self.asking.is_none());
             let step = tokio::select! {
@@ -313,6 +316,13 @@ impl Session {
                     });
                 }
                 step = next(following, &self.backend, &self.thread, &mut self.program_status) => step,
+                _ = outbox_tick.tick() => {
+                    if let Ok(Ok(view)) = tokio::time::timeout(Duration::from_millis(500), self.backend.outbox(&self.thread)).await
+                        && self.outbox.set_shared(view) {
+                        wake.store(true, Ordering::Relaxed);
+                    }
+                    continue;
+                }
             };
             self.on(step, &wake).await;
         };
@@ -455,14 +465,73 @@ impl Session {
                 };
                 match steer {
                     Some(crate::ui::Delivery::Steer) => self.steer(message).await,
-                    Some(crate::ui::Delivery::Queue) => self.outbox.queue(message),
+                    Some(crate::ui::Delivery::Queue) => self.queue_follow_up(message).await,
                     Some(crate::ui::Delivery::Interrupt) => self.send_now(Some(message)).await,
                     // Dismissed: the message goes back to the input.
                     None => self.returned.push(message),
                 }
             }
             (Way::Now, _) => self.send_now(Some(message)).await,
-            (Way::Steer | Way::Queue, _) => self.outbox.queue(message),
+            (Way::Steer | Way::Queue, _) => self.queue_follow_up(message).await,
+        }
+    }
+
+    async fn queue_follow_up(&mut self, message: String) {
+        let mut request = turn::request(message.clone(), self.options.clone());
+        request.goal = self.goal.clone();
+        if !self
+            .queue_on_host(
+                message.clone(),
+                crate::host::outbox::Payload::FollowUp {
+                    request: Box::new(request),
+                },
+            )
+            .await
+        {
+            self.outbox.queue(message);
+        }
+    }
+
+    /// True when the host path handled the action, including a refusal. Never
+    /// silently fall back to a local queue after an ambiguous host write.
+    async fn queue_on_host(
+        &mut self,
+        draft: String,
+        payload: crate::host::outbox::Payload,
+    ) -> bool {
+        let result = async {
+            let Some(view) = self.backend.outbox(&self.thread).await? else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            self.outbox.set_shared(Some(view));
+            let id =
+                getrandom::u64().map_err(|e| anyhow::anyhow!("cannot allocate outbox ID: {e}"))?;
+            let entry = crate::host::outbox::Submission {
+                id: format!("{id:016x}"),
+                payload,
+            };
+            let accepted = self.backend.queue_message(&self.thread, entry).await?;
+            if let Ok(view) = self.backend.outbox(&self.thread).await {
+                self.outbox.set_shared(view);
+            }
+            Ok(Some(accepted))
+        }
+        .await;
+        match result {
+            Ok(None) => false,
+            Ok(Some(true)) => true,
+            Ok(Some(false)) => {
+                render::notice("The host refused this outbox item; back in the input.");
+                self.returned.push(draft);
+                true
+            }
+            Err(error) => {
+                render::error(&format!(
+                    "Outbox delivery not confirmed; check before retrying: {error:#}"
+                ));
+                self.returned.push(draft);
+                true
+            }
         }
     }
 
@@ -499,6 +568,22 @@ impl Session {
             attachments: turn::attachments(&message),
             prompt: message.clone(),
         };
+        if let Some(run) = self
+            .current
+            .as_ref()
+            .and_then(|current| current.follow.run_id())
+            && self
+                .queue_on_host(
+                    message.clone(),
+                    crate::host::outbox::Payload::Steer {
+                        run: run.0,
+                        message: steer.clone(),
+                    },
+                )
+                .await
+        {
+            return;
+        }
         match self.backend.steer(&self.thread, &steer).await {
             Ok(true) => self.outbox.steering(message),
             Ok(false) => self.outbox.queue_first(message),
@@ -511,6 +596,21 @@ impl Session {
 
     /// Stops the answer to send `message`, or the next queued, at once.
     async fn send_now(&mut self, message: Option<String>) {
+        match self.backend.outbox(&self.thread).await {
+            Ok(Some(view)) if view.items.iter().any(|item| item.kind == "follow_up") => {
+                render::notice(
+                    "Shared replies are waiting. Stop the current reply and resume the shared outbox to send them in order.",
+                );
+                self.returned.extend(message);
+                return;
+            }
+            Err(error) => {
+                render::error(&format!("Could not check the shared outbox: {error:#}"));
+                self.returned.extend(message);
+                return;
+            }
+            _ => {}
+        }
         let Some(current) = &mut self.current else {
             return;
         };
@@ -646,6 +746,17 @@ impl Session {
     /// and handed over again in their new order, unless the model took them
     /// meanwhile.
     async fn manage(&mut self) {
+        match self.backend.outbox(&self.thread).await {
+            Ok(Some(view)) if !view.items.is_empty() || view.paused => {
+                self.manage_shared(view).await;
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                render::error(&format!("Cannot read shared outbox: {error:#}"));
+                return;
+            }
+        }
         let (texts, steering) = self.outbox.snapshot();
         if texts.is_empty() {
             render::notice("no messages waiting");
@@ -694,6 +805,50 @@ impl Session {
         }
         for message in refused.into_iter().rev() {
             self.outbox.queue_first(message);
+        }
+    }
+
+    async fn manage_shared(&self, view: crate::host::outbox::View) {
+        use crate::host::outbox::Delivery;
+        let removable = view
+            .items
+            .iter()
+            .filter(|item| item.state != Delivery::Claimed)
+            .collect::<Vec<_>>();
+        let mut options = vec![
+            "Keep the shared outbox unchanged".to_owned(),
+            if view.paused {
+                "Resume queued replies".into()
+            } else {
+                "Pause queued replies".into()
+            },
+        ];
+        options.extend(removable.iter().map(|item| {
+            format!(
+                "Remove {}: {}",
+                item.kind,
+                render::clip(item.prompt.lines().next().unwrap_or_default(), 56)
+            )
+        }));
+        let result = match crate::ui::outbox_action(options).await {
+            None | Some(0) => return,
+            Some(1) => self
+                .backend
+                .pause_outbox(&self.thread, !view.paused)
+                .await
+                .map(|()| true),
+            Some(index) => match removable.get(index - 2) {
+                Some(item) => self.backend.withdraw_outbox(&self.thread, &item.id).await,
+                None => return,
+            },
+        };
+        match result {
+            Ok(true) => {}
+            Ok(false) => render::notice("That outbox item is no longer waiting."),
+            Err(error) => render::error(&format!("Could not update shared outbox: {error:#}")),
+        }
+        if let Ok(view) = self.backend.outbox(&self.thread).await {
+            self.outbox.set_shared(view);
         }
     }
 
@@ -853,6 +1008,7 @@ impl Session {
             .activity(&thread)
             .and_then(|activity| activity.run);
         self.displayed = 0;
+        self.outbox.set_shared(None);
         self.thread = thread;
         self.show_status(None, None);
     }

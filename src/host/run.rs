@@ -39,6 +39,7 @@ pub struct Run {
     history: usize,
     /// Messages the user sent meanwhile, for the model to be handed.
     steers: Mutex<Waiting>,
+    durable_steers: Option<super::outbox::RunSteers>,
     /// Compactions asked for the next model call to make.
     compactions: Mutex<compaction::Requests>,
     /// The condition the answer is judged against, which the user's `/goal`
@@ -128,6 +129,7 @@ impl Run {
             model,
             history,
             steers: Mutex::default(),
+            durable_steers: None,
             compactions: Mutex::default(),
             goal: Mutex::default(),
             log: watch::Sender::default(),
@@ -223,6 +225,59 @@ impl Run {
         lock(&self.steers).push(steering)
     }
 
+    pub(super) fn with_outbox(mut self, outbox: super::outbox::RunSteers) -> Self {
+        self.durable_steers = Some(outbox);
+        self
+    }
+
+    pub(super) fn queue_steer(
+        &self,
+        id: String,
+        message: crate::steer::Steer,
+        mut resolved: Steering,
+    ) -> anyhow::Result<bool> {
+        let mut waiting = lock(&self.steers);
+        if matches!(*waiting, Waiting::Closed) {
+            return Ok(false);
+        }
+        let Some(outbox) = &self.durable_steers else {
+            return Ok(false);
+        };
+        if !outbox.accept(id.clone(), self.id.0, message)? {
+            return Ok(false);
+        }
+        resolved.outbox_id = Some(id);
+        Ok(waiting.push(resolved))
+    }
+
+    pub(super) fn withdraw_queued(&self, id: &str) -> anyhow::Result<bool> {
+        let mut waiting = lock(&self.steers);
+        let Some(outbox) = &self.durable_steers else {
+            return Ok(false);
+        };
+        if !outbox.withdraw(id)? {
+            return Ok(false);
+        }
+        waiting.withdraw_id(id);
+        Ok(true)
+    }
+
+    fn claim_steers(&self, items: Vec<Steering>) -> Vec<Steering> {
+        let Some(outbox) = &self.durable_steers else {
+            return items;
+        };
+        match outbox.claim(self.id.0, &items) {
+            Ok(()) => items,
+            Err(error) => {
+                tracing::error!(%error, "could not claim queued steering");
+                items
+                    .into_iter()
+                    .filter(|item| item.outbox_id.is_none())
+                    .collect()
+            }
+        }
+    }
+
     /// Takes back the message `prompt` before the model is handed it; false
     /// when it already was.
     pub fn unsteer(&self, prompt: &str) -> bool {
@@ -231,12 +286,14 @@ impl Run {
 
     /// The messages waiting, for the next tool result to hand over.
     pub fn take_steers(&self) -> Vec<Steering> {
-        lock(&self.steers).take()
+        let mut waiting = lock(&self.steers);
+        self.claim_steers(waiting.take())
     }
 
     /// The messages waiting as an answer ends; none, and the run takes no more.
     pub fn last_steers(&self) -> Vec<Steering> {
-        lock(&self.steers).take_last()
+        let mut waiting = lock(&self.steers);
+        self.claim_steers(waiting.take_last())
     }
 
     /// Takes messages again, as when the run goes on after it seemed to end.

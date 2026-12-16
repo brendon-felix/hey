@@ -15,6 +15,7 @@ use crate::render::{self, palette};
 struct Messages {
     steering: Vec<String>,
     queued: VecDeque<String>,
+    shared: Option<crate::host::outbox::View>,
 }
 
 /// Shared with the prompt, which shows what waits above the input.
@@ -22,6 +23,15 @@ struct Messages {
 pub struct Outbox(Arc<Mutex<Messages>>);
 
 impl Outbox {
+    pub fn set_shared(&self, view: Option<crate::host::outbox::View>) -> bool {
+        let mut messages = self.lock();
+        if messages.shared == view {
+            return false;
+        }
+        messages.shared = view;
+        true
+    }
+
     pub fn steering(&self, message: String) {
         self.lock().steering.push(message);
     }
@@ -94,7 +104,21 @@ impl Outbox {
             .queued
             .iter()
             .map(|message| ("+ queued  ", message));
-        steering
+        let shared = messages.shared.iter().flat_map(|view| {
+            view.items.iter().map(|item| {
+                use crate::host::outbox::Delivery;
+                let label = match item.state {
+                    Delivery::NeedsReview => "! needs review",
+                    Delivery::Claimed => "· delivering",
+                    Delivery::Pending if item.kind == "steer" => "↳ steering",
+                    Delivery::Pending if view.paused => "+ paused",
+                    Delivery::Pending => "+ queued",
+                };
+                (label, &item.prompt)
+            })
+        });
+        shared
+            .chain(steering)
             .chain(queued)
             .map(|(label, message)| {
                 let room = width.saturating_sub(label.chars().count() + 4);

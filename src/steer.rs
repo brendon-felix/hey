@@ -37,6 +37,7 @@ pub struct Steering {
     pub prompt: String,
     /// What its mentions attach, as [`crate::mention::Context`] words it.
     pub context: Option<String>,
+    pub outbox_id: Option<String>,
 }
 
 impl Steering {
@@ -103,13 +104,19 @@ impl Waiting {
         };
         match waiting
             .iter()
-            .position(|steering| steering.prompt == prompt)
+            .position(|steering| steering.outbox_id.is_none() && steering.prompt == prompt)
         {
             Some(at) => {
                 waiting.remove(at);
                 true
             }
             None => false,
+        }
+    }
+
+    pub fn withdraw_id(&mut self, id: &str) {
+        if let Self::Open(waiting) = self {
+            waiting.retain(|steering| steering.outbox_id.as_deref() != Some(id));
         }
     }
 

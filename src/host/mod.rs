@@ -4,6 +4,7 @@
 
 mod attach;
 mod conf;
+pub(crate) mod outbox;
 mod record;
 mod run;
 
@@ -116,6 +117,8 @@ pub struct Host {
     activity: watch::Sender<Activities>,
     /// Runs and what they leave to do once answered, such as learning.
     tasks: TaskTracker,
+    outbox: Arc<Mutex<outbox::Outbox>>,
+    draining: AtomicBool,
     /// Set once the host is going down, so the runs it stops say why.
     closing: AtomicBool,
     /// Conversations to go on with once a machine's client is back, and
@@ -240,13 +243,18 @@ impl Host {
             threads: Mutex::default(),
             activity: watch::Sender::default(),
             tasks: TaskTracker::new(),
+            outbox: Arc::new(Mutex::new(outbox::Outbox::open(
+                sessions_dir.join("outbox.json"),
+            )?)),
+            draining: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             wakes: Arc::new(Wakes::open(Some(sessions_dir.join("wakes")))),
         })
     }
 
-    /// Run once at startup and once an hour thereafter, on the store owner.
-    pub fn start_retention(self: &Arc<Self>, enabled: bool) {
+    /// Starts the dispatch loop and, if enabled, hourly retention on the store owner.
+    pub fn start_maintenance(self: &Arc<Self>, enabled: bool) {
+        self.start_outbox();
         if !enabled {
             return;
         }
@@ -273,7 +281,9 @@ impl Host {
             return Ok(());
         }
         let counts = self.sessions.retain_recent(SystemTime::now(), |id| {
-            threads.get(id).is_some_and(|thread| thread.run.is_some()) || self.wakes.pending(id)
+            threads.get(id).is_some_and(|thread| thread.run.is_some())
+                || self.wakes.pending(id)
+                || self.has_outbox_items(id)
         })?;
         if counts.archived != 0 || !counts.trashed.is_empty() {
             for id in &counts.trashed {
@@ -671,7 +681,7 @@ impl Host {
                 "this conversation is in trash"
             )));
         }
-        if threads.get(id).is_some_and(|thread| thread.run.is_some()) {
+        if threads.get(id).is_some_and(|thread| thread.run.is_some()) || self.has_outbox_items(id) {
             return Err(ThreadError::Busy);
         }
         threads.remove(id);
@@ -774,6 +784,18 @@ impl Host {
         machine: Option<String>,
         origin: ThreadOrigin,
     ) -> Result<Events, ThreadError> {
+        self.start_with_claim(id, request, machine, origin, None)
+            .await
+    }
+
+    async fn start_with_claim(
+        self: &Arc<Self>,
+        id: SessionId,
+        request: RunRequest,
+        machine: Option<String>,
+        origin: ThreadOrigin,
+        claimed: Option<&str>,
+    ) -> Result<Events, ThreadError> {
         let directory = if matches!(self.hosting, Hosting::Background) {
             request
                 .client
@@ -784,7 +806,11 @@ impl Host {
         } else {
             None
         };
-        agent::in_directory(directory, self.start_scoped(id, request, machine, origin)).await
+        agent::in_directory(
+            directory,
+            self.start_scoped(id, request, machine, origin, claimed),
+        )
+        .await
     }
 
     async fn start_scoped(
@@ -793,6 +819,7 @@ impl Host {
         mut request: RunRequest,
         machine: Option<String>,
         origin: ThreadOrigin,
+        claimed: Option<&str>,
     ) -> Result<Events, ThreadError> {
         // A client on this machine lends tools the host has already.
         if let Some(client) = &mut request.client
@@ -823,8 +850,11 @@ impl Host {
         if thread.run.is_some() {
             return Err(ThreadError::Busy);
         }
-        if self.closing.load(Ordering::Acquire) {
-            return Err(ThreadError::Other(anyhow::anyhow!("hey is shutting down")));
+        if self.closing.load(Ordering::Acquire) || self.draining.load(Ordering::Acquire) {
+            return Err(ThreadError::Other(anyhow::anyhow!("hey is draining")));
+        }
+        if !self.outbox_allows_start(&id, claimed) {
+            return Err(ThreadError::Busy);
         }
         // Whoever speaks in the conversation now has taken over from the note.
         self.wakes.forget(&id);
@@ -866,7 +896,11 @@ impl Host {
                 asking,
             )
             .with_task(request.task)
-            .with_goal(request.goal.clone()),
+            .with_goal(request.goal.clone())
+            .with_outbox(outbox::RunSteers {
+                store: self.outbox.clone(),
+                thread: id.clone(),
+            }),
         );
         if let Some(failure) = self.take_memory_failure() {
             run.emit(Event::Notice { text: failure });
@@ -1081,7 +1115,16 @@ impl Host {
 
     /// False when the thread is not answering.
     pub fn stop(&self, id: &SessionId) -> bool {
-        self.run(id).inspect(|run| run.stop()).is_some()
+        let threads = self.lock();
+        let Some(run) = threads.get(id).and_then(|thread| thread.run.as_ref()) else {
+            return false;
+        };
+        if let Err(error) = self.pause_pending_follow_ups(id) {
+            tracing::error!(%error, "could not pause queued replies; run not stopped");
+            return false;
+        }
+        run.stop();
+        true
     }
 
     /// Sets or clears the current answer's goal; false when the thread is
@@ -1273,6 +1316,7 @@ impl Host {
     /// about to exit must, and reports a failure no run reported. Starts no
     /// more runs.
     pub async fn settle(&self) {
+        self.drain_status(Some(true));
         self.tasks.close();
         if !self.tasks.is_empty() {
             render::notice("remembering…");
@@ -1850,6 +1894,14 @@ impl Host {
             },
             |(messages, last_message_at)| (messages.len(), last_message_at),
         );
+        let answered = matches!(ending, Ending::Answered) && !discarded;
+        if !answered
+            && !self.closing.load(Ordering::Acquire)
+            && let Err(error) = self.pause_pending_follow_ups(id)
+        {
+            tracing::error!(%error, "could not pause queued replies after an incomplete turn");
+        }
+        self.finish_outbox_steers(id, run.id().0, answered);
         run.emit(Event::End {
             ending,
             saved,

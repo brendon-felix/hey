@@ -131,6 +131,19 @@ pub async fn steer_or_queue() -> Option<Delivery> {
     }
 }
 
+pub async fn outbox_action(options: Vec<String>) -> Option<usize> {
+    let answer = async {
+        Menu::open("Shared outbox".to_owned(), options)?
+            .answer()
+            .await
+    };
+    if let Ok(Answer::Picked(index)) = answer.await {
+        Some(index)
+    } else {
+        None
+    }
+}
+
 /// How a message typed during an answer is delivered.
 pub enum Delivery {
     Steer,

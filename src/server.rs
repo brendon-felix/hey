@@ -108,6 +108,16 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/threads/{id}/run", post(start).delete(stop))
         .route("/v1/threads/{id}/runs/{run}", get(follow))
         .route("/v1/threads/{id}/steer", post(steer).delete(unsteer))
+        .route(
+            "/v1/threads/{id}/outbox",
+            get(get_outbox).post(queue_message),
+        )
+        .route("/v1/threads/{id}/outbox/pause", put(pause_outbox))
+        .route(
+            "/v1/threads/{id}/outbox/{item}",
+            axum::routing::delete(withdraw_outbox),
+        )
+        .route("/v1/drain", get(drain_status).put(set_drain))
         .route("/v1/threads/{id}/goal", put(set_running_goal))
         .route("/v1/threads/{id}/compact", post(compact))
         .route("/v1/threads/{id}/undo", post(undo))
@@ -496,6 +506,69 @@ async fn set_running_goal(
         true => StatusCode::NO_CONTENT,
         false => StatusCode::CONFLICT,
     }
+}
+
+async fn get_outbox(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+) -> Json<crate::host::outbox::View> {
+    Json(host.outbox(&id))
+}
+
+async fn queue_message(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    headers: HeaderMap,
+    Json(mut entry): Json<crate::host::outbox::Submission>,
+) -> Reply<StatusCode> {
+    if headers
+        .get("x-hey-surface")
+        .is_some_and(|value| value == "android")
+        && let crate::host::outbox::Payload::FollowUp { request } = &mut entry.payload
+    {
+        request.surface = crate::protocol::Surface::Android;
+    }
+    Ok(if host.queue_message(&id, entry).await? {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    })
+}
+
+async fn withdraw_outbox(
+    State(host): State<Arc<Host>>,
+    Path((id, item)): Path<(SessionId, String)>,
+) -> Reply<StatusCode> {
+    Ok(if host.withdraw_outbox(&id, &item)? {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::CONFLICT
+    })
+}
+
+async fn pause_outbox(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(paused): Json<bool>,
+) -> Reply<StatusCode> {
+    host.pause_outbox(&id, paused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn drain_status(State(host): State<Arc<Host>>) -> Json<serde_json::Value> {
+    drain_state(&host, None)
+}
+
+async fn set_drain(
+    State(host): State<Arc<Host>>,
+    Json(draining): Json<bool>,
+) -> Json<serde_json::Value> {
+    drain_state(&host, Some(draining))
+}
+
+fn drain_state(host: &Host, set: Option<bool>) -> Json<serde_json::Value> {
+    let (draining, active_runs) = host.drain_status(set);
+    Json(serde_json::json!({"draining": draining, "active_runs": active_runs}))
 }
 
 /// 409 when the thread is not answering, or its answer is ending.

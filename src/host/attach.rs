@@ -91,6 +91,7 @@ impl Host {
             }
         };
         Steering {
+            outbox_id: None,
             prompt: steer.prompt,
             context,
         }

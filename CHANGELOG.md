@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.
+
 - On Android, show terminal-style command output and syntax highlighting for file reads, code search matches, and file change previews. A small bottom-sheet icon marks summaries that open details. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.
 - On Android, show expandable response activity, a dedicated plan review sheet, and distinct thread status colors. Give the connection a second to recover on wake before showing a warning.
 - Add an experimental native Android client for following and continuing shared threads and answering in-app requests over private HTTPS.

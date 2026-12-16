@@ -357,6 +357,20 @@ impl Client {
         lent: Option<Lent>,
         skills: Vec<crate::skills::Skill>,
     ) -> Result<Events> {
+        let request = self.with_run_context(request, lent, skills);
+        let path = format!("v1/threads/{}/run", id.as_str());
+        let response = self
+            .ok(self.http.post(self.url(&path)?).json(&request))
+            .await?;
+        Ok(self.follow(id, heartbeats(response).boxed(), Role::Follower))
+    }
+
+    pub fn with_run_context(
+        &self,
+        request: RunRequest,
+        lent: Option<Lent>,
+        skills: Vec<crate::skills::Skill>,
+    ) -> RunRequest {
         let mut info = ClientInfo::clone(&self.info);
         if lent.is_some() {
             info.lent = lent;
@@ -370,15 +384,10 @@ impl Client {
         }
         info.theme =
             Some(crate::render::current_theme().name.clone()).filter(|name| !name.is_empty());
-        let request = RunRequest {
+        RunRequest {
             client: Some(info),
             ..request
-        };
-        let path = format!("v1/threads/{}/run", id.as_str());
-        let response = self
-            .ok(self.http.post(self.url(&path)?).json(&request))
-            .await?;
-        Ok(self.follow(id, heartbeats(response).boxed(), Role::Follower))
+        }
     }
 
     /// The events of a run of thread `id` on `lines`, followed again when
@@ -454,6 +463,42 @@ impl Client {
             StatusCode::CONFLICT,
         )
         .await
+    }
+
+    pub async fn outbox(&self, id: &SessionId) -> Result<Option<crate::host::outbox::View>> {
+        let response = self
+            .send(self.get(&format!("v1/threads/{}/outbox", id.as_str()))?)
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(self.check(response).await?.json().await?))
+    }
+
+    pub async fn queue_message(
+        &self,
+        id: &SessionId,
+        entry: &crate::host::outbox::Submission,
+    ) -> Result<bool> {
+        let path = format!("v1/threads/{}/outbox", id.as_str());
+        self.done(
+            self.http.post(self.url(&path)?).json(entry),
+            StatusCode::CONFLICT,
+        )
+        .await
+    }
+
+    pub async fn withdraw_outbox(&self, id: &SessionId, item: &str) -> Result<bool> {
+        let path = format!("v1/threads/{}/outbox/{item}", id.as_str());
+        self.done(self.http.delete(self.url(&path)?), StatusCode::CONFLICT)
+            .await
+    }
+
+    pub async fn pause_outbox(&self, id: &SessionId, paused: bool) -> Result<()> {
+        let path = format!("v1/threads/{}/outbox/pause", id.as_str());
+        self.ok(self.http.put(self.url(&path)?).json(&paused))
+            .await
+            .map(drop)
     }
 
     pub async fn steer(&self, id: &SessionId, steer: &Steer) -> Result<bool> {

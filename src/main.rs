@@ -285,7 +285,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
             listen: config.server.listen,
         };
         let host = Arc::new(Host::new(&config, hosting).await?);
-        host.start_retention(config.sessions.auto_retention);
+        host.start_maintenance(config.sessions.auto_retention);
         // Conversations the last restart cut off go on by themselves.
         tokio::spawn({
             let host = host.clone();
@@ -523,7 +523,7 @@ async fn connect(
         None => {
             let _ = config_path;
             let host = Arc::new(Host::new(config, Hosting::Local).await?);
-            host.start_retention(config.sessions.auto_retention);
+            host.start_maintenance(config.sessions.auto_retention);
             Ok(Backend::Local(host))
         }
     }

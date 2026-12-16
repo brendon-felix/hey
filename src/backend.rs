@@ -323,6 +323,59 @@ impl Backend {
 
     /// Has the model answering in the thread handed `steer` as soon as it
     /// can; false when the thread is not answering, or its answer is ending.
+    pub async fn outbox(&self, id: &SessionId) -> Result<Option<crate::host::outbox::View>> {
+        match self {
+            Self::Local(host) => Ok(Some(host.outbox(id))),
+            Self::Connected(client, _) => client.outbox(id).await,
+        }
+    }
+
+    pub async fn queue_message(
+        &self,
+        id: &SessionId,
+        entry: crate::host::outbox::Submission,
+    ) -> Result<bool> {
+        match self {
+            Self::Local(host) => host.queue_message(id, entry).await,
+            Self::Connected(client, workbench) => {
+                use crate::host::outbox::{Payload, Submission};
+                let Submission { id: item, payload } = entry;
+                let payload = match payload {
+                    Payload::FollowUp { request } => {
+                        let (lent, skills) = match workbench {
+                            Some(workbench) => (
+                                Some(workbench.lent_settled().await),
+                                workbench.skills().skills,
+                            ),
+                            None => (None, Vec::new()),
+                        };
+                        Payload::FollowUp {
+                            request: Box::new(client.with_run_context(*request, lent, skills)),
+                        }
+                    }
+                    steer => steer,
+                };
+                client
+                    .queue_message(id, &Submission { id: item, payload })
+                    .await
+            }
+        }
+    }
+
+    pub async fn withdraw_outbox(&self, id: &SessionId, item: &str) -> Result<bool> {
+        match self {
+            Self::Local(host) => host.withdraw_outbox(id, item),
+            Self::Connected(client, _) => client.withdraw_outbox(id, item).await,
+        }
+    }
+
+    pub async fn pause_outbox(&self, id: &SessionId, paused: bool) -> Result<()> {
+        match self {
+            Self::Local(host) => host.pause_outbox(id, paused),
+            Self::Connected(client, _) => client.pause_outbox(id, paused).await,
+        }
+    }
+
     pub async fn steer(&self, id: &SessionId, steer: &Steer) -> Result<bool> {
         match self {
             Backend::Local(host) => Ok(host.steer(id, steer.clone()).await),
