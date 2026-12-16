@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::{Stream, StreamExt, stream};
 use rig_agent::agent::MultiTurnStreamItem;
 use rig_core::completion::Usage;
-use rig_core::message::AssistantContent;
+use rig_core::message::{AssistantContent, CallId as ToolCallId, ToolResult, ToolResultContent};
 use rig_core::streaming::{Item, PartKind, StreamEvent};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -40,6 +40,7 @@ pub struct Run {
     /// Messages the user sent meanwhile, for the model to be handed.
     steers: Mutex<Waiting>,
     durable_steers: Option<super::outbox::RunSteers>,
+    tool_steers: Mutex<Vec<ToolSteers>>,
     /// Compactions asked for the next model call to make.
     compactions: Mutex<compaction::Requests>,
     /// The condition the answer is judged against, which the user's `/goal`
@@ -58,6 +59,14 @@ pub struct Run {
     /// How long a call for a machine no client follows waits for one, for a
     /// run the host started as a client was only just connecting.
     patience: std::sync::OnceLock<Duration>,
+}
+
+/// A rewritten tool outcome awaiting the corresponding committed result.
+/// The appended content distinguishes results even if a provider repeats a call ID.
+struct ToolSteers {
+    call: ToolCallId,
+    added: Vec<ToolResultContent>,
+    ids: Vec<String>,
 }
 
 /// Tool admission and quick discard share a lock: a tool cannot slip in
@@ -130,6 +139,7 @@ impl Run {
             history,
             steers: Mutex::default(),
             durable_steers: None,
+            tool_steers: Mutex::default(),
             compactions: Mutex::default(),
             goal: Mutex::default(),
             log: watch::Sender::default(),
@@ -275,6 +285,56 @@ impl Run {
                     .filter(|item| item.outbox_id.is_none())
                     .collect()
             }
+        }
+    }
+
+    pub(crate) fn track_tool_steers(
+        &self,
+        call: ToolCallId,
+        added: Vec<ToolResultContent>,
+        ids: Vec<String>,
+    ) {
+        if !ids.is_empty() {
+            lock(&self.tool_steers).push(ToolSteers { call, added, ids });
+        }
+    }
+
+    pub(super) fn clear_tool_steers(&self) {
+        lock(&self.tool_steers).clear();
+    }
+
+    fn confirm_tool_steers(&self, result: &ToolResult) {
+        let delivered = {
+            let mut pending = lock(&self.tool_steers);
+            pending
+                .iter()
+                .position(|steers| {
+                    steers.call == result.call && result.content.ends_with(&steers.added)
+                })
+                .map(|at| pending.remove(at))
+        };
+        if let Some(delivered) = delivered {
+            self.confirm_steers(&delivered.ids);
+        }
+    }
+
+    fn confirm_steers(&self, ids: &[String]) {
+        if let Some(outbox) = &self.durable_steers {
+            outbox.confirm(self.id.0, ids);
+        }
+    }
+
+    /// The next prompt in this run is the handoff when no tool carried it.
+    pub(super) fn show_prompt_steers(&self, waiting: &[Steering]) {
+        let ids = waiting
+            .iter()
+            .filter_map(|s| s.outbox_id.clone())
+            .collect::<Vec<_>>();
+        self.confirm_steers(&ids);
+        for steering in waiting {
+            self.emit(Event::Steered {
+                prompt: steering.prompt.clone(),
+            });
         }
     }
 
@@ -656,7 +716,7 @@ pub struct Steps {
 }
 
 impl Steps {
-    pub fn events(&mut self, item: MultiTurnStreamItem) -> Vec<Event> {
+    pub fn events(&mut self, run: &Run, item: MultiTurnStreamItem) -> Vec<Event> {
         match item {
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)) => self
                 .thought_before(&event)
@@ -664,6 +724,7 @@ impl Steps {
                 .chain(self.part(event))
                 .collect(),
             MultiTurnStreamItem::ToolResult { tool_result } => {
+                run.confirm_tool_steers(&tool_result);
                 let (result, prompts) = steer::split(tool_result);
                 let steered = prompts.into_iter().map(|prompt| Event::Steered { prompt });
                 std::iter::once(Event::ToolResult { result })
@@ -943,11 +1004,15 @@ mod tests {
                 content: AssistantContent::text("hi"),
             },
         ];
+        let run = Run::new("prompt".into(), "test/model".into(), 0, || {});
         let mut steps = Steps::default();
         let events: Vec<Event> = stream
             .into_iter()
             .flat_map(|event| {
-                steps.events(MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)))
+                steps.events(
+                    &run,
+                    MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)),
+                )
             })
             .collect();
         assert_eq!(

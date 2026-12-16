@@ -38,6 +38,10 @@ pub(super) struct Item {
     pub id: String,
     #[serde(rename = "state")]
     pub delivery: Delivery,
+    // Live handoff is enough to hide a row, not enough to forget it on disk:
+    // the transcript may still be unsaved if the run or host stops.
+    #[serde(skip)]
+    confirmed: bool,
     #[serde(flatten)]
     pub payload: Payload,
 }
@@ -63,6 +67,7 @@ impl Queue {
         self.items.push(Item {
             id,
             delivery: Delivery::Pending,
+            confirmed: false,
             payload,
         });
         Ok(true)
@@ -85,6 +90,20 @@ impl Queue {
         self.items
             .retain(|item| item.id != id || item.delivery == Delivery::Claimed);
         self.items.len() != before
+    }
+
+    fn finish_steers(&mut self, run: u64, answered: bool) {
+        self.items.retain_mut(|item| {
+            if !matches!(item.payload, Payload::Steer { run: target, .. } if target == run) {
+                return true;
+            }
+            if answered && item.confirmed {
+                return false;
+            }
+            item.confirmed = false;
+            item.delivery = Delivery::NeedsReview;
+            true
+        });
     }
 
     pub fn complete_claim(&mut self, id: &str) {
@@ -190,6 +209,22 @@ impl RunSteers {
         lock(&self.store).change(&self.thread, |q| Ok(q.withdraw(id)))
     }
 
+    /// Hide only the claims whose handoff was observed by this run.
+    pub fn confirm(&self, run: u64, ids: &[String]) {
+        if !ids.is_empty()
+            && let Some(queue) = lock(&self.store).threads.get_mut(&self.thread)
+        {
+            for item in &mut queue.items {
+                if item.delivery == Delivery::Claimed
+                    && matches!(item.payload, Payload::Steer { run: target, .. } if target == run)
+                    && ids.contains(&item.id)
+                {
+                    item.confirmed = true;
+                }
+            }
+        }
+    }
+
     pub fn claim(&self, run: u64, messages: &[crate::steer::Steering]) -> Result<()> {
         let ids: Vec<_> = messages
             .iter()
@@ -214,22 +249,15 @@ fn lock(store: &Mutex<Outbox>) -> std::sync::MutexGuard<'_, Outbox> {
     store.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Host {
-    pub(super) fn has_outbox_items(&self, id: &SessionId) -> bool {
-        lock(&self.outbox)
-            .threads
-            .get(id)
-            .is_some_and(|queue| !queue.items.is_empty())
-    }
-
-    pub(crate) fn outbox(&self, id: &SessionId) -> View {
-        let store = lock(&self.outbox);
-        let queue = store.threads.get(id);
+impl Outbox {
+    fn view(&self, id: &SessionId) -> View {
+        let queue = self.threads.get(id);
         View {
             paused: queue.is_some_and(|queue| queue.paused),
             items: queue
                 .into_iter()
                 .flat_map(|queue| &queue.items)
+                .filter(|item| !item.confirmed)
                 .map(|item| {
                     let (kind, prompt) = match &item.payload {
                         Payload::FollowUp { request } => ("follow_up", &request.prompt),
@@ -244,6 +272,19 @@ impl Host {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Host {
+    pub(super) fn has_outbox_items(&self, id: &SessionId) -> bool {
+        lock(&self.outbox)
+            .threads
+            .get(id)
+            .is_some_and(|queue| !queue.items.is_empty())
+    }
+
+    pub(crate) fn outbox(&self, id: &SessionId) -> View {
+        lock(&self.outbox).view(id)
     }
 
     pub(crate) async fn queue_message(&self, id: &SessionId, entry: Submission) -> Result<bool> {
@@ -330,16 +371,7 @@ impl Host {
                 |item| matches!(item.payload, Payload::Steer { run: target, .. } if target == run),
             )
             && let Err(error) = store.change(id, |q| {
-                q.items.retain(|item| {
-                !(answered
-                    && item.delivery == Delivery::Claimed
-                    && matches!(item.payload, Payload::Steer { run: target, .. } if target == run))
-            });
-                for item in &mut q.items {
-                    if matches!(item.payload, Payload::Steer { run: target, .. } if target == run) {
-                        item.delivery = Delivery::NeedsReview;
-                    }
-                }
+                q.finish_steers(run, answered);
                 Ok(())
             })
         {
@@ -522,6 +554,111 @@ mod tests {
                 .id,
             "third"
         );
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn steering_leaves_the_queue_at_handoff_not_at_run_end() -> Result<()> {
+        use rig_agent::agent::{AgentBuilder, MultiTurnStreamItem};
+        use rig_core::completion::Usage;
+        use rig_core::message::ToolName;
+        use rig_core::test_utils::{MockCompletionModel, MockStreamEvent};
+        use rig_core::tool::{DynamicTool, ToolOutput};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!(
+            "hey-outbox-test-{}",
+            getrandom::u64().expect("test directory nonce")
+        ));
+        let path = dir.join("outbox.json");
+        let thread: SessionId = "20261216-061207708".parse().expect("test thread ID");
+        let store = Arc::new(Mutex::new(Outbox::open(path.clone())?));
+        let run = Arc::new(
+            super::super::Run::new("start".into(), "test/model".into(), 0, || {}).with_outbox(
+                RunSteers {
+                    store: store.clone(),
+                    thread: thread.clone(),
+                },
+            ),
+        );
+        let queue = |id: &str| {
+            run.queue_steer(
+                id.into(),
+                Steer {
+                    prompt: "same text".into(),
+                    attachments: vec![],
+                },
+                crate::steer::Steering {
+                    prompt: "same text".into(),
+                    context: None,
+                    outbox_id: None,
+                },
+            )
+        };
+        assert!(queue("first")?);
+        let model = MockCompletionModel::from_stream_turns([
+            vec![
+                MockStreamEvent::tool_call("1", "note", json!({})),
+                MockStreamEvent::final_response(Usage::default()),
+            ],
+            vec![
+                MockStreamEvent::text("Done."),
+                MockStreamEvent::final_response(Usage::default()),
+            ],
+        ]);
+        let note = DynamicTool::new(
+            ToolName::new("note").unwrap(),
+            "",
+            json!({ "type": "object" }),
+            |_| Box::pin(async { Ok(ToolOutput::text("noted")) }),
+        );
+        let agent = AgentBuilder::new(model)
+            .dynamic_tools(vec![note])
+            .default_max_turns(5)
+            .add_hook(crate::steer::Delivery(run.clone()))
+            .build();
+        let mut stream = agent.prompt("start").stream();
+        let mut steps = super::super::run::Steps::default();
+        while let Some(item) = stream.next().await {
+            let item = item.expect("mock reply streams");
+            if matches!(item, MultiTurnStreamItem::ToolResult { .. }) {
+                assert_eq!(
+                    lock(&store).get(&thread).items[0].delivery,
+                    Delivery::Claimed
+                );
+                assert!(queue("second")?);
+                assert!(steps.events(&run, item).iter().any(|event| {
+                    matches!(event, Event::Steered { prompt } if prompt == "same text")
+                }));
+                break;
+            }
+        }
+        let view = lock(&store).view(&thread);
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].id, "second");
+        assert_eq!(view.items[0].state, Delivery::Pending);
+        while let Some(item) = stream.next().await {
+            item.expect("mock reply finishes");
+        }
+        let waiting = run.last_steers();
+        assert_eq!(lock(&store).view(&thread).items[0].state, Delivery::Claimed);
+        run.show_prompt_steers(&waiting);
+        assert!(lock(&store).view(&thread).items.is_empty());
+
+        let recovered = Outbox::open(path.clone())?.view(&thread);
+        assert_eq!(recovered.items.len(), 2);
+        assert!(
+            recovered
+                .items
+                .iter()
+                .all(|row| row.state == Delivery::NeedsReview)
+        );
+        lock(&store).change(&thread, |q| {
+            q.finish_steers(run.id().0, true);
+            Ok(())
+        })?;
+        assert!(Outbox::open(path)?.view(&thread).items.is_empty());
         fs::remove_dir_all(dir)?;
         Ok(())
     }

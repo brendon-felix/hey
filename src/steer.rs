@@ -136,24 +136,25 @@ pub struct Delivery(pub Arc<Run>);
 
 impl AgentHook for Delivery {
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
-        let Some(result) = event.tool_result() else {
+        let (Some(result), Some(call)) = (event.tool_result(), event.call_id) else {
             return OutcomeAction::proceed();
         };
         let waiting = self.0.take_steers();
         if waiting.is_empty() {
             return OutcomeAction::proceed();
         }
+        let ids = waiting.iter().filter_map(|s| s.outbox_id.clone()).collect();
         let added = waiting
             .into_iter()
-            .flat_map(|steering| steering.texts(|prompt: String| block(&prompt)));
-        let content = result
-            .output()
-            .as_content()
-            .iter()
-            .cloned()
-            .chain(added.map(ToolResultContent::text));
+            .flat_map(|steering| steering.texts(|prompt: String| block(&prompt)))
+            .map(ToolResultContent::text)
+            .collect::<Vec<_>>();
+        let content = result.output().as_content().iter().chain(&added).cloned();
         match ToolOutput::content(content.collect()) {
-            Ok(output) => OutcomeAction::rewrite_tool_output(&event, output),
+            Ok(output) => {
+                self.0.track_tool_steers(call.clone(), added, ids);
+                OutcomeAction::rewrite_tool_output(&event, output)
+            }
             Err(_) => OutcomeAction::proceed(),
         }
     }

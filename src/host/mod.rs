@@ -2035,11 +2035,7 @@ impl Host {
                 if !run.begin_edit_sensitive_work() {
                     return Ending::Interrupted;
                 }
-                for steering in &waiting {
-                    run.emit(Event::Steered {
-                        prompt: steering.prompt.clone(),
-                    });
-                }
+                run.show_prompt_steers(&waiting);
                 message = steer::message(waiting);
                 continue;
             }
@@ -2219,6 +2215,9 @@ impl Host {
         thinking: Option<Thinking>,
         attempts: &mut Attempts,
     ) -> Result<(), Box<PromptError>> {
+        // Rewrites that never produced a committed result in the previous
+        // attempt must not acknowledge anything in this one.
+        run.clear_tool_steers();
         let runner = agent
             .prompt(message)
             .conversation(id.as_str())
@@ -2235,7 +2234,7 @@ impl Host {
                 attempts.reset();
             }
             steps
-                .events(item)
+                .events(run, item)
                 .into_iter()
                 .for_each(|event| run.emit(event));
         }
