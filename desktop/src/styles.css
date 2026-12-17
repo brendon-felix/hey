@@ -229,6 +229,8 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .transcript-scroll:focus-visible { outline:1px solid var(--ring); outline-offset:-2px; }
 .composer-bar { display:flex; gap:6px; align-items:center; }
 .composer-spacer { flex:1; }
+.vim-mode-badge { align-self:center; flex:none; padding:2px 7px; border-radius:999px; background:var(--inset); color:var(--muted); font-size:11px; line-height:16px; white-space:nowrap; }
+.dialog-buttons .vim-mode-badge { margin-inline-end:auto; }
 .model-button,.mode-badge { border-radius:999px; padding:5px 8px; color:var(--muted); display:flex; align-items:center; gap:6px; min-width:0; white-space:nowrap; }
 .model-button:hover,.mode-badge:hover { background:var(--hover); }
 .model-button span { max-width:175px; overflow:hidden; text-overflow:ellipsis; }

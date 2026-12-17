@@ -395,6 +395,36 @@ test('render rich content, fall back to source, and only request remote images o
   expect(requests).toBe(1);
 });
 
+test('Vim mode badges share existing controls without a permanent editor panel', async ({ page }) => {
+  const badge = page.locator('.composer-bar').getByRole('status', { name: 'Vim mode' });
+  const panel = page.locator('.composer .cm-vim-panel');
+  await expect(badge).toHaveText('Insert');
+  await expect(panel).toHaveCount(0);
+  await page.keyboard.type('a draft');
+  await page.keyboard.press('Escape');
+  await expect(badge).toHaveText('Normal');
+  await page.keyboard.press('v');
+  await expect(badge).toHaveText('Visual');
+  await expect(panel).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(':');
+  await expect(panel.locator('input')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'Message to Hey' })).toHaveText('a draft');
+
+  await page.evaluate(() => (window as any).heyDesktopEvent('commands'));
+  const commands = page.getByRole('dialog', { name: 'Commands' });
+  await commands.getByRole('textbox', { name: 'Filter commands' }).fill('/goal');
+  await commands.getByRole('button', { name: /\/goal/ }).click();
+  const goal = page.getByRole('dialog', { name: 'Conversation goal' });
+  const goalBadge = goal.locator('.dialog-buttons').getByRole('status', { name: 'Vim mode' });
+  await expect(goalBadge).toHaveText('Normal');
+  await expect(goal.locator('.cm-vim-panel')).toHaveCount(0);
+  await goal.getByRole('textbox', { name: 'Conversation goal' }).press('i');
+  await expect(goalBadge).toHaveText('Insert');
+});
+
 test('Insert mode uses a visible native caret in light and dark themes', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   await expect(editor).toHaveAttribute('contenteditable', 'true');

@@ -104,6 +104,7 @@ function App() {
   const sidebarView = useRef<HTMLElement>(null);
   const mainPane = useRef<HTMLElement>(null);
   const vimComposer = useRef<VimHandle>(null);
+  const [composerMode, setComposerMode] = useState('normal');
   const [railWidth, setRailWidth] = useState(() => clampRail(Number(stored('rail-width')) || defaultRailWidth));
   const [resizingRail, setResizingRail] = useState(false);
   useEffect(() => { store('rail-width', String(railWidth)); }, [railWidth]);
@@ -729,7 +730,7 @@ function App() {
 
   const composer = <div className={`composer glass ${drag ? 'drop-active' : ''}`} onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); void addFiles(event.dataTransfer.files); }}>
     {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: draft.files.filter((_, n) => n !== i) })} />)}</div>}
-    {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onPickerKey={mentionKeydown} picker={picker} />
+    {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onModeChange={setComposerMode} onPickerKey={mentionKeydown} picker={picker} />
       : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => { updateDraft({ text: event.target.value }); setMentionCursor(event.target.selectionStart); }} onSelect={event => setMentionCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionStart : null)} onBlur={() => setMentionCursor(null)} aria-autocomplete="list" aria-controls={picker?.id} aria-activedescendant={picker?.selectedId} onKeyDown={handleInput} onPaste={event => {
         if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
       }} />}
@@ -756,6 +757,7 @@ function App() {
       {goals[key] && <button className="mode-badge" onClick={() => setGoal()} title={goals[key]}>Goal</button>}
       <span className="composer-spacer" />
       {view?.run?.tokens && <small className="context-count" title="Context tokens">{new Intl.NumberFormat(undefined, { notation: 'compact' }).format(view.run.tokens)} tokens</small>}
+      {vimEnabled && <VimModeBadge mode={composerMode} />}
       <button id="composer-send" className={`send ${running && !hasDraft ? 'stop' : ''}`} type="button" disabled={busy || (!running && !hasDraft)} aria-label={running ? hasDraft ? 'Follow-up actions' : 'Stop run' : 'Send message'} title={running ? hasDraft ? 'Queue, steer, or interrupt' : 'Stop run' : 'Send message'} onClick={event => send(event)}><QueueIcon sending={busy} running={running} hasDraft={hasDraft} /></button>
     </div>
     {mentionOpen && <div className="mention-picker frosted"><div className="mention-heading">Mention or attach <span>↑ ↓ · Enter</span></div>
@@ -865,13 +867,18 @@ function App() {
   </div>;
 }
 
+function VimModeBadge({ mode }: { mode: string }) {
+  return <span className="vim-mode-badge" role="status" aria-label="Vim mode" title="Vim mode">{mode[0].toUpperCase() + mode.slice(1)}</span>;
+}
+
 function EditSheet({ sheet, busy, submit, close, vimEnabled }: { sheet: Extract<Sheet, { type: 'text' | 'confirm' }>; busy: boolean; submit: (value: string) => void; close: () => void; vimEnabled: boolean }) {
   const [value, setValue] = useState(sheet.type === 'text' ? sheet.initial ?? '' : '');
+  const [vimMode, setVimMode] = useState('normal');
   const onSubmit = (event: FormEvent) => { event.preventDefault(); submit(value); };
   return <form className="form" onSubmit={onSubmit}>
     {sheet.help && <p className="muted">{sheet.help}</p>}
-    {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} /> : <textarea autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
-    <div className="dialog-buttons"><button type="button" className="pill" onClick={close}>Cancel</button><button type="submit" className={`pill ${sheet.type === 'confirm' && sheet.danger ? 'destructive' : 'primary'}`} disabled={busy}>{sheet.type === 'confirm' ? sheet.label : 'Save'}</button></div>
+    {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} onModeChange={setVimMode} /> : <textarea autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
+    <div className="dialog-buttons">{vimEnabled && sheet.type === 'text' && sheet.multiline && <VimModeBadge mode={vimMode} />}<button type="button" className="pill" onClick={close}>Cancel</button><button type="submit" className={`pill ${sheet.type === 'confirm' && sheet.danger ? 'destructive' : 'primary'}`} disabled={busy}>{sheet.type === 'confirm' ? sheet.label : 'Save'}</button></div>
   </form>;
 }
 

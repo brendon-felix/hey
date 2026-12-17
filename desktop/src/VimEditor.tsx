@@ -15,6 +15,7 @@ interface Props {
   onFiles?: (files: File[]) => void;
   onLeave?: () => void;
   onCursor?: (position: number | null) => void;
+  onModeChange?: (mode: string) => void;
   onPickerKey?: (event: KeyboardEvent) => boolean;
   picker?: { id: string; selectedId?: string };
   autoFocus?: boolean;
@@ -75,7 +76,8 @@ export function VimEditor(props: Props) {
           return true;
         },
       })),
-      Prec.high(vim({ status: true })),
+      // Keep Vim's transient search/Ex prompts, but not its permanent status row.
+      Prec.high(vim()),
       history(), drawSelection(), keymap.of([...defaultKeymap, ...historyKeymap]),
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ 'aria-label': latest.current.label, 'aria-multiline': 'true', spellcheck: 'true' }),
@@ -86,9 +88,15 @@ export function VimEditor(props: Props) {
       }),
     ] }) });
     view.current = editor;
-    getCM(editor)?.on('vim-mode-change', () => report(editor));
+    const cm = getCM(editor);
+    const modeChanged = () => {
+      latest.current.onModeChange?.(cm?.state.vim?.mode || 'normal');
+      report(editor);
+    };
+    cm?.on('vim-mode-change', modeChanged);
+    modeChanged();
     if (latest.current.autoFocus) editor.focus();
-    return () => { view.current = null; editor.destroy(); };
+    return () => { cm?.off('vim-mode-change', modeChanged); view.current = null; editor.destroy(); };
   }, []);
 
   useLayoutEffect(() => {
