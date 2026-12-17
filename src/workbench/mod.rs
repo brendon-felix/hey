@@ -145,12 +145,22 @@ impl Workbench {
                 .map_err(|error| error.to_string());
         }
         let (args, dirs) = file_scope(&call.tool, args, &self.cwd);
-        for dir in dirs {
-            self.admit(&lending, dir, reporter).await?;
+        let batch = call.tool == crate::move_many::MoveMany::NAME;
+        if batch {
+            crate::move_many::Args::parse(&args).map_err(|error| error.to_string())?;
         }
+        for dir in &dirs {
+            self.admit(&lending, dir.clone(), reporter).await?;
+        }
+        let workspace = Fenced::new(self.access.excluded());
+        let workspace = if batch {
+            workspace.with_admitted(dirs)
+        } else {
+            workspace
+        };
         let (output, live) = mpsc::unbounded_channel::<String>();
         let place = Place::on(
-            Arc::new(Fenced::new(self.access.excluded())),
+            Arc::new(workspace),
             Some(Live::new(move |text: &str| {
                 _ = output.send(text.to_owned())
             })),
@@ -393,6 +403,13 @@ fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
             .map(|file| file["path"].as_str())
             .collect(),
         Move::NAME => vec![field("from"), field("to")],
+        crate::move_many::MoveMany::NAME => args["moves"]
+            .as_array()
+            .filter(|moves| moves.len() <= crate::move_many::MAX_MOVES)
+            .into_iter()
+            .flatten()
+            .flat_map(|pair| [pair["from"].as_str(), pair["to"].as_str()])
+            .collect(),
         Shell::NAME | "bash" | "spawn_process" => vec![field("cwd").or(Some("."))],
         _ => Vec::new(),
     };
@@ -528,6 +545,27 @@ mod tests {
         assert!(error.contains("does not allow `skill`"), "{error}");
     }
 
+    #[tokio::test]
+    async fn batch_cannot_bypass_a_denied_move_permission() {
+        let mut config = Config::default();
+        config
+            .tools
+            .permissions
+            .insert("move".into(), Permission::Deny);
+        let workbench = Workbench::new(&config).unwrap();
+        let call = Call {
+            machine: workbench.machine().to_owned(),
+            tool: "move_many".into(),
+            args: json!({"moves":[{"from":"a","to":"b"}]}).to_string(),
+            agent: None,
+        };
+        let error = workbench
+            .run(&SessionId::new(), &call, &NoQuestions)
+            .await
+            .unwrap_err();
+        assert!(error.contains("does not allow `move`"), "{error}");
+    }
+
     #[test]
     fn calls_ask_for_the_working_directory_or_the_directory_outside_it_they_touch() {
         let root = std::env::temp_dir().join(format!("hey-workbench-{}", std::process::id()));
@@ -585,6 +623,16 @@ mod tests {
                 json!({"files": [{"path": "src/a"}, {"file_path": "../elsewhere/a"}]})
             ),
             [cwd.clone(), root.join("elsewhere")]
+        );
+        assert_eq!(
+            dirs(
+                "move_many",
+                json!({"moves":[
+                    {"source":"src/a", "destination":"../elsewhere/a"},
+                    {"from":"src/b", "to":"../third/b"}
+                ]})
+            ),
+            [cwd.clone(), root.join("elsewhere"), root.join("third")]
         );
         assert!(dirs("fetch", json!({ "url": "https://example.com" })).is_empty());
         std::fs::remove_dir_all(root).unwrap();

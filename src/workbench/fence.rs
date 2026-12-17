@@ -16,18 +16,65 @@ use rig_tools::workspace::{Contents, Excerpt, Listing, Local, Stat, Workspace};
 #[derive(Debug)]
 pub struct Fenced {
     excluded: Vec<PathBuf>,
+    admitted: Option<Vec<PathBuf>>,
 }
 
 impl Fenced {
     pub fn new(excluded: Vec<PathBuf>) -> Self {
-        Self { excluded }
+        Self {
+            excluded,
+            admitted: None,
+        }
+    }
+
+    pub(super) fn with_admitted(mut self, admitted: Vec<PathBuf>) -> Self {
+        self.admitted = Some(admitted);
+        self
+    }
+
+    pub(crate) fn is_symlink(&self, path: &Path) -> io::Result<bool> {
+        self.check(path)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(metadata.is_symlink()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        for path in [from, to] {
+            self.check(path)?;
+            if Local.canonical(path) != path || self.is_symlink(path)? {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "path changed after batch validation",
+                ));
+            }
+        }
+        if !std::fs::symlink_metadata(from)?.is_file() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "source is no longer a regular file",
+            ));
+        }
+        crate::move_many::rename_new(from, to)
     }
 
     fn check(&self, path: &Path) -> io::Result<()> {
-        if self.excluded.is_empty() {
+        if self.excluded.is_empty() && self.admitted.is_none() {
             return Ok(());
         }
         let canonical = Local.canonical(path);
+        if self
+            .admitted
+            .as_ref()
+            .is_some_and(|dirs| !dirs.iter().any(|dir| canonical.starts_with(dir)))
+        {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "path is outside this call's admitted directories",
+            ));
+        }
         match self.fence(&canonical) {
             Some(excluded) => Err(io::Error::new(
                 ErrorKind::PermissionDenied,

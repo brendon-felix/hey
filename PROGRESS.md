@@ -8,7 +8,7 @@
 - [x] Use lossless MCP permission identities, deny impossible gateway routes, and reserve `builtin`.
 - [x] Preserve pending reconnect/restart work across startup failures; admit only the same pending wake.
 - [x] Repack first native-sync task downloads against a verified local base without conflating it with the tracking ref.
-- [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
+- [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents. Live smoke on fermi after the user's deploy: three workers returned reports with nonempty IDs; exact-ID `resume_agent` returned the requested prior commit hash.
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
 - [x] Fix desktop attachment draft races and prevent lossy image steering; unit, build, and Chromium regression tests passed.
@@ -16,7 +16,8 @@
 - [ ] Add multi-image comparison via artifact handles, inline PDF upload and rendering/OCR, and capability-aware media presentation.
 - [x] Add bounded `read_many` using the single-file read policy and checking all requested directories.
 - [x] Advertise object gateway arguments on Copilot Responses while keeping the legacy executor compatible. Verify the outgoing schema in tests; no live provider smoke yet.
-- [ ] Add transactional batch moves, explicit write modes, and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
+- [x] Add bounded transactional `move_many`: validate all pairs before mutation, use atomic no-replace renames, and roll back in reverse order. Verified collisions, rollback interference, client directory scope and permissions, old-client routing, and host undo. Not crash-atomic; requires existing destination directories on the same filesystem.
+- [ ] Add explicit write modes and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
 - [ ] Scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.

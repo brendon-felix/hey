@@ -375,16 +375,23 @@ fn ignored(root: &Path, path: &Path) -> bool {
     false
 }
 
-/// `tool` (`write`, `edit`, `move` or `delete`), keeping the files a call
+/// A file mutation tool, keeping the files a call
 /// names in `turn` before it runs; relative paths start from `base`.
 pub fn files(tool: DynamicTool, turn: Arc<Turn>, base: Option<PathBuf>) -> DynamicTool {
     wrap(tool, move |tool, context, args| {
         let (turn, base) = (turn.clone(), base.clone());
         let args = crate::lenient::normalize(tool.name().as_str(), args);
         Box::pin(async move {
-            for name in ["path", "from", "to"] {
-                if let Some(path) = args.get(name).and_then(Value::as_str) {
+            if tool.name().as_str() == "move_many" {
+                let batch = crate::move_many::Args::parse(&args)?;
+                for path in batch.paths() {
                     turn.keep(&rig_tools::fs::resolve(base.as_deref(), path));
+                }
+            } else {
+                for name in ["path", "from", "to"] {
+                    if let Some(path) = args.get(name).and_then(Value::as_str) {
+                        turn.keep(&rig_tools::fs::resolve(base.as_deref(), path));
+                    }
                 }
             }
             tool.run_with(context, args).await
@@ -530,6 +537,49 @@ mod tests {
         assert!(checkpoints.undo(&id).unwrap().is_some());
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[tokio::test]
+    async fn undo_restores_every_source_and_removes_every_destination_of_a_batch() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("work");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("a"), b"first").unwrap();
+        fs::write(root.join("b"), b"second").unwrap();
+        let checkpoints = Checkpoints::new(&base.path().join("data"), root.clone());
+        let id = SessionId::new();
+        let tool = files(
+            crate::toolbox::dynamic(crate::move_many::MoveMany {
+                workspace: Arc::new(crate::workbench::Fenced::new(Vec::new())),
+                base: Some(root.clone()),
+                confine: false,
+            }),
+            checkpoints.turn(&id),
+            Some(root.clone()),
+        );
+        let mut context = ToolContext::new();
+        tool.run_with(
+            &mut context,
+            serde_json::json!({"moves":[
+                {"source":"a","destination":"first"}, {"from":"b","to":"second"}
+            ]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            context.result::<FilesChanged>().unwrap().unwrap().0.len(),
+            4
+        );
+        assert_eq!(fs::read(root.join("first")).unwrap(), b"first");
+        assert_eq!(fs::read(root.join("second")).unwrap(), b"second");
+        drop(tool);
+        let undone = checkpoints.undo(&id).unwrap().unwrap();
+        assert_eq!((undone.restored.len(), undone.removed.len()), (2, 2));
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"first");
+        assert_eq!(fs::read(root.join("b")).unwrap(), b"second");
+        assert!(!root.join("first").exists() && !root.join("second").exists());
     }
 
     #[tokio::test]

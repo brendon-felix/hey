@@ -204,7 +204,7 @@ threshold = 400000
 [checkpoints]
 # Before each answer changes a file under the working directory, keep it as
 # it was, so `/undo` can put back the files of the latest answer, and of the
-# one before at the next `/undo`. `write`, `edit`, `move` and `delete` keep
+# one before at the next `/undo`. `write`, `edit`, `move`, `move_many` and `delete` keep
 # the files they name; `shell` finds what a command changed from a snapshot
 # just before and after it (skipped in a tree of more than 20,000 files
 # outside git), and reports it. Files git ignores, files over 16 MiB and
@@ -263,7 +263,7 @@ result_bytes = 16384
 # Stock hey discovers all MCP tools and less common built-ins on demand.
 # The old defer_mcp_above option is accepted but no longer has an effect.
 
-# Rules by tool. Built-in tools: read, list, search, write, edit, move, delete,
+# Rules by tool. Built-in tools: read, list, search, write, edit, move (also move_many), delete,
 # shell, spawn_process, process_output, process_list, process_kill, skill,
 # fetch, web_search, image_search, download, spawn_agents, resume_agent, compact, todo, ask_user, exit_plan,
 # tool_search, mcp_call, mcp_resources, mcp_read_resource, clipboard, threads,

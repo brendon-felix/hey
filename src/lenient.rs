@@ -57,6 +57,13 @@ pub fn normalize(name: &str, mut args: Value) -> Value {
             }
         }
         "move" => relocate(object),
+        "move_many" => {
+            if let Some(moves) = object.get_mut("moves").and_then(Value::as_array_mut) {
+                for pair in moves.iter_mut().filter_map(Value::as_object_mut) {
+                    relocate(pair);
+                }
+            }
+        }
         "fetch" => {
             // Claude Code's WebFetch takes a prompt to run over the page.
             object.remove("prompt");

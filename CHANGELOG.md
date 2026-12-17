@@ -18,6 +18,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Read excerpts from up to eight files in one call with `read_many`, using the same permission and directory checks as `read`.
 - Extract bounded, page-labeled text from local PDFs with `read_pdf` and Poppler on the machine that has the file.
 - Accept ordinary JSON objects for gateway arguments on Copilot Responses, with a legacy string fallback elsewhere.
+- Move up to 32 files with `move_many`, which checks the whole batch, refuses overwrites, and rolls back earlier moves on failure. It uses the `move` permission and supports host undo.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

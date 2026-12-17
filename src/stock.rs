@@ -172,7 +172,7 @@ fn builtin_candidates(
             continue;
         }
         if matches!(routes.target_of(name, "{}"), Ok(Target::Client(_)))
-            || permissions.get(name) == Permission::Deny
+            || permissions.get(crate::toolbox::canonical(name)) == Permission::Deny
         {
             continue;
         }

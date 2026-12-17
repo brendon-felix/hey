@@ -17,7 +17,6 @@ use rig_core::message::ToolName;
 use rig_core::serve::adapters::ToolAdapter;
 use rig_core::tool::{DynamicTool, Tool, ToolErrorKind, ToolExecutionError};
 use rig_tools::process::Launcher;
-use rig_tools::workspace::Workspace;
 use rig_tools::{Delete, Edit, List, Live, Move, Read, Search, Seen, Shell, Write};
 use tokio::sync::watch;
 
@@ -25,6 +24,7 @@ use crate::agent;
 use crate::config::{self, Config};
 use crate::lenient;
 use crate::mcp::{self, deferred, deferred::Deferred};
+use crate::move_many::MoveMany;
 use crate::pdf::ReadPdf;
 use crate::permissions::{Later, Origin, Permission, Permissions};
 use crate::processes::{ProcessKill, ProcessList, ProcessOutput, SpawnProcess};
@@ -33,10 +33,11 @@ use crate::read_many::ReadMany;
 use crate::render;
 use crate::table::Table;
 use crate::web::{Download, Web};
+use crate::workbench::Fenced;
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
-pub const BUILTIN: [&str; 17] = [
+pub const BUILTIN: [&str; 18] = [
     Read::NAME,
     ReadMany::NAME,
     ReadPdf::NAME,
@@ -45,6 +46,7 @@ pub const BUILTIN: [&str; 17] = [
     Write::NAME,
     Edit::NAME,
     Move::NAME,
+    MoveMany::NAME,
     Delete::NAME,
     Shell::NAME,
     SpawnProcess::NAME,
@@ -233,7 +235,7 @@ fn origins(web: &Web, connected: &Connected, push: bool) -> Vec<(String, Origin)
 
 /// Where the built-in tools work.
 pub struct Place {
-    workspace: Arc<dyn Workspace>,
+    workspace: Arc<Fenced>,
     /// The directory relative paths start from and commands run in; `None`
     /// is this process's working directory.
     base: Option<PathBuf>,
@@ -255,7 +257,7 @@ impl Place {
     }
 
     /// Anywhere `workspace` lets them, from the working directory.
-    pub fn on(workspace: Arc<dyn Workspace>, live: Option<Live>) -> Self {
+    pub fn on(workspace: Arc<Fenced>, live: Option<Live>) -> Self {
         Self {
             workspace,
             base: None,
@@ -433,6 +435,11 @@ impl Toolbox {
                 base: base.clone(),
                 confine,
             }),
+            dynamic(MoveMany {
+                workspace: workspace.clone(),
+                base: base.clone(),
+                confine,
+            }),
             dynamic(Delete {
                 workspace: workspace.clone(),
                 base: base.clone(),
@@ -537,6 +544,7 @@ pub fn canonical(name: &str) -> &str {
     match name {
         ALIAS => Shell::NAME,
         ReadMany::NAME | ReadPdf::NAME => Read::NAME,
+        MoveMany::NAME => Move::NAME,
         _ => name,
     }
 }

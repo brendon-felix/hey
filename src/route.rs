@@ -81,7 +81,7 @@ impl Kit {
             Some(turn) => own
                 .into_iter()
                 .map(|tool| match tool.name().as_str() {
-                    "write" | "edit" | "move" | "delete" => {
+                    "write" | "edit" | "move" | "move_many" | "delete" => {
                         checkpoint::files(tool, turn.clone(), self.directory.clone())
                     }
                     "shell" | "bash" => checkpoint::shell(tool, turn.clone()),
@@ -406,6 +406,7 @@ mod tests {
                 json!({ "type": "object", "properties": { "path": {} } }),
             ),
             dynamic(Found::default().loader()),
+            tool("move_many", json!({"type":"object"})),
             tool(
                 "mcp__x__y",
                 json!({ "type": "object", "properties": { "machine": {} } }),
@@ -424,6 +425,25 @@ mod tests {
 
     fn routes() -> Routes {
         routes_with(&["read", "mcp__nu__run", "mcp__x__y"])
+    }
+
+    #[test]
+    fn batch_moves_require_a_client_that_lends_them() {
+        let old = routes_with(&["move"]);
+        assert!(
+            old.check_gateway_route("move_many", &json!("laptop"))
+                .is_err()
+        );
+        let updated = routes_with(&["move", "move_many"]);
+        assert!(
+            updated
+                .check_gateway_route("move_many", &json!("laptop"))
+                .is_ok()
+        );
+        assert_eq!(
+            updated.target_of("move_many", r#"{"machine":"laptop"}"#),
+            Ok(Target::Client("laptop".into()))
+        );
     }
 
     #[test]

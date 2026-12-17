@@ -32,6 +32,7 @@ mod memory;
 mod mention;
 mod mirror;
 mod models;
+mod move_many;
 mod naming;
 mod notes;
 mod notify;
