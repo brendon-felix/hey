@@ -51,8 +51,11 @@ impl Host {
         skills: &Found,
         model: &Model,
         run: &Run,
+        media: crate::media::Artifacts,
     ) -> Message {
-        let (context, told) = self.context(prompt, attachments, skills, model).await;
+        let (context, told) = self
+            .context(prompt, attachments, skills, model, Some(media))
+            .await;
         told.into_iter().for_each(|event| run.emit(event));
         context.message(prompt)
     }
@@ -66,7 +69,7 @@ impl Host {
             Ok(model) => {
                 let skills = self.skills();
                 let (context, told) = self
-                    .context(&steer.prompt, &steer.attachments, &skills, model)
+                    .context(&steer.prompt, &steer.attachments, &skills, model, None)
                     .await;
                 if context.has_images() {
                     run.emit(Event::Notice {
@@ -106,8 +109,9 @@ impl Host {
         attachments: &[Attachment],
         skills: &Found,
         model: &Model,
+        media: Option<crate::media::Artifacts>,
     ) -> (Context, Vec<Event>) {
-        let mut context = Context::default();
+        let mut context = Context::with_media(media);
         let mut told = Vec::new();
         for attachment in attachments {
             told.push(Event::Attached {

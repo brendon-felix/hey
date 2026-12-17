@@ -252,6 +252,13 @@ gets your message as typed, followed by what it mentions. A mention that names n
 `@property`, is sent as plain text. Mentions are highlighted once they name something, and
 work in one-shot messages too: `hey review @src/main.rs`.
 
+When images fit the inline budget, attachments and tool results get media handles. The agent can
+call `compare_images` with two to eight handles to see the selected snapshots together, or pass
+only the necessary handles in `spawn_agents` or `resume_agent`. A handle cannot read a different
+file or open a URL. Handles are cached in the host process for their conversation and can expire
+on eviction, edit, rewind, or restart. Known text-only models receive an omission notice instead
+of image bytes; choose a vision model for visual comparison.
+
 ### Keys
 
 | Keys | Action |

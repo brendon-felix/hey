@@ -13,6 +13,7 @@ use rig_core::wire::{Body, Encoded, Mode, Operation, Wire};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::compaction::IMAGE_BYTES;
 
 fn fixture_workspace() -> Workspace {
     let mut workspace = Workspace::new("Workspace: /fixture".into());

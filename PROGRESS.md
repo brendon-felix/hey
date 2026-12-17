@@ -10,11 +10,13 @@
 - [x] Repack first native-sync task downloads against a verified local base without conflating it with the tracking ref.
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents. Live smoke on fermi after the user's deploy: three workers returned reports with nonempty IDs; exact-ID `resume_agent` returned the requested prior commit hash.
 - [x] Save subagent task reports independently of conversation compaction and host restart. `spawn_agents` and `resume_agent` wait by default; `wait: false` returns task IDs for `join_agents`. Unfinished work is interrupted at parent turn end or restart, never replayed. Regressions cover waiting, storage failure, and report recovery.
-- [ ] Pass selected artifact references to subagents (media worktree). Smoke-test durable reports and join handles with a real model after deliberate deployment.
+- [x] Share selected image artifact references when launching or resuming a subagent; unselected media stays in the parent conversation.
+- [ ] Smoke-test selected media, durable reports, and join handles with a real model after deliberate deployment.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
 - [x] Fix desktop attachment draft races and prevent lossy image steering; unit, build, and Chromium regression tests passed.
 - [x] Add bounded page-by-page text extraction for existing local PDFs via `read_pdf` and Poppler.
-- [ ] Add multi-image comparison via artifact handles, inline PDF upload and rendering/OCR, and capability-aware media presentation.
+- [x] Compare selected images from attachments and admitted tool results via scoped, bounded artifact handles. Present images according to model and adapter capability without altering saved history.
+- [ ] Add inline PDF upload and rendering/OCR.
 - [x] Add bounded `read_many` using the single-file read policy and checking all requested directories.
 - [x] Advertise object gateway arguments on Copilot Responses while keeping the legacy executor compatible. Verify the outgoing schema in tests; no live provider smoke yet.
 - [x] Add bounded transactional `move_many`: validate all pairs before mutation, use atomic no-replace renames, and roll back in reverse order. Verified collisions, rollback interference, client directory scope and permissions, old-client routing, and host undo. Not crash-atomic; requires existing destination directories on the same filesystem.

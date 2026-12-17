@@ -70,6 +70,7 @@ impl Conf {
             projects::TOOL,
             wake::TOOL,
             crate::results::CONTINUE,
+            crate::media::COMPARE,
         ]
         .into_iter()
         .chain(control::names())

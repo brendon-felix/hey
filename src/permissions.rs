@@ -36,6 +36,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
     // Looking up deferred tools only reads their descriptions.
     let tools = [
         "read",
+        crate::media::COMPARE,
         "list",
         "search",
         "process_output",
@@ -71,6 +72,7 @@ const PLANNING: &[&str] = &[
     "read",
     "read_many",
     "read_pdf",
+    crate::media::COMPARE,
     "list",
     "search",
     "process_output",

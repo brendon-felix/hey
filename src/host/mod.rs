@@ -587,6 +587,11 @@ impl Host {
                 .map_err(ThreadError::Other)?;
         }
         self.sessions.rewind(id, keep).map_err(ThreadError::Other)?;
+        if keep < held
+            && let Some(team) = self.crew.find(id)
+        {
+            team.artifacts.clear();
+        }
         self.publish(&threads);
         Ok(())
     }
@@ -646,6 +651,9 @@ impl Host {
                 }
                 self.memory_history.forget(std::slice::from_ref(id))?;
                 self.sessions.rewind(id, at)?;
+                if let Some(team) = self.crew.find(id) {
+                    team.artifacts.clear();
+                }
                 if let Some(thread) = threads.get_mut(id) {
                     thread.context = None;
                     thread.ended = None;
@@ -1571,6 +1579,11 @@ impl Host {
                 surface: request.surface,
             }));
         }
+        let artifacts = self.crew.team(id).artifacts.clone();
+        tools.push(dynamic(crate::media::Compare(
+            artifacts.clone(),
+            crate::media::vision(model),
+        )));
         let workspace = current.and_then(|project| {
             self.projects
                 .note(&project.name, &self.name, &project.machine)
@@ -1655,6 +1668,7 @@ impl Host {
                 .memory(self.sessions.store())
                 .tool(results.reader())
                 .add_hook(results)
+                .add_hook(artifacts)
                 .add_hook(run.record().clone())
                 .add_hook(Delivery(run.clone()))
                 .add_hook(compaction::Hook(compaction.clone(), preamble_tokens))
@@ -1953,6 +1967,9 @@ impl Host {
             let result = self.sessions.rewind(id, run.history());
             if result.is_ok() {
                 self.wakes.forget(id);
+                if let Some(team) = self.crew.find(id) {
+                    team.artifacts.clear();
+                }
             }
             (done, result)
         });
@@ -2092,7 +2109,14 @@ impl Host {
             added.extend(verdict.context());
         }
         let mut message = self
-            .message(&prompt, &attachments, skills, model, run)
+            .message(
+                &prompt,
+                &attachments,
+                skills,
+                model,
+                run,
+                self.crew.team(id).artifacts.clone(),
+            )
             .await;
         if let Message::User { content } = &mut message {
             content.extend(added.into_iter().map(UserContent::text));

@@ -13,7 +13,7 @@ use rig_core::message::{Message, UserContent};
 use rig_memory::{HeuristicTokenCounter, estimate_tokens};
 
 use crate::agent::Model;
-use crate::compaction::{IMAGE_BYTES, KEEP_IMAGES, evict_images};
+use crate::media;
 use crate::notes::Notes;
 
 // A ceiling on canonical JSON, not a guarantee about a provider's HTTP body.
@@ -62,6 +62,8 @@ pub struct Present {
     model: String,
     input_limit: Option<u64>,
     window: Option<u64>,
+    vision: bool,
+    ollama: bool,
 }
 
 impl Present {
@@ -76,6 +78,8 @@ impl Present {
                 .as_ref()
                 .and_then(|spec| spec.input_limit())
                 .map(u64::from),
+            vision: media::vision(model),
+            ollama: media::ollama(model),
             window: spec.and_then(|spec| spec.context_window).map(u64::from),
         }
     }
@@ -105,6 +109,7 @@ impl AgentHook for Present {
             &self.turn,
             self.notes.planning(),
         );
+        media::shape(&mut request.chat_history, self.vision, self.ollama);
         let budget = self.input_budget(request.max_tokens);
         let (bytes, tokens) = match measure(&request) {
             Ok(size) => size,
@@ -157,12 +162,6 @@ impl AgentHook for Present {
 
 fn present(request: &mut CompletionRequest, workspace: &Workspace, turn: &str, planning: bool) {
     request.documents.splice(..0, workspace.0.iter().cloned());
-    // The effect holds the real provider request, including the last user
-    // prompt and the newest tool results. The earlier history-only patch
-    // couldn't actually replace images on the latest message.
-    if let Some(messages) = evict_images(&request.chat_history, KEEP_IMAGES, IMAGE_BYTES) {
-        request.chat_history = messages;
-    }
     if request.system_instructions().is_some()
         && !request.cache_points.contains(&CachePoint::System)
     {

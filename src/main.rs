@@ -29,6 +29,7 @@ mod lenient;
 mod local_worker;
 mod log;
 mod mcp;
+mod media;
 mod memory;
 mod mention;
 mod mirror;

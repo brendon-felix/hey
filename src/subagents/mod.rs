@@ -99,6 +99,7 @@ impl Settings {
 /// A conversation's subagents.
 pub struct Team {
     tasks: tasks::Tasks,
+    pub(crate) artifacts: crate::media::Artifacts,
     /// Their conversations, for follow-ups.
     store: MemoryStore,
     seen: Mutex<HashMap<AgentId, Seen>>,
@@ -127,6 +128,7 @@ pub struct Turn<'a> {
     pub agent: &'a AgentId,
     pub label: &'a str,
     pub message: &'a str,
+    pub selected: &'a [crate::media::Entry],
     /// Use the parent run's permissions, not those of an earlier workspace.
     pub permissions: &'a Arc<Permissions>,
     pub workspace: Option<&'a str>,
@@ -212,7 +214,7 @@ impl Crew {
             .map_err(|error| format!("{error:#}"))?;
         let agent = self.agent(team, kit, &turn, &model, reporter);
         let runner = agent
-            .prompt(turn.message.to_owned())
+            .prompt(crate::media::prompt(turn.message, turn.selected))
             .conversation(turn.agent.as_str())
             .tool_concurrency(gate::CONCURRENCY);
         let runner = match turn.kind.and_then(|kind| kind.thinking).or(turn.thinking) {
@@ -335,6 +337,10 @@ impl Crew {
             .default_max_turns(settings.max_turns)
             .add_hook(crate::budget::Budget::new(settings.max_turns, None))
             .add_hook(crate::recovery::Recovery)
+            .add_hook(crate::media::Present(
+                crate::media::vision(model),
+                crate::media::ollama(model),
+            ))
             .memory(team.store.clone())
             .tool(results.reader())
             .add_hook(results);
@@ -349,6 +355,7 @@ impl Team {
     fn new(path: PathBuf) -> Self {
         Self {
             tasks: tasks::Tasks::open(path),
+            artifacts: crate::media::Artifacts::default(),
             store: MemoryStore::default(),
             seen: Mutex::default(),
             kinds: Mutex::default(),

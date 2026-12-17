@@ -276,9 +276,7 @@ pub(crate) fn evict_images(
     let mut kept = HashSet::new();
     let mut total = 0usize;
     let mut count = 0usize;
-    let mut changed = false;
-    let mut out: Vec<Arc<Message>> = messages.to_vec();
-    let mut hidden = |image: &Image| -> Option<Text> {
+    replace_images(messages, |image| {
         let id = image_id(image);
         if id.is_some_and(|id| kept.contains(&id)) {
             return Some(Text::from(
@@ -295,7 +293,16 @@ pub(crate) fn evict_images(
         count += 1;
         total += size;
         None
-    };
+    })
+}
+
+/// Patch images in user inputs and tool results, preserving their envelopes.
+pub(crate) fn replace_images(
+    messages: &[Arc<Message>],
+    mut hidden: impl FnMut(&Image) -> Option<Text>,
+) -> Option<Vec<Arc<Message>>> {
+    let mut changed = false;
+    let mut out = messages.to_vec();
     for message in out.iter_mut().rev() {
         let Message::User { content } = &**message else {
             continue;

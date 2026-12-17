@@ -31,6 +31,7 @@ time.
 - A subagent does not see this conversation. Give each a self-contained message with all the \
 context it needs (paths, the machine they are on, requirements, constraints) and say what to \
 report.
+- Pass `artifacts` with only the media handles this worker needs. No other media is forwarded.
 - Delegate concrete, well-scoped tasks that materially advance the main task, not what one or two \
 tool calls would do.
 - Put independent tasks in one call so they run in parallel. Give agents that edit files disjoint \
@@ -84,6 +85,10 @@ pub struct TaskArgs {
     /// follow-up needs only the new message.
     #[serde(alias = "prompt")]
     pub message: String,
+    /// Media handles to share with this agent, in order (at most eight).
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub artifacts: Vec<String>,
     /// The id of an agent from an earlier call, to continue its conversation; leave it out
     /// to start a new agent. Null or blank also starts a new agent.
     #[serde(default, deserialize_with = "nonblank_agent")]
@@ -151,6 +156,10 @@ pub struct ResumeArgs {
     /// Wait for the report (default true). False returns a new task ID to join.
     #[serde(default = "wait_by_default")]
     pub wait: bool,
+    /// Additional media handles to share with this agent, in order (at most eight).
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    pub artifacts: Vec<String>,
 }
 
 impl Tool for Resume {
@@ -191,6 +200,7 @@ impl Tool for Resume {
                 vec![TaskArgs {
                     label: info.label,
                     message: args.message,
+                    artifacts: args.artifacts,
                     agent: Some(agent.0),
                     kind: None,
                 }],
@@ -297,13 +307,13 @@ impl Spawn {
                 None => (AgentId::new(), self.kind(task.kind.as_deref())),
             };
             reports.push(Report::new(agent, task.label).map_err(storage_error)?);
-            jobs.push((task.message, kind));
+            jobs.push((task.message, kind, task.artifacts));
         }
         self.team
             .tasks
             .register(&reports, &follow_ups)
             .map_err(storage_error)?;
-        for (report, (message, kind)) in reports.iter().cloned().zip(jobs) {
+        for (report, (message, kind, handles)) in reports.iter().cloned().zip(jobs) {
             let kind = match kind {
                 Ok(kind) => kind,
                 Err(error) => {
@@ -323,7 +333,11 @@ impl Spawn {
                 self.kit.run.clone(),
                 self.team.clone(),
                 report,
-                async move { spawn.work(&agent, &label, &message, kind.as_ref()).await },
+                async move {
+                    spawn
+                        .work(&agent, &label, &message, kind.as_ref(), &handles)
+                        .await
+                },
             );
         }
         let ids = reports
@@ -362,7 +376,13 @@ impl Spawn {
         label: &str,
         message: &str,
         kind: Option<&Kind>,
+        handles: &[String],
     ) -> Result<String, String> {
+        let mut selected = self
+            .team
+            .artifacts
+            .select(handles)
+            .map_err(|error| error.message().to_owned())?;
         let chosen = self
             .notes
             .as_ref()
@@ -377,6 +397,7 @@ impl Spawn {
                 agent,
                 label,
                 message: &message,
+                selected: &selected,
                 permissions: &self.permissions,
                 workspace: self.workspace.as_deref(),
                 model: &model,
@@ -397,6 +418,7 @@ impl Spawn {
                     blocked += 1;
                     message = reason;
                     self.team.begin(agent, label, &message);
+                    selected.clear();
                 }
                 _ => return result,
             }

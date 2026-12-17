@@ -22,22 +22,42 @@ pub struct Context {
     files: Vec<String>,
     directories: Vec<String>,
     threads: Vec<String>,
+    image_labels: Vec<String>,
     /// Images, which follow the text as images.
     images: Vec<UserContent>,
+    media: Option<crate::media::Artifacts>,
 }
 
 impl Context {
+    pub fn with_media(media: Option<crate::media::Artifacts>) -> Self {
+        Self {
+            media,
+            ..Self::default()
+        }
+    }
+
     pub fn attach(&mut self, attachment: &Attachment) {
         match attachment {
             Attachment::File { path, text } => self.files.push(code_block(path, text)),
             Attachment::Image {
-                media_type, data, ..
+                path,
+                media_type,
+                data,
             } => {
-                self.images.push(UserContent::image_base64(
-                    data.clone(),
-                    media_type.clone(),
-                    None,
-                ));
+                let content = UserContent::image_base64(data.clone(), media_type.clone(), None);
+                if let UserContent::Image(image) = &content
+                    && let Some(entry) = self
+                        .media
+                        .as_ref()
+                        .and_then(|store| store.image(image, path))
+                {
+                    self.image_labels.push(format!(
+                        "Attached image {}: {}",
+                        self.images.len() + 1,
+                        entry.label()
+                    ));
+                }
+                self.images.push(content);
             }
             Attachment::Directory {
                 path,
@@ -88,6 +108,7 @@ impl Context {
             ("files", self.files),
             ("directories", self.directories),
             ("threads", self.threads),
+            ("images", self.image_labels),
         ]
         .into_iter()
         .filter(|(_, items)| !items.is_empty())
