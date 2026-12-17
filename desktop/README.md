@@ -59,8 +59,9 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
 - On macOS, **⌘W** closes the window without quitting or discarding drafts;
   click Hey in the Dock to bring it back. **⌘M** minimizes, **⌘H** hides the
   app, and **Ctrl+⌘F** toggles full screen. On Windows and Linux, use
-  **Alt+F4** to close and **F11** for full screen. **⌘/Ctrl+Q** quits;
-  actions that would discard an unsent draft ask for confirmation.
+  **Alt+F4** to close and **F11** for full screen. **⌘/Ctrl+Q** quits.
+  Hey only asks for confirmation if closing would discard local work, such as
+  an unsent draft or unsaved edit. Messages already queued on the host are safe.
 - Conversations open at the latest messages. Scroll up to load earlier history
   automatically without losing your place.
 - Right-click a conversation or use its **…** button to rename, pin, assign a

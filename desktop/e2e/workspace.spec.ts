@@ -413,7 +413,7 @@ test('Mac shortcuts open, navigate, move focus, and control the single window', 
 });
 
 test('native quit skips confirmation for an unchanged edit', async ({ page }) => {
-  await page.getByRole('button', { name: 'Actions for Beta notes' }).click();
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Rename…' }).click();
   const edit = page.getByRole('textbox', { name: 'Rename conversation' });
   await expect(edit).toHaveValue('Beta notes');
@@ -438,6 +438,31 @@ test('native quit skips confirmation with host-queued messages and a running rep
   await expect(composer).toHaveValue('');
   await page.evaluate(() => (window as any).heyDesktopEvent('quit'));
   expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['quit']);
+});
+
+test('native quit protects an attachment-only draft', async ({ page }) => {
+  await page.locator('input[type="file"]').setInputFiles({ name: 'draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft') });
+  const attachment = page.getByRole('button', { name: 'Remove draft.txt' });
+  await expect(attachment).toBeVisible();
+  const quit = () => page.evaluate(() => (window as any).heyDesktopEvent('quit'));
+  await quit();
+  await page.getByRole('dialog', { name: 'Quit Hey?' }).getByRole('button', { name: 'Cancel' }).click();
+  await attachment.click();
+  await quit();
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['show', 'quit']);
+});
+
+test('native quit only warns about changed connection fields', async ({ page }) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Connection settings' }).click();
+  const token = page.getByLabel('Server token');
+  await token.fill('unsaved-token');
+  const quit = () => page.evaluate(() => (window as any).heyDesktopEvent('quit'));
+  await quit();
+  await page.getByRole('dialog', { name: 'Quit Hey?' }).getByRole('button', { name: 'Cancel' }).click();
+  await token.clear();
+  await quit();
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['show', 'quit']);
 });
 
 test('native quit checks drafts outside the visible conversation and honors cancel', async ({ page }) => {

@@ -70,11 +70,13 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
 
-function ConnectionForm({ connect, connectCli, forget, working, error }: { connect: (url: string, token: string, headers: Record<string, string>) => void; connectCli: () => void; forget: () => void; working: boolean; error: string }) {
-  const [url, setUrl] = useState(stored('origin', defaultUrl));
+function ConnectionForm({ connect, connectCli, forget, working, error, onDirty }: { connect: (url: string, token: string, headers: Record<string, string>) => void; connectCli: () => void; forget: () => void; working: boolean; error: string; onDirty: (dirty: boolean) => void }) {
+  const [initialUrl] = useState(() => stored('origin', defaultUrl));
+  const [url, setUrl] = useState(initialUrl);
   const [token, setToken] = useState('');
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
+  useLayoutEffect(() => { onDirty(url !== initialUrl || !!(token || id || secret)); });
   return <form className="form" onSubmit={event => {
     event.preventDefault();
     const headers: Record<string, string> = {};
@@ -138,6 +140,9 @@ function App() {
     return setting === 'light' || setting === 'dark' ? setting : 'system';
   });
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const dirtySheet = useRef<Sheet | null>(null);
+  const savingEdit = useRef(false);
+  const pendingFiles = useRef(new Set<{ connection: Connection | null }>());
   const [exitRequest, setExitRequest] = useState<'close' | 'quit' | null>(null);
   const desktopAction = useRef<(action: DesktopAction) => void>(() => {});
   const [menu, setMenu] = useState<Popup | null>(null);
@@ -427,6 +432,8 @@ function App() {
   }
   async function addFiles(files: FileList | File[], mention?: Mention) {
     if (!files.length) return;
+    const read = { connection };
+    pendingFiles.current.add(read);
     try {
       const added = await readFiles(files);
       if (connectionRef.current !== connection) return;
@@ -435,7 +442,7 @@ function App() {
       if (mention && currentKey.current === key && current.text === draft.text) replaceComposerMention(mention, '');
     } catch (e) {
       if (connectionRef.current === connection) inform(messageOf(e), true);
-    }
+    } finally { pendingFiles.current.delete(read); }
   }
   function request(prompt: string, files = draft.files, task: Request['task'] = 'answer'): Request {
     return { prompt, attachments: files, model, thinking, system_prompt: systemPrompt.trim() || null, goal: goals[key] || null, task, surface: 'json' };
@@ -670,7 +677,11 @@ function App() {
     }
     if (exitRequest) return;
     if (action === 'close' || action === 'quit') {
-      if (sheet?.type === 'text' || Object.values(draftsRef.current).some(draft => draft.text.length || draft.files.length)) {
+      const hasLocalWork = (sheet !== null && dirtySheet.current === sheet) || savingEdit.current
+        || !!systemPrompt.trim() || !!goals[newDraft]
+        || Object.values(draftsRef.current).some(draft => draft.text.length || draft.files.length)
+        || [...pendingFiles.current].some(read => read.connection === connectionRef.current);
+      if (hasLocalWork) {
         setMenu(null);
         setExitRequest(action);
         windowAction('show');
@@ -789,13 +800,16 @@ function App() {
   }
 
   function renderSheet(sh: Sheet) {
-    if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli', { remember: true })} forget={() => void forgetConnection()} working={connecting} error={connectError} />;
+    const onDirty = (dirty: boolean) => { dirtySheet.current = dirty ? sh : null; };
+    if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli', { remember: true })} forget={() => void forgetConnection()} working={connecting} error={connectError} onDirty={onDirty} />;
     if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
-    if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} submit={(text) => void attempt(async () => {
+    if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} onDirty={onDirty} submit={(text) => void attempt(async () => {
+      savingEdit.current = sh.type === 'text' && text !== (sh.initial ?? '');
       setSheet(null);
       try { if (sh.type === 'text') await sh.apply(text); else await sh.apply(); }
       catch (e) { setSheet(existing => existing ?? sh); throw e; }
+      finally { savingEdit.current = false; }
     })} close={() => setSheet(null)} />;
     if (sh.type === 'keys') return <ShortcutGuide vimEnabled={vimEnabled} />;
     if (sh.type === 'settings') return <div className="form">
@@ -951,7 +965,7 @@ function App() {
     {menu && <Menu popup={menu} close={() => setMenu(null)} vimEnabled={vimEnabled} />}
     {sheet && <Dialog title={sheet.title} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
     {exitRequest && <Dialog title={exitRequest === 'quit' ? 'Quit Hey?' : 'Close Hey?'} close={() => setExitRequest(null)}>
-      <p>Unsent drafts and edits in this window will be lost. Sent and queued messages are kept on the host.</p>
+      <p>Unsaved work in this window will be lost.</p>
       <div className="dialog-buttons"><button type="button" className="pill" data-dialog-autofocus onClick={() => setExitRequest(null)}>Cancel</button>
         <button type="button" className="pill destructive" onClick={() => { setExitRequest(null); windowAction(exitRequest); }}>{exitRequest === 'quit' ? 'Quit Anyway' : 'Close Anyway'}</button></div>
     </Dialog>}
@@ -963,9 +977,11 @@ function VimModeBadge({ mode }: { mode: string }) {
   return <span className="vim-mode-badge" role="status" aria-label="Vim mode" title="Vim mode">{mode[0].toUpperCase() + mode.slice(1)}</span>;
 }
 
-function EditSheet({ sheet, busy, submit, close, vimEnabled }: { sheet: Extract<Sheet, { type: 'text' | 'confirm' }>; busy: boolean; submit: (value: string) => void; close: () => void; vimEnabled: boolean }) {
-  const [value, setValue] = useState(sheet.type === 'text' ? sheet.initial ?? '' : '');
+function EditSheet({ sheet, busy, submit, close, vimEnabled, onDirty }: { sheet: Extract<Sheet, { type: 'text' | 'confirm' }>; busy: boolean; submit: (value: string) => void; close: () => void; vimEnabled: boolean; onDirty: (dirty: boolean) => void }) {
+  const initial = sheet.type === 'text' ? sheet.initial ?? '' : '';
+  const [value, setValue] = useState(initial);
   const [vimMode, setVimMode] = useState('normal');
+  useLayoutEffect(() => { onDirty(sheet.type === 'text' && value !== initial); });
   const onSubmit = (event: FormEvent) => { event.preventDefault(); submit(value); };
   return <form className="form" onSubmit={onSubmit}>
     {sheet.help && <p className="muted">{sheet.help}</p>}
