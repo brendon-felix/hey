@@ -81,7 +81,7 @@ impl Wake {
 /// The wakes waiting, and the machines with a client connected.
 pub struct Wakes {
     dir: Option<PathBuf>,
-    waiting: Mutex<HashMap<SessionId, Wake>>,
+    waiting: Mutex<HashMap<SessionId, Arc<Wake>>>,
     present: Mutex<HashMap<String, usize>>,
 }
 
@@ -104,7 +104,7 @@ impl Wakes {
                 .ok()
                 .and_then(|text| serde_json::from_str::<Wake>(&text).ok());
             if let (Some(id), Some(wake)) = (id, wake) {
-                waiting.insert(id, wake);
+                waiting.insert(id, Arc::new(wake));
             }
         }
         Self {
@@ -120,6 +120,7 @@ impl Wakes {
 
     /// Leaves `wake` for thread `id`, in place of any it had.
     pub fn set(&self, id: &SessionId, wake: Wake) {
+        let mut waiting = self.waiting();
         if let Some(file) = self.file(id) {
             match serde_json::to_vec(&wake) {
                 Ok(json) => {
@@ -130,20 +131,35 @@ impl Wakes {
                 Err(error) => tracing::warn!(%error, "cannot serialize a wake"),
             }
         }
-        self.waiting().insert(id.clone(), wake);
+        waiting.insert(id.clone(), Arc::new(wake));
     }
 
-    /// Takes thread `id`'s wake, if it has one.
-    pub fn take(&self, id: &SessionId) -> Option<Wake> {
-        let wake = self.waiting().remove(id)?;
-        if let Some(file) = self.file(id) {
+    /// A snapshot of the pending wake. Reading it does not consume it.
+    pub fn peek(&self, id: &SessionId) -> Option<Arc<Wake>> {
+        self.waiting().get(id).cloned()
+    }
+
+    /// Consume the wake at admission, but only if it is still the exact one
+    /// the request was made for. A manual run can consume any pending wake.
+    pub fn admit(&self, id: &SessionId, expected: Option<&Arc<Wake>>) -> bool {
+        let mut waiting = self.waiting();
+        if let Some(expected) = expected
+            && !waiting
+                .get(id)
+                .is_some_and(|wake| Arc::ptr_eq(wake, expected))
+        {
+            return false;
+        }
+        if waiting.remove(id).is_some()
+            && let Some(file) = self.file(id)
+        {
             _ = std::fs::remove_file(file);
         }
-        Some(wake)
+        true
     }
 
     pub fn forget(&self, id: &SessionId) {
-        self.take(id);
+        self.admit(id, None);
     }
 
     pub fn pending(&self, id: &SessionId) -> bool {
@@ -173,7 +189,7 @@ impl Wakes {
         self.present().get(machine).is_some_and(|count| *count > 0)
     }
 
-    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Wake>> {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<Wake>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -321,10 +337,29 @@ mod tests {
 
         let again = Wakes::open(Some(dir.clone()));
         assert!(again.pending(&id));
-        assert_eq!(again.take(&id).unwrap().task, "run the tests");
-        assert!(again.take(&id).is_none());
+        let request = again.peek(&id).unwrap();
+        assert_eq!(request.task, "run the tests");
+        assert!(
+            Wakes::open(Some(dir.clone())).pending(&id),
+            "looking up a wake must not consume it before admission"
+        );
+        assert!(again.admit(&id, Some(&request)));
+        assert!(!again.admit(&id, Some(&request)));
         assert!(!Wakes::open(Some(dir.clone())).pending(&id));
         _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stale_request_cannot_consume_a_replacement_wake() {
+        let wakes = Wakes::open(None);
+        let id = SessionId::new();
+        wakes.set(&id, wake("turing"));
+        let first = wakes.peek(&id).unwrap();
+        wakes.set(&id, wake("laptop"));
+        assert!(!wakes.admit(&id, Some(&first)));
+        assert_eq!(wakes.peek(&id).unwrap().machine, "laptop");
+        wakes.forget(&id);
+        assert!(!wakes.pending(&id));
     }
 
     #[test]

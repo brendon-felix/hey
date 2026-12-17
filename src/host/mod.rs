@@ -449,7 +449,7 @@ impl Host {
     /// Starts the runs conversations left for when `machine` was back.
     pub async fn wake(self: &Arc<Self>, machine: &str) {
         for id in self.wakes.waiting_for(machine) {
-            let Some(wake) = self.wakes.take(&id) else {
+            let Some(wake) = self.wakes.peek(&id).filter(|wake| wake.machine == machine) else {
                 continue;
             };
             let Wake {
@@ -457,7 +457,7 @@ impl Host {
                 client,
                 surface,
                 ..
-            } = wake.clone();
+            } = (*wake).clone();
             let request = RunRequest {
                 prompt: wake.prompt(),
                 attachments: Vec::new(),
@@ -468,7 +468,14 @@ impl Host {
                 surface,
             };
             match self
-                .start_as(id.clone(), request, None, ThreadOrigin::Unknown)
+                .start_with_claim(
+                    id.clone(),
+                    request,
+                    None,
+                    ThreadOrigin::Unknown,
+                    None,
+                    Some(&wake),
+                )
                 .await
             {
                 Ok(events) => {
@@ -485,10 +492,8 @@ impl Host {
                 }
                 Err(error) => {
                     tracing::warn!(thread = id.as_str(), %error, "cannot continue as the machine is back");
-                    // Busy: try again at the machine's next connection.
-                    if matches!(error, ThreadError::Busy) {
-                        self.wakes.set(&id, wake);
-                    }
+                    // A request that never reached admission leaves the wake
+                    // pending for the next reconnect or restart.
                 }
             }
         }
@@ -785,7 +790,7 @@ impl Host {
         machine: Option<String>,
         origin: ThreadOrigin,
     ) -> Result<Events, ThreadError> {
-        self.start_with_claim(id, request, machine, origin, None)
+        self.start_with_claim(id, request, machine, origin, None, None)
             .await
     }
 
@@ -796,6 +801,7 @@ impl Host {
         machine: Option<String>,
         origin: ThreadOrigin,
         claimed: Option<&str>,
+        expected_wake: Option<&Arc<Wake>>,
     ) -> Result<Events, ThreadError> {
         let directory = if matches!(self.hosting, Hosting::Background) {
             request
@@ -809,7 +815,7 @@ impl Host {
         };
         agent::in_directory(
             directory,
-            self.start_scoped(id, request, machine, origin, claimed),
+            self.start_scoped(id, request, machine, origin, claimed, expected_wake),
         )
         .await
     }
@@ -821,6 +827,7 @@ impl Host {
         machine: Option<String>,
         origin: ThreadOrigin,
         claimed: Option<&str>,
+        expected_wake: Option<&Arc<Wake>>,
     ) -> Result<Events, ThreadError> {
         // A client on this machine lends tools the host has already.
         if let Some(client) = &mut request.client
@@ -857,8 +864,6 @@ impl Host {
         if !self.outbox_allows_start(&id, claimed) {
             return Err(ThreadError::Busy);
         }
-        // Whoever speaks in the conversation now has taken over from the note.
-        self.wakes.forget(&id);
         // A resumed thread can now be running in another workspace, and
         // instructions can have changed even in the same one.
         thread.instructions = conf
@@ -877,6 +882,13 @@ impl Host {
             self.sessions
                 .record_origin(&id, origin)
                 .map_err(ThreadError::Other)?;
+        }
+        // A stale reconnect request must not run after a newer wake or a
+        // manually started reply. Admission is the first point that consumes it.
+        if !self.wakes.admit(&id, expected_wake) {
+            return Err(ThreadError::Other(anyhow::anyhow!(
+                "this continuation was superseded"
+            )));
         }
         // Whether a tool call waits shows in the activity, as it changes.
         let host = Arc::downgrade(self);

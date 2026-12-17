@@ -6,7 +6,8 @@
 - [x] Canonicalize aliases before tool policy, client directory grants, and undo. Reproduced the grant and undo regressions and verified both fixes.
 - [x] Isolate per-project tool rules and approvals, including for subagents, and refresh workspace instructions at run start.
 - [x] Use lossless MCP permission identities, deny impossible gateway routes, and reserve `builtin`.
-- [ ] Check wake admission and native-sync delta failure cases from the audit.
+- [x] Preserve pending reconnect/restart work across startup failures; admit only the same pending wake.
+- [ ] Fix native-sync delta repacking for the first task download.
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.

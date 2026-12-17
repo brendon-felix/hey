@@ -13,10 +13,12 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Learn personal memories only from user-authored text and keep learning from a bounded recent view when embeddings fail.
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
 - Merge asynchronous desktop attachment picks into the latest draft and keep image drafts out of steering, where images cannot be delivered.
+- Preserve automatic continuation requests until a run is admitted, without letting stale requests consume newer ones.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.
 - Remove follow-ups and steering from the visible queue as soon as the host takes them for delivery, without waiting for the reply to finish.
+- Ask before quitting Hey Desktop only if unsaved local work would be discarded, not for unchanged forms or messages already queued on the host.
 
 - On Android, show terminal-style command output and syntax highlighting for file reads, code search matches, and file change previews. A small bottom-sheet icon marks summaries that open details. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.
 - On Android, show expandable response activity, a dedicated plan review sheet, and distinct thread status colors. Give the connection a second to recover on wake before showing a warning.
