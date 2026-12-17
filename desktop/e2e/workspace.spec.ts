@@ -3,8 +3,11 @@ import { expect, test } from '@playwright/test';
 const run = '18446744073709551615';
 
 test.beforeEach(async ({ page }, testInfo) => {
-  await page.addInitScript(({ runId, vim, failHistory }) => {
-    type Listener = (data: { index: number; message: unknown }) => void;
+  await page.addInitScript(({ runId, vim, failHistory, platform }) => {
+    type Listener = (data: { index: number; message: unknown } | { event: string; id: number; payload: string }) => void;
+    const windowActions: string[] = [];
+    const desktopEvent = 'hey-desktop-action';
+    let desktopListener: number | undefined;
     const pending = new Map<string, () => void>();
     const callbacks = new Map<number, Listener>();
     const requests: { method: string; path: string; body: any }[] = [];
@@ -40,7 +43,12 @@ test.beforeEach(async ({ page }, testInfo) => {
     let failPage = failHistory;
     let callback = 0;
     let endAlpha = () => {};
-    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    Object.defineProperty(navigator, 'platform', { value: platform });
+    Object.defineProperty(window, 'heyWindowActions', { value: windowActions });
+    Object.defineProperty(window, 'heyDesktopEvent', { value: (payload: string) => {
+      if (desktopListener === undefined) throw new Error('No desktop action listener');
+      callbacks.get(desktopListener)?.({ event: desktopEvent, id: desktopListener, payload });
+    } });
     localStorage.setItem('hey.vim', vim ? 'on' : 'off');
     Object.defineProperty(window, 'heyTestRequests', { value: requests });
     Object.defineProperty(window, 'heyHistoryQueries', { value: historyQueries });
@@ -48,6 +56,9 @@ test.beforeEach(async ({ page }, testInfo) => {
       transformCallback(fn: Listener) { callbacks.set(++callback, fn); return callback; },
       unregisterCallback(id: number) { callbacks.delete(id); },
       invoke(command: string, args: any) {
+        if (command === 'plugin:event|listen' && args.event === desktopEvent) { desktopListener = args.handler; return Promise.resolve(args.handler); }
+        if (command === 'desktop_shortcuts_ready') return Promise.resolve();
+        if (command === 'desktop_window_action') { windowActions.push(args.action); return Promise.resolve(); }
         if (command === 'connect_cli') return Promise.resolve(remote);
         if (command === 'cancel_stream') { pending.get(args.id)?.(); return Promise.resolve(); }
         if (command === 'api_stream') {
@@ -104,7 +115,10 @@ test.beforeEach(async ({ page }, testInfo) => {
         return Promise.resolve(null);
       },
     } });
-  }, { runId: run, vim: /\bVim\b|Insert mode/.test(testInfo.title), failHistory: testInfo.title.includes('failed history page') });
+  }, {
+    runId: run, vim: /\bVim\b|Insert mode/.test(testInfo.title), failHistory: testInfo.title.includes('failed history page'),
+    platform: testInfo.title.startsWith('Windows shortcuts') ? 'Win32' : 'MacIntel',
+  });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
 });
@@ -189,6 +203,76 @@ test('a failed history page can be retried without losing the loaded transcript'
   await retry.click();
   await expect(transcript.getByText('Saved message 86', { exact: true })).toHaveCount(1);
   await expect(retry).toHaveCount(0);
+});
+
+test('Mac shortcuts open, navigate, move focus, and control the single window', async ({ page }) => {
+  const press = (key: string) => page.keyboard.press(key);
+  await press('Meta+o');
+  const search = page.getByRole('textbox', { name: 'Search conversations' });
+  await expect(search).toBeFocused();
+  await search.fill('Beta');
+  await press('Enter');
+  await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
+  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  await composer.fill('Draft stays in this conversation');
+  await press('F6');
+  await expect(page.getByRole('button', { name: 'Beta notes', exact: true })).toBeFocused();
+  await press('F6');
+  await expect(page.getByLabel('Conversation transcript')).toBeFocused();
+  await press('F6');
+  await expect(composer).toBeFocused();
+  await press('Shift+F6');
+  await expect(page.getByLabel('Conversation transcript')).toBeFocused();
+  await press('Meta+n');
+  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await press('Meta+[');
+  await expect(composer).toHaveValue('Draft stays in this conversation');
+  await press('Meta+]');
+  await expect(composer).toHaveValue('');
+  await press('F1');
+  await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toContainText('Window and navigation');
+  await press('Escape');
+  await press('Meta+m');
+  await press('Control+Meta+f');
+  await press('Meta+w');
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['minimize', 'fullscreen', 'close']);
+});
+
+test('native quit checks drafts outside the visible conversation and honors cancel', async ({ page }) => {
+  const send = (payload: string) => page.evaluate(action => (window as any).heyDesktopEvent(action), payload);
+  await send('open');
+  await page.getByRole('dialog', { name: 'Find conversation' }).getByRole('button', { name: 'Beta notes' }).click();
+  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  await composer.fill('Unsent elsewhere');
+  await send('new');
+  await expect(composer).toHaveValue('');
+  const quit = page.getByRole('dialog', { name: 'Quit Hey?' });
+  await send('quit');
+  await expect(quit).toBeVisible();
+  await quit.getByRole('button', { name: 'Cancel' }).click();
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['show']);
+  await send('back');
+  await expect(composer).toHaveValue('Unsent elsewhere');
+  await send('quit');
+  await quit.getByRole('button', { name: 'Quit Anyway' }).click();
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['show', 'show', 'quit']);
+});
+
+test('Windows shortcuts use Ctrl, Alt history, and F11; native close protects drafts', async ({ page }) => {
+  await page.keyboard.press('Control+o');
+  await page.getByRole('dialog', { name: 'Find conversation' }).getByRole('button', { name: 'Beta notes' }).click();
+  await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
+  await page.getByLabel('Conversation transcript').focus();
+  await page.keyboard.press('Alt+ArrowLeft');
+  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await page.locator('main').focus();
+  await page.keyboard.press('Alt+ArrowRight');
+  await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
+  await page.keyboard.press('F11');
+  await page.getByRole('textbox', { name: 'Message to Hey' }).fill('Unsent Windows draft');
+  await page.evaluate(() => (window as any).heyDesktopEvent('close'));
+  await page.getByRole('dialog', { name: 'Close Hey?' }).getByRole('button', { name: 'Close Anyway' }).click();
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['fullscreen', 'show', 'close']);
 });
 
 test('the Mac sidebar toggle stays level with the lights and travels with the rail', async ({ page }) => {

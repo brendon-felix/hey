@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
 import { api, defaultUrl, emptyDraft, historyRows, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
 import type { Connection, Draft, Part, Request, Row, Snapshot, Thread } from './protocol';
@@ -8,6 +9,7 @@ import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
 import { VimEditor, type VimHandle } from './VimEditor';
 import { ViNavigation } from './viNavigation';
+import { desktopShortcut, type DesktopAction } from './shortcuts';
 import { mentionAt, mentionChoices, replaceMention, type Mention, type MentionChoice, type Skill } from './mentions';
 import './styles.css';
 
@@ -129,6 +131,8 @@ function App() {
     return setting === 'light' || setting === 'dark' ? setting : 'system';
   });
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [exitRequest, setExitRequest] = useState<'close' | 'quit' | null>(null);
+  const desktopAction = useRef<(action: DesktopAction) => void>(() => {});
   const [menu, setMenu] = useState<Popup | null>(null);
   const [quickText, setQuickText] = useState('');
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
@@ -546,26 +550,79 @@ function App() {
       submitComposer(event.metaKey || event.ctrlKey);
     }
   }
+  function windowAction(action: 'close' | 'quit' | 'minimize' | 'fullscreen' | 'show') {
+    void invoke('desktop_window_action', { action }).catch(e => inform(messageOf(e), true));
+  }
+  function cyclePane(delta: number) {
+    if (sheet || menu || !signedIn) return;
+    const active = document.activeElement;
+    const index = sidebarView.current?.contains(active) ? 0 : active?.closest('.composer') ? 2 : 1;
+    const next = (index + delta + 3) % 3;
+    if (next === 0) focusSidebar();
+    else {
+      setOverlay(false);
+      if (next === 1) focusReading();
+      else focusComposer(false);
+    }
+  }
+  desktopAction.current = action => {
+    if (action === 'minimize' || action === 'fullscreen' || (action === 'close' && isMac)) {
+      windowAction(action);
+      return;
+    }
+    if (exitRequest) return;
+    if (action === 'close' || action === 'quit') {
+      if (sheet?.type === 'text' || Object.values(draftsRef.current).some(draft => draft.text.length || draft.files.length)) {
+        setMenu(null);
+        setExitRequest(action);
+        windowAction('show');
+      } else windowAction(action);
+      return;
+    }
+    // Do not replace a prompt edit or interrupt a connection form while it submits.
+    if (connecting || sheet?.type === 'text') return;
+    if (action === 'next-pane' || action === 'previous-pane') { cyclePane(action === 'next-pane' ? 1 : -1); return; }
+    setMenu(null);
+    switch (action) {
+      case 'new': select(null, true); break;
+      case 'open': setSheet({ type: 'search', title: 'Find conversation' }); break;
+      case 'commands': setSheet({ type: 'commands', title: 'Commands' }); break;
+      case 'settings': setSheet({ type: 'settings', title: 'Hey settings' }); break;
+      case 'help': setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); break;
+      case 'sidebar': toggleSidebar(); break;
+      case 'back': navigate(-1); break;
+      case 'forward': navigate(1); break;
+      case 'refresh': void attempt(async () => { if (selected) workspace.refresh(); await workspace.reload(); }); break;
+    }
+  };
+  useEffect(() => {
+    let active = true;
+    const subscription = listen<DesktopAction>('hey-desktop-action', ({ payload }) => {
+      if (active) desktopAction.current(payload);
+    });
+    void subscription.then(() => {
+      if (active) return invoke('desktop_shortcuts_ready');
+    }).catch(e => { if (active) inform(messageOf(e), true); });
+    return () => { active = false; void subscription.then(unlisten => unlisten()).catch(() => {}); };
+  }, []);
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
-      if (event.defaultPrevented || !(isMac ? event.metaKey : event.ctrlKey) || event.altKey || event.isComposing) return;
-      const k = event.key.toLowerCase();
-      if (!['n', 'k', 'b', ',', '[', ']'].includes(k)) return;
+      const editing = event.target instanceof Element && !!event.target.closest('input,textarea,select,[contenteditable],.vim-editor');
+      if (overlay && event.key === 'Escape' && !editing && !sheet && !menu && !exitRequest && !event.defaultPrevented && !event.isComposing) {
+        event.preventDefault(); setOverlay(false); focusReading(); return;
+      }
+      const action = desktopShortcut(event, isMac, editing);
+      if (!action) return;
       event.preventDefault();
-      if (k === 'n') select(null, true);
-      if (k === 'k') setSheet(event.shiftKey ? { type: 'commands', title: 'Commands' } : { type: 'search', title: 'Find conversation' });
-      if (k === 'b') toggleSidebar();
-      if (k === ',') setSheet({ type: 'settings', title: 'Hey settings' });
-      if (k === '[' || k === ']') navigate(k === '[' ? -1 : 1);
+      if (!event.repeat) desktopAction.current(action);
     }
     function navigateVi(event: KeyboardEvent) {
-      if (!vimEnabled || sheet || menu || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey) return;
+      if (!vimEnabled || sheet || menu || exitRequest || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey) return;
       if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.vim-editor')) return;
       const rail = sidebarView.current;
       const active = document.activeElement;
       const inRail = !!active && !!rail?.contains(active);
       if (event.key === '?' && !event.ctrlKey) { event.preventDefault(); setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); return; }
-      if (overlay && event.key === 'Escape') { setOverlay(false); focusReading(); return; }
       const motion = vi.current.key(event.key, event.ctrlKey, inRail ? 'sidebar' : 'main');
       if (motion === 'pending') { event.preventDefault(); return; }
       const activate = !event.ctrlKey && event.key === 'o' && inRail;
@@ -642,7 +699,7 @@ function App() {
       try { if (sh.type === 'text') await sh.apply(text); else await sh.apply(); }
       catch (e) { setSheet(existing => existing ?? sh); throw e; }
     })} close={() => setSheet(null)} />;
-    if (sh.type === 'keys') return <ShortcutGuide />;
+    if (sh.type === 'keys') return <ShortcutGuide vimEnabled={vimEnabled} />;
     if (sh.type === 'settings') return <div className="form">
       <p className="muted">Appearance and defaults for this desktop window.</p>
       <label className="check-setting"><input type="checkbox" checked={vimEnabled} onChange={event => setVimEnabled(event.target.checked)} /> Vim editing and navigation</label>
@@ -658,15 +715,15 @@ function App() {
     if (sh.type === 'project') return <div className="picker"><button onClick={() => { setProjectFilter(''); setSheet(null); }}>All projects</button>{projectNames.map(name => <button key={name} onClick={() => { setProjectFilter(name); setArchive(false); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760); }}><Folder size={16} />{name}</button>)}{!projectNames.length && <p className="muted">No projects are registered on this server.</p>}</div>;
     if (sh.type === 'model') {
       const choices = workspace.models.filter(candidate => `${candidate.reference} ${candidate.name ?? ''}`.toLowerCase().includes(quickText.toLowerCase()));
-      return <div className="form" onKeyDown={pickerKeys}><input autoFocus aria-label="Filter models or enter model reference" placeholder="Search or enter a model reference" value={quickText} onChange={event => setQuickText(event.target.value)} />
+      return <div className="form" onKeyDown={pickerKeys}><input autoFocus data-dialog-autofocus aria-label="Filter models or enter model reference" placeholder="Search or enter a model reference" value={quickText} onChange={event => setQuickText(event.target.value)} />
         <div className="picker">{choices.slice(0, 70).map(candidate => <button className={candidate.reference === model ? 'selected' : ''} key={candidate.reference} onClick={() => { setModel(candidate.reference); setSheet(null); focusComposer(); }}><span>{candidate.name ?? candidate.reference}</span><small>{candidate.reference}</small></button>)}</div>
         {quickText.includes('/') && !choices.some(choice => choice.reference === quickText) && <button className="pill" onClick={() => void attempt(async () => { const validated = await api<{ reference: string }>('GET', `/v1/model?reference=${encodeURIComponent(quickText.trim())}`); setModel(validated.reference); setSheet(null); focusComposer(); })}>Use {quickText}</button>}
         {!choices.length && !quickText && <p className="muted">Using {model || 'the host default'}. Enter a provider/model reference to change it.</p>}
       </div>;
     }
-    if (sh.type === 'commands') return <div className="form" onKeyDown={pickerKeys}><input aria-label="Filter commands" autoFocus placeholder="Find a command…" value={quickText} onChange={event => setQuickText(event.target.value)} />
+    if (sh.type === 'commands') return <div className="form" onKeyDown={pickerKeys}><input aria-label="Filter commands" autoFocus data-dialog-autofocus placeholder="Find a command…" value={quickText} onChange={event => setQuickText(event.target.value)} />
       <div className="picker">{commandResults.map(([cmd, about]) => <button key={cmd} onClick={() => { setSheet(null); executeSlash(cmd); }}><code>{cmd}</code><span>{about}</span></button>)}</div></div>;
-    return <div className="form" onKeyDown={pickerKeys}><input aria-label="Search conversations" autoFocus value={quickText} placeholder="Search by title or project…" onChange={event => setQuickText(event.target.value)} />
+    return <div className="form" onKeyDown={pickerKeys}><input aria-label="Search conversations" autoFocus data-dialog-autofocus value={quickText} placeholder="Search by title or project…" onChange={event => setQuickText(event.target.value)} />
       <div className="picker">{filteredThreads.map(t => <button key={t.id} onClick={() => select(t.id)}><MessageCircle size={16} /><span>{t.title}</span><small>{t.archived ? 'Archived' : t.project ?? ''}</small></button>)}{!filteredThreads.length && <p className="muted">No conversations found.</p>}</div></div>;
   }
 
@@ -799,6 +856,11 @@ function App() {
     </main>
     {menu && <Menu popup={menu} close={() => setMenu(null)} vimEnabled={vimEnabled} />}
     {sheet && <Dialog title={sheet.title} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
+    {exitRequest && <Dialog title={exitRequest === 'quit' ? 'Quit Hey?' : 'Close Hey?'} close={() => setExitRequest(null)}>
+      <p>Unsent drafts and edits in this window will be lost. Sent and queued messages are kept on the host.</p>
+      <div className="dialog-buttons"><button type="button" className="pill" data-dialog-autofocus onClick={() => setExitRequest(null)}>Cancel</button>
+        <button type="button" className="pill destructive" onClick={() => { setExitRequest(null); windowAction(exitRequest); }}>{exitRequest === 'quit' ? 'Quit Anyway' : 'Close Anyway'}</button></div>
+    </Dialog>}
     {toast && <div className={`toast frosted ${toast.error ? 'danger' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.text}<IconButton label="Dismiss notification" onClick={() => setToast(null)}><X /></IconButton></div>}
   </div>;
 }
@@ -808,24 +870,37 @@ function EditSheet({ sheet, busy, submit, close, vimEnabled }: { sheet: Extract<
   const onSubmit = (event: FormEvent) => { event.preventDefault(); submit(value); };
   return <form className="form" onSubmit={onSubmit}>
     {sheet.help && <p className="muted">{sheet.help}</p>}
-    {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} /> : <textarea autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
+    {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} /> : <textarea autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
     <div className="dialog-buttons"><button type="button" className="pill" onClick={close}>Cancel</button><button type="submit" className={`pill ${sheet.type === 'confirm' && sheet.danger ? 'destructive' : 'primary'}`} disabled={busy}>{sheet.type === 'confirm' ? sheet.label : 'Save'}</button></div>
   </form>;
 }
 
-function ShortcutGuide() {
-  const keys = [
+function ShortcutGuide({ vimEnabled }: { vimEnabled: boolean }) {
+  const windowKeys = [
+    [`${mod}N`, 'New conversation'], [`${mod}O / ${mod}K`, 'Open a conversation by title or project'],
+    [isMac ? '⌘[ / ⌘]' : 'Alt+← / Alt+→', 'Go back or forward in conversation history'],
+    ['F6 / Shift+F6', 'Focus the next or previous pane'], [`${mod}B`, 'Toggle the sidebar'],
+    [`${mod}Shift+K`, 'Open the command palette'], [`${mod},`, 'Open settings'], [`${mod}R`, 'Refresh conversations without reloading the window'],
+    [isMac ? '⌘W' : 'Alt+F4', 'Close the window'],
+    ...(isMac ? [['⌘M / ⌘H', 'Minimize the window or hide Hey']] : []),
+    [isMac ? 'Ctrl+⌘F' : 'F11', 'Toggle full screen'], [`${mod}Q`, 'Quit Hey'], [`F1 / ${mod}?`, 'Show keyboard shortcuts'],
+  ];
+  const vimKeys = [
     ['h / l', 'Move between the sidebar, transcript, and composer; l opens the focused conversation.'],
     ['j / k', 'Move through the sidebar or scroll the transcript. Prefix with a count, e.g. 5j.'],
     ['gg / G', 'Go to the top or bottom.'], ['Ctrl+u / Ctrl+d', 'Move up or down half a page.'],
     ['Ctrl+n / Ctrl+p', 'Move through search, model, and command results without leaving the keyboard.'],
-    ['@', 'Attach local files or mention a host skill, conversation, or shared file.'],
     ['i', 'Focus the composer in Insert mode.'], ['Esc', 'Return to Normal mode; press again to leave the editor.'],
     ['w b e 0 $ f t', 'Move by word, to a line edge, or to a character in the editor.'],
     ['d c y p u .', 'Delete, change, yank, put, undo, or repeat an edit; v selects.'],
-    ['Enter / Shift+Enter', 'Send in Insert mode / insert a newline.'], [`${mod}Enter`, 'Send or queue from any editor mode.'],
   ];
-  return <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>;
+  const composerKeys = [
+    ['Enter / Shift+Enter', `Send${vimEnabled ? ' in Insert mode' : ''} / insert a newline`], [`${mod}Enter`, 'Send or queue'],
+    ['@', 'Attach local files or mention a host skill, conversation, or shared file'],
+  ];
+  const list = (keys: string[][]) => <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>;
+  return <><h3>Window and navigation</h3>{list(windowKeys)}<h3>Composer</h3>{list(composerKeys)}
+    {vimEnabled && <><h3>Vim</h3>{list(vimKeys)}</>}</>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

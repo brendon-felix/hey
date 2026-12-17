@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, oneshot};
 
 #[cfg(target_os = "macos")]
 mod chrome;
+mod window_actions;
 
 type Reply<T> = Result<T, String>;
 
@@ -395,8 +396,14 @@ fn open_link(app: tauri::AppHandle, url: String) -> Reply<()> {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(Workspace::default())
+        .manage(window_actions::ShortcutListener::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(window_actions::menu)
+        .on_menu_event(window_actions::menu_event);
+    builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -408,6 +415,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            window_actions::on_window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main"
                 && matches!(
@@ -427,10 +435,13 @@ pub fn run() {
             api_request,
             api_stream,
             cancel_stream,
-            open_link
+            open_link,
+            window_actions::desktop_shortcuts_ready,
+            window_actions::desktop_window_action
         ])
-        .run(tauri::generate_context!())
-        .expect("could not start Hey desktop");
+        .build(tauri::generate_context!())
+        .expect("could not start Hey desktop")
+        .run(window_actions::on_run_event);
 }
 
 #[cfg(test)]

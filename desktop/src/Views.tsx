@@ -148,7 +148,8 @@ export function Dialog({ title, children, close }: { title: string; children: Re
     const element = ref.current;
     const previous = document.activeElement as HTMLElement | null;
     element?.showModal();
-    element?.querySelector<HTMLElement>('[data-vim-autofocus] .cm-content')?.focus();
+    // React's autofocus may run while the dialog is still closed.
+    element?.querySelector<HTMLElement>('[data-dialog-autofocus], [data-vim-autofocus] .cm-content')?.focus();
     return () => { element?.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return <dialog ref={ref} className="dialog frosted" aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => {

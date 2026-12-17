@@ -46,9 +46,19 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
 
 ## Use
 
-- **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+K** searches by title or
-  project. **⌘/Ctrl+Shift+K** opens commands. **⌘/Ctrl+B** toggles the sidebar.
-  Use the navigation arrows to switch between recently opened views.
+- **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+O** or **⌘/Ctrl+K** searches
+  by title or project. **⌘/Ctrl+Shift+K** opens commands, **⌘/Ctrl+,** opens
+  settings, **⌘/Ctrl+B** toggles the sidebar, and **⌘/Ctrl+R** refreshes without
+  reloading the window or clearing drafts.
+- Move back or forward in conversation history with **⌘[ / ⌘]** on macOS or
+  **Alt+Left / Alt+Right** on Windows and Linux. Use **F6 / Shift+F6** to cycle
+  focus between the sidebar, transcript, and composer. **F1** or **⌘/Ctrl+?**
+  opens the shortcut guide, with Vim on or off.
+- On macOS, **⌘W** closes the window without quitting or discarding drafts;
+  click Hey in the Dock to bring it back. **⌘M** minimizes, **⌘H** hides the
+  app, and **Ctrl+⌘F** toggles full screen. On Windows and Linux, use
+  **Alt+F4** to close and **F11** for full screen. **⌘/Ctrl+Q** quits;
+  actions that would discard an unsent draft ask for confirmation.
 - Conversations open at the latest messages. Scroll up to load earlier history
   automatically without losing your place.
 - Right-click a conversation or use its **…** button to rename, pin, assign a
