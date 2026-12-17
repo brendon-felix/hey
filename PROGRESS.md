@@ -15,7 +15,8 @@
 - [x] Add bounded page-by-page text extraction for existing local PDFs via `read_pdf` and Poppler.
 - [ ] Add multi-image comparison via artifact handles, inline PDF upload and rendering/OCR, and capability-aware media presentation.
 - [x] Add bounded `read_many` using the single-file read policy and checking all requested directories.
-- [ ] Add transactional batch moves, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
+- [x] Advertise object gateway arguments on Copilot Responses while keeping the legacy executor compatible. Verify the outgoing schema in tests; no live provider smoke yet.
+- [ ] Add transactional batch moves, explicit write modes, and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
 - [ ] Scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.

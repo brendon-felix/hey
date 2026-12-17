@@ -374,7 +374,7 @@ async fn forward(mut live: mpsc::UnboundedReceiver<String>, reporter: &impl Repo
 /// older hosts. The grant check and executor must see the same paths.
 /// No directories are inferred for tools whose reach is not known.
 fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
-    let args = crate::lenient::normalize(tool, args);
+    let args = crate::lenient::normalize_dispatch(tool, args);
     let field = |key| args.get(key).and_then(Value::as_str);
     let paths = match tool {
         Read::NAME

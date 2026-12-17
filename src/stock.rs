@@ -138,7 +138,7 @@ pub fn tools(
             let (deferred, mcp_call, routes) = (deferred.clone(), mcp_call.clone(), routes.clone());
             Box::pin(async move {
                 check_gateway(CALL, &args, &routes).map_err(ToolExecutionError::invalid_args)?;
-                let invalid_arguments = || ToolExecutionError::invalid_args("Provide the tool name and `arguments` as a JSON object string matching the schema from `tool_search`.");
+                let invalid_arguments = || ToolExecutionError::invalid_args("Provide the tool name and `arguments` matching the schema from `tool_search` (a JSON object or a JSON object string).");
                 if args.get("server").and_then(Value::as_str) == Some(BUILTIN) {
                     let (name, inner) = builtin_call(&args, &routes).ok_or_else(invalid_arguments)?;
                     let tool = deferred.iter().find(|t| t.name().as_str() == name).ok_or_else(|| missing(name))?;
@@ -305,9 +305,11 @@ mod tests {
             Arc::default(),
         );
         let call = &stock[1];
-        let args = json!({"server":"example", "tool":"check", "arguments":"{\"id\":42}"});
-        let output = call.run(args).await.unwrap();
-        assert_eq!(output.as_json().unwrap()["arguments"], json!({"id":42}));
+        for arguments in [json!("{\"id\":42}"), json!({"id":42})] {
+            let args = json!({"server":"example", "tool":"check", "arguments":arguments});
+            let output = call.run(args).await.unwrap();
+            assert_eq!(output.as_json().unwrap()["arguments"], json!({"id":42}));
+        }
         for arguments in ["[42]", "not JSON"] {
             let args = json!({"server":"example", "tool":"check", "arguments":arguments});
             let error = call.run(args).await.unwrap_err();

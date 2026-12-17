@@ -292,6 +292,9 @@ fn adapt_completion(request: &mut Request<Bytes>) {
     let mut changed = responses && request_reasoning_summary(&mut body);
     if let Some(tools) = body.get_mut("tools") {
         changed |= fill_properties(tools);
+        if responses {
+            changed |= object_gateway_arguments(tools);
+        }
     }
     if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
         for message in messages {
@@ -309,6 +312,34 @@ fn adapt_completion(request: &mut Request<Bytes>) {
     if changed && let Ok(bytes) = serde_json::to_vec(&body) {
         *request.body_mut() = Bytes::from(bytes);
     }
+}
+
+/// The Responses strict schema closes all argument objects, so the
+/// arbitrary payload of the gateway needs a non-strict function schema.
+/// Keep strict validation for every other tool and validate the gateway
+/// envelope at dispatch. The executor still accepts legacy JSON strings.
+fn object_gateway_arguments(tools: &mut serde_json::Value) -> bool {
+    use serde_json::json;
+
+    let Some(gateway) = tools.as_array_mut().and_then(|tools| {
+        tools
+            .iter_mut()
+            .find(|tool| tool["type"] == "function" && tool["name"] == crate::mcp::deferred::CALL)
+    }) else {
+        return false;
+    };
+    gateway["strict"] = json!(false);
+    gateway["parameters"]["required"] = json!(["server", "tool", "arguments"]);
+    gateway["parameters"]["properties"]["arguments"] = json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true,
+        "description": "Pass the fields returned by tool_search directly as a JSON object; use {} if none are needed."
+    });
+    gateway["description"] = json!(
+        "Call a tool found by tool_search. Pass its parameters as a JSON object in arguments, not a quoted string. Use server builtin for hey's tools; outer machine selects the route."
+    );
+    true
 }
 
 /// Requests the provider's summary, not raw reasoning. Keep any explicit
@@ -424,6 +455,27 @@ mod tests {
             assert_eq!(sent["reasoning"]["summary"], "auto");
             assert_eq!(sent["reasoning"]["effort"], body["reasoning"]["effort"]);
         }
+    }
+
+    #[test]
+    fn only_the_responses_gateway_relaxes_strict_arguments() {
+        let body = json!({"tools":[
+            {"type":"function","name":"mcp_call","strict":true,"parameters":{
+                "type":"object","properties":{"arguments":{"type":"string"}}
+            }},
+            {"type":"function","name":"read","strict":true,"parameters":{
+                "type":"object","properties":{"path":{"type":"string"}}
+            }}
+        ]});
+        let sent = adapted("/responses", body.clone());
+        let gateway = &sent["tools"][0];
+        assert_eq!(gateway["strict"], false);
+        assert_eq!(
+            gateway["parameters"]["properties"]["arguments"]["type"],
+            "object"
+        );
+        assert_eq!(sent["tools"][1], body["tools"][1]);
+        assert_eq!(adapted("/chat/completions", body.clone()), body);
     }
 
     #[test]

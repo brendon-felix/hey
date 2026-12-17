@@ -22,13 +22,24 @@ impl AgentHook for CanonicalArgs {
         let Ok(value) = serde_json::from_str::<Value>(args) else {
             return DispatchAction::proceed();
         };
-        let normalized = normalize(tool, value.clone());
+        let normalized = normalize_dispatch(tool, value.clone());
         if normalized == value {
             DispatchAction::proceed()
         } else {
             DispatchAction::rewrite_tool_args(event.kind, normalized)
         }
     }
+}
+
+/// The dispatch wrapper consumes the background flag before the typed shell tool.
+pub fn normalize_dispatch(tool: &str, args: Value) -> Value {
+    let background =
+        matches!(tool, "shell" | "bash") && args["run_in_background"].as_bool() == Some(true);
+    let mut args = normalize(tool, args);
+    if background {
+        args["run_in_background"] = Value::Bool(true);
+    }
+    args
 }
 
 /// `args` for tool `name`, with other agents' spellings turned into hey's.
@@ -289,6 +300,19 @@ mod tests {
     fn a_path_given_twice_keeps_heys() {
         let args = json!({"path": "a", "file_path": "b"});
         assert_eq!(normalize("read", args), json!({"path": "a"}));
+    }
+
+    #[test]
+    fn dispatch_preserves_the_shell_background_flag_until_the_wrapper() {
+        let args = json!({"command":"true","workdir":"/tmp","run_in_background":true});
+        let dispatch = normalize_dispatch("shell", args);
+        assert_eq!(dispatch["cwd"], "/tmp");
+        assert_eq!(dispatch["run_in_background"], true);
+        assert!(
+            normalize("spawn_process", dispatch)
+                .get("run_in_background")
+                .is_none()
+        );
     }
 
     #[test]
