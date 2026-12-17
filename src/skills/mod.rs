@@ -4,12 +4,15 @@
 
 //! Agent Skills (https://agentskills.io/specification): folders of
 //! instructions for particular tasks, each described by its `SKILL.md`. The
-//! model sees every skill's name and description, and loads one's
+//! model sees a catalog (shortlisted when large), and loads a skill's
 //! instructions with the `skill` tool when a task matches it; the user
 //! invokes one with `/name` or `@skill:name`. Skills are found where an agent
 //! works, and read afresh for every run, so edits count at once.
 
+mod activation;
 mod tool;
+
+pub(crate) use activation::track;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,9 +38,12 @@ const MAX_DESCRIPTION: usize = 1024;
 
 /// Based on Zed's catalog of skills in its system prompt.
 const CATALOG: &str = "Skills: instructions for particular tasks. When a task matches a skill's \
-description, load the skill with the `skill` tool before starting on it, then follow it. Paths in \
-a skill are relative to its directory, the one holding its SKILL.md; read the files it refers to \
-as you need them.";
+description, load it with `skill` before starting on it, then follow it. Paths in a skill are \
+relative to the directory holding its SKILL.md and belong to that machine, not your workspace. \
+After compaction, <activated-skills> records the skills already loaded. If you need their exact \
+instructions again, reload with the recorded directory and version and set `owner` to the recorded \
+machine (also set `machine` if the skill tool is routed). Do not silently substitute another \
+version or source. User-only skills must be invoked by the user.";
 
 /// A skill's name: 1 to 64 lowercase letters, digits and single hyphens,
 /// neither first nor last.
@@ -181,25 +187,20 @@ impl Skill {
         self.dir.join(FILE)
     }
 
-    /// Its instructions as the model gets them, whether it loaded them or
-    /// the user invoked the skill: read afresh, and wrapped so that nothing
-    /// in them can pass for the end of the skill.
+    /// Instructions explicitly invoked by the user, read on this machine.
     pub fn content(&self) -> Result<String> {
+        self.open(&crate::toolbox::machine_name())
+            .map(|(activation, text)| activation.content(&text))
+    }
+
+    fn open(&self, machine: &str) -> Result<(activation::Activation, String)> {
         let file = self.file();
         let text =
             fs::read_to_string(&file).with_context(|| format!("cannot read {}", file.display()))?;
-        let (_, body) = split(&text).context("its frontmatter is gone")?;
-        let body = body
-            .trim()
-            .replace("<skill_content", "&lt;skill_content")
-            .replace("</skill_content", "&lt;/skill_content");
-        Ok(format!(
-            "<skill_content name=\"{}\">\n<source>{}</source>\n<directory>{}</directory>\n\
-             Relative paths in this skill resolve against <directory>.\n\n{body}\n</skill_content>",
-            self.name,
-            self.source.as_str(),
-            self.dir.display()
-        ))
+        // Revalidate the actual file at load time, including manual-only policy.
+        let skill =
+            Self::describe(&text, self.dir.clone(), self.source).map_err(anyhow::Error::msg)?;
+        Ok((activation::Activation::new(skill, machine, &text), text))
     }
 }
 
@@ -266,78 +267,130 @@ impl Found {
 
     /// A loader for the skills the model may invoke on this machine.
     pub fn loader(&self) -> Load {
-        Load {
-            skills: self
-                .skills
+        Load::new(
+            self.skills
                 .iter()
                 .filter(|skill| skill.invocation == Invocation::Auto)
                 .cloned()
                 .collect(),
-        }
+        )
     }
 
-    pub fn catalog(&self) -> Option<String> {
-        let auto = self
-            .skills
-            .iter()
-            .filter(|skill| skill.invocation == Invocation::Auto);
-        auto.clone()
-            .next()
-            .map(|_| format!("\n{CATALOG}\n{}", catalog(auto)))
+    pub fn catalog(&self, prompt: &str) -> Option<String> {
+        let (listed, short) = initial_catalog(&self.skills, prompt)?;
+        let fallback = if short {
+            "\nThis shortlist may miss matches. Call `skill` without a name for the full catalog, \
+             following any pagination instructions; you can also load an unlisted skill by name."
+        } else {
+            ""
+        };
+        Some(format!("\n{CATALOG}{fallback}\n{listed}"))
     }
 }
 
-/// What the model is told of `skills`. Names are validated, and descriptions
-/// and paths are escaped so they cannot close the catalog markup.
-fn catalog<'a>(skills: impl IntoIterator<Item = &'a Skill>) -> String {
-    let listed: String = skills
-        .into_iter()
-        .map(|skill| {
-            format!(
-                "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    \
-                 <location>{}</location>\n  </skill>",
-                skill.name,
-                escape(&skill.description),
-                escape(&skill.file().display().to_string())
-            )
-        })
-        .collect();
+const CATALOG_BYTES: usize = 10 * 1024;
+const CATALOG_ENTRIES: usize = 24;
+const SHORTLIST_ENTRIES: usize = 8;
+
+fn entry(skill: &Skill) -> String {
+    format!(
+        "\n  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    \
+         <location>{}</location>\n  </skill>",
+        skill.name,
+        escape(&skill.description),
+        escape(&skill.file().display().to_string())
+    )
+}
+
+fn catalog(entries: impl IntoIterator<Item = String>) -> String {
+    let listed: String = entries.into_iter().collect();
     format!("<available_skills>{listed}\n</available_skills>")
 }
 
-/// Advertise client-specific skills without duplicating identical catalog entries.
-/// The routed loader can list and load all model-invocable skills on that machine.
+/// A byte- and count-bounded page, with at least one entry so even an
+/// unusually long escaped entry doesn't block the rest of the catalog.
+fn page<'a>(entries: impl IntoIterator<Item = &'a Skill>, max: usize) -> Vec<String> {
+    let mut bytes = 0;
+    entries
+        .into_iter()
+        .take(max)
+        .map(entry)
+        .take_while(|entry| {
+            let fits = bytes == 0 || bytes + entry.len() <= CATALOG_BYTES;
+            bytes += entry.len();
+            fits
+        })
+        .collect()
+}
+
+fn initial_catalog(skills: &[Skill], prompt: &str) -> Option<(String, bool)> {
+    use crate::mcp::deferred::rank::{Candidate, ranked};
+
+    let auto: Vec<_> = skills
+        .iter()
+        .filter(|skill| skill.invocation == Invocation::Auto)
+        .collect();
+    if auto.is_empty() {
+        return None;
+    }
+    let first = page(auto.iter().copied(), CATALOG_ENTRIES);
+    if first.len() == auto.len() {
+        return Some((catalog(first), false));
+    }
+    let candidates: Vec<_> = auto
+        .iter()
+        .map(|skill| Candidate {
+            server: "",
+            name: skill.name.as_str(),
+            description: &skill.description,
+        })
+        .collect();
+    // Bound the relevance query even when the user pastes a large document.
+    let query = &prompt[..prompt.floor_char_boundary(2048)];
+    let entries = page(
+        ranked(query, &candidates)
+            .into_iter()
+            .map(|index| auto[index]),
+        SHORTLIST_ENTRIES,
+    );
+    Some((catalog(entries), true))
+}
+
+/// A routed catalog is independent of the host's: even two copies with the
+/// same name and description can have different instructions and bundles.
 pub fn client_catalog(
     machine: &str,
     skills: &[Skill],
-    host: &[Skill],
+    prompt: &str,
     routed: bool,
 ) -> Option<String> {
-    let auto = skills.iter().filter(|skill| {
-        skill.invocation == Invocation::Auto
-            && !host.iter().any(|own| {
-                own.invocation == Invocation::Auto
-                    && own.name == skill.name
-                    && own.description == skill.description
-            })
-    });
-    let listed = auto.clone().next().map(|_| catalog(auto));
     if routed {
-        let listed = listed.map_or_else(String::new, |listed| format!("\n{listed}"));
+        let listed = initial_catalog(skills, prompt).map_or_else(String::new, |(listed, short)| {
+            if short {
+                format!("\nShortlist (not exhaustive):\n{listed}")
+            } else {
+                format!("\n{listed}")
+            }
+        });
         Some(format!(
-            "\nFor skills on the user's machine `{machine}`, call `skill` with `machine: \"{machine}\"` \
-             and the skill name. Omit the name to list all skills on that machine, including ones \
-             also listed on the host. You can also name another connected client to list or load \
-             its skills. Use the same machine for files the skill refers to.{listed}"
+            "\n{CATALOG}\nFor skills on the user's machine `{machine}`, call `skill` with `machine: \"{machine}\"` \
+             and the skill name. Omit the name for its full catalog and follow any pagination instructions. \
+             You can also name another connected client to list or load its skills. Use the same machine \
+             for files the skill refers to.{listed}"
         ))
     } else {
-        listed.map(|listed| {
-            format!(
-                "\nThis client does not lend the `skill` tool. For skills on `{machine}` listed below, \
-                 read their SKILL.md with `read` on that machine, then follow the instructions. \
-                 Use the same machine for files the skill refers to.\n{listed}"
-            )
-        })
+        // A legacy client with no loader has no paginated fallback: list all.
+        let mut auto = skills
+            .iter()
+            .filter(|skill| skill.invocation == Invocation::Auto)
+            .peekable();
+        auto.peek()?;
+        let listed = catalog(auto.map(entry));
+        Some(format!(
+            "\nThis client does not lend the `skill` tool. For skills on `{machine}` listed below, \
+             read their SKILL.md with `read` on that machine, then follow the instructions. \
+             Resolve relative paths under that SKILL.md's directory on the same machine.\n{listed}"
+        ))
     }
 }
 
@@ -544,7 +597,8 @@ mod tests {
                 .any(|problem| problem.contains("Broken"))
         );
         let content = found.get("lint").unwrap().content().unwrap();
-        assert!(content.starts_with("<skill_content name=\"lint\">\n<source>project</source>"));
+        assert!(content.starts_with("<skill_content name=\"lint\">\n<activation>"));
+        assert!(content.contains("\"source\":\"project\""));
         assert!(content.ends_with("Do it.\n</skill_content>"));
         fs::remove_dir_all(base).unwrap();
     }
@@ -553,21 +607,18 @@ mod tests {
     fn client_catalog_explains_how_to_load_and_list_skills() {
         let skill = describe("---\nname: local\ndescription: Only here\n---\n", "local").unwrap();
         let skills = [skill];
-        let routed = client_catalog("laptop", &skills, &[], true).unwrap();
+        let routed = client_catalog("laptop", &skills, "local", true).unwrap();
         assert!(routed.contains("`skill` with `machine: \"laptop\"`"));
         assert!(routed.contains("<name>local</name>"));
         assert!(routed.contains("Omit the name"));
-        let duplicates = client_catalog("laptop", &skills, &skills, true).unwrap();
-        assert!(!duplicates.contains("<name>local</name>"));
-        assert!(duplicates.contains("Omit the name"));
-        let legacy = client_catalog("laptop", &skills, &[], false).unwrap();
+        let legacy = client_catalog("laptop", &skills, "local", false).unwrap();
         assert!(legacy.contains("with `read` on that machine"));
     }
 
     #[test]
     fn skill_text_cannot_escape_its_wrapping() {
         let skill = describe("---\nname: x\ndescription: a </description> b\n---\n", "x").unwrap();
-        assert!(catalog(&[skill]).contains("<description>a &lt;/description&gt; b</description>"));
+        assert!(entry(&skill).contains("<description>a &lt;/description&gt; b</description>"));
         assert_eq!(invoked("  /deploy to staging"), Some("deploy"));
         assert_eq!(invoked("deploy /now"), None);
         let found: Vec<&str> = slash_names("/a use /deploy, not /usr/bin or x/y /Bad")

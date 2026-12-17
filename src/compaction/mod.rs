@@ -212,6 +212,7 @@ impl Compactor {
             .map(|notes| notes.todos())
             .unwrap_or_default();
         state.summary = with_todos(&state.summary, notes::todo_section(&todos));
+        crate::skills::track(&mut state, &messages[from..upto]);
         Ok(Some(Summary {
             upto,
             state,

@@ -70,9 +70,7 @@ mod tests {
             MockTurn::text("tried another way"),
         ]);
         let reply = AgentBuilder::new(model.clone())
-            .tool(crate::skills::Load {
-                skills: std::sync::Arc::from([]),
-            })
+            .tool(crate::skills::Load::default())
             .add_hook(Recovery)
             .default_max_turns(3)
             .build()

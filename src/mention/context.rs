@@ -98,6 +98,14 @@ impl Context {
     }
 }
 
+/// The skill section starts the generated attachment context, if present.
+pub(crate) fn attached_skills(text: &str) -> Option<&str> {
+    let body = text
+        .strip_prefix(OPEN_CONTEXT)?
+        .strip_prefix("\n<skills>\n")?;
+    body.split_once("\n</skills>").map(|(skills, _)| skills)
+}
+
 /// Whether `text` is the part of a user message that holds what its
 /// mentions attached, rather than what the user typed.
 pub fn is_context(text: &str) -> bool {

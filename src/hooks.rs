@@ -520,9 +520,7 @@ mod tests {
         ]);
         let run = Arc::new(Run::new("q".into(), "openai/mock".into(), 0, || {}));
         AgentBuilder::new(model.clone())
-            .tool(crate::skills::Load {
-                skills: Arc::from([]),
-            })
+            .tool(crate::skills::Load::default())
             .add_hook(ToolHooks::new(scope, run))
             .default_max_turns(4)
             .build()

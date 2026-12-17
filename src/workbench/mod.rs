@@ -138,7 +138,7 @@ impl Workbench {
         let args: Value = serde_json::from_str(&call.args)
             .map_err(|error| format!("unreadable arguments: {error}"))?;
         if call.tool == skills::TOOL {
-            return dynamic(self.skills().loader())
+            return dynamic(self.skills().loader().excluding(self.access.excluded()))
                 .run(args)
                 .await
                 .map(ToolOutput::into_content)
@@ -470,7 +470,15 @@ mod tests {
         let result = workbench
             .run(&SessionId::new(), &call, &NoQuestions)
             .await?;
-        Ok(serde_json::to_string(&result).unwrap())
+        Ok(result
+            .iter()
+            .filter_map(|block| {
+                block
+                    .as_text()
+                    .or_else(|| block.as_json().and_then(Value::as_str))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     #[tokio::test]
@@ -495,9 +503,18 @@ mod tests {
         install(manual, true);
         install(excluded, false);
         let excluded_path = root_of_skills.join(excluded);
+        let package = root_of_skills.join(visible);
+        let refs = package.join("references");
+        let blocked = package.join("private");
+        for dir in [&refs, &blocked] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("notes.md"), "not sent by skill resolver").unwrap();
+        }
         let mut config = Config::default();
-        config.machines.entry(machine_name()).or_default().exclude =
-            vec![excluded_path.display().to_string()];
+        config.machines.entry(machine_name()).or_default().exclude = vec![
+            excluded_path.display().to_string(),
+            blocked.display().to_string(),
+        ];
         let mut workbench = Workbench::new(&config).unwrap();
         workbench.cwd = cwd.canonicalize().unwrap();
 
@@ -516,6 +533,23 @@ mod tests {
             .await
             .unwrap();
         assert!(loaded.contains(&format!("Instructions for {visible}.")));
+        let (_, metadata) = loaded.split_once("<activation>").unwrap();
+        let (metadata, _) = metadata.split_once("</activation>").unwrap();
+        let metadata: Value = serde_json::from_str(metadata).unwrap();
+        assert_eq!(metadata["machine"], workbench.machine());
+        let mut args = json!({
+            "name": visible,
+            "owner": metadata["machine"],
+            "directory": metadata["directory"],
+            "version": metadata["version"],
+            "resource": "references/notes.md"
+        });
+        let resolved = skill_call(&workbench, args.clone()).await.unwrap();
+        let path = refs.join("notes.md").canonicalize().unwrap();
+        assert!(resolved.contains(&path.display().to_string()));
+        assert!(!resolved.contains("not sent by skill resolver"));
+        args["resource"] = json!("private/notes.md");
+        assert!(skill_call(&workbench, args).await.is_err());
         for name in [manual, excluded] {
             let error = skill_call(&workbench, json!({ "name": name }))
                 .await

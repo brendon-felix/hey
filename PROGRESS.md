@@ -18,7 +18,7 @@
 - [x] Advertise object gateway arguments on Copilot Responses while keeping the legacy executor compatible. Verify the outgoing schema in tests; no live provider smoke yet.
 - [x] Add bounded transactional `move_many`: validate all pairs before mutation, use atomic no-replace renames, and roll back in reverse order. Verified collisions, rollback interference, client directory scope and permissions, old-client routing, and host undo. Not crash-atomic; requires existing destination directories on the same filesystem.
 - [ ] Add explicit write modes and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
-- [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
+- [x] Keep activated skill identities (owner, source, directory, and SKILL.md digest) across saved compactions. Resolve bundles on their owner without bypassing file approvals. Large catalogs use a prompt-ranked shortlist with paginated full discovery. Regressions cover repeated compaction, client exclusions, wrong-owner and stale-version rejection, and the full fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
 - [ ] Scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.
 - [ ] Split stable policy, workspace, and turn context; move rendering and enforceable policy out of prompts. Budget images, bytes, and tokens; benchmark cache, latency, success, and no-progress rates across adapters and recorded workflows.

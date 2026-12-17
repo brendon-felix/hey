@@ -485,9 +485,7 @@ mod tests {
         ];
 
         AgentBuilder::new(answering.clone())
-            .tool(Load {
-                skills: Arc::from([]),
-            })
+            .tool(Load::default())
             .add_hook(Hook(live.clone()))
             .default_max_turns(3)
             .build()

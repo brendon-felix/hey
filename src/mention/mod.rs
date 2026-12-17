@@ -17,6 +17,7 @@ use ignore::WalkBuilder;
 
 use crate::protocol::Attachment;
 
+pub(crate) use context::attached_skills;
 pub use context::{Context, is_context};
 
 /// What precedes a saved conversation's id in a mention, as Zed's `@thread`.

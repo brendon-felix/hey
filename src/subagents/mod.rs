@@ -278,7 +278,10 @@ impl Crew {
             Some(deferred) => builder.append_preamble(&deferred),
             None => builder,
         };
-        let builder = match can_load.then(|| host_skills.catalog()).flatten() {
+        let builder = match can_load
+            .then(|| host_skills.catalog(turn.message))
+            .flatten()
+        {
             Some(catalog) => builder.append_preamble(&catalog),
             None => builder,
         };
@@ -300,13 +303,12 @@ impl Crew {
             }
         });
         let builder = match on_client.and_then(|lent| {
-            // Only omit client skills that the agent can load on the host.
-            let host = if can_load {
-                host_skills.skills.as_slice()
-            } else {
-                &[]
-            };
-            skills::client_catalog(&lent.machine, &kit.client_skills, host, routed_skills)
+            skills::client_catalog(
+                &lent.machine,
+                &kit.client_skills,
+                turn.message,
+                routed_skills,
+            )
         }) {
             Some(catalog) => builder.append_preamble(&catalog),
             None => builder,

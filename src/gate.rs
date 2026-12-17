@@ -85,9 +85,7 @@ mod tests {
     #[tokio::test]
     async fn reads_run_together_and_anything_else_alone_in_turn() {
         let tools = ToolServer::new().run();
-        tools.add_tool(Load {
-            skills: Arc::from([]),
-        });
+        tools.add_tool(Load::default());
         tools.add_tool(Delete {
             workspace: Arc::new(Local),
             base: None,

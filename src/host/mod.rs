@@ -1547,7 +1547,7 @@ impl Host {
             Some(note) => builder.append_preamble(note),
             None => builder,
         };
-        let builder = match skills.catalog() {
+        let builder = match skills.catalog(&request.prompt) {
             Some(catalog) => builder.append_preamble(&catalog),
             None => builder,
         };
@@ -1567,7 +1567,7 @@ impl Host {
                     skills::client_catalog(
                         &lent.machine,
                         client_skills,
-                        &skills.skills,
+                        &request.prompt,
                         routed_skills,
                     )
                 } else {
