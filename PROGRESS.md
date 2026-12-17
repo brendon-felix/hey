@@ -21,7 +21,8 @@
 - [x] Keep activated skill identities (owner, source, directory, and SKILL.md digest) across saved compactions. Resolve bundles on their owner without bypassing file approvals. Large catalogs use a prompt-ranked shortlist with paginated full discovery. Regressions cover repeated compaction, client exclusions, wrong-owner and stale-version rejection, and the full fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
 - [x] Scope recall to the host user's personal memory, the current Git project's explicit decisions, and the task's user excerpts/decisions. Use source-labeled, bounded history that survives compaction without searching raw logs; invalidate it when the source is edited, rewound, or removed.
-- [ ] Split stable policy, workspace, and turn context; move rendering and enforceable policy out of prompts. Budget images, bytes, and tokens; benchmark cache, latency, success, and no-progress rates across adapters and recorded workflows.
+- [x] Separate stable policy, workspace, and request-local context. Remove duplicate rendering and tool enforcement instructions; enforce image count, encoded image size, request bytes, and estimated input tokens at provider dispatch. Replayed the audit's unchanged-read workflow and checked cacheable prefixes and encoded payloads for Anthropic and Copilot Responses.
+- [ ] Measure provider-reported cache reuse, network latency, and model task outcomes on approved live workloads. The offline replay (`cargo test --locked request_context::tests -- --nocapture`) measures payload bytes and local adapter time, validates stable prefixes, and counts deterministic workflow completion and blocked calls; it does not measure live hit or success rates.
 
 **Verify:** `cargo fmt --check`, `cargo build --locked`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and client-specific checks when changing client behavior.
 

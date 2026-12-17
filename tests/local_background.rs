@@ -80,12 +80,12 @@ fn worker_client(endpoint: &Path) -> reqwest::Client {
     http.build().unwrap()
 }
 
-fn has_submitter_preamble(body: &Value) -> bool {
+fn has_submitter_workspace(body: &Value) -> bool {
     body["messages"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|message| message["role"] == "system")
+        .filter(|message| message["role"] == "user")
         .flat_map(|message| {
             let content = &message["content"];
             content.as_str().into_iter().chain(
@@ -133,8 +133,8 @@ async fn a_scheduler_can_exit_and_a_later_client_can_follow_its_run() {
             assert!(uri.path().ends_with("/chat/completions"), "unexpected provider request: {uri}");
             if body["stream"] == true && body.to_string().contains("scheduled check") {
                 // The worker started in `first`, but the run must use the
-                // submitter's directory. The preamble check needs no shell.
-                let correct_cwd = has_submitter_preamble(&body) && body.to_string().contains(&project_note);
+                // submitter's directory. The request check needs no shell.
+                let correct_cwd = has_submitter_workspace(&body) && body.to_string().contains(&project_note);
                 #[cfg(unix)]
                 let correct_cwd = correct_cwd && body.to_string().contains(&hook_context);
                 saw_context.store(correct_cwd, Ordering::SeqCst);

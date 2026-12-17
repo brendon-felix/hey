@@ -109,6 +109,7 @@ impl Live {
     async fn prepare(
         &self,
         conversation: &[Arc<Message>],
+        overhead: u64,
     ) -> (Option<Vec<Arc<Message>>>, Option<String>) {
         let (view, from, summarized, reason) = {
             let mut state = self.lock();
@@ -118,7 +119,7 @@ impl Live {
                 .run
                 .take_compaction()
                 .map(|focus| CompactReason::Asked { focus });
-            let tokens = state.estimate(conversation, &view);
+            let tokens = state.estimate(conversation, &view, overhead);
             let due = !state.stalled && self.compactor.due(tokens);
             match asked.or(due.then_some(CompactReason::Threshold)) {
                 None => return (state.history(view), self.compactor.nearing(tokens)),
@@ -162,7 +163,9 @@ impl Live {
                         text: "nothing to compact yet".into(),
                     });
                 }
-                let note = self.compactor.nearing(state.estimate(conversation, &view));
+                let note = self
+                    .compactor
+                    .nearing(state.estimate(conversation, &view, overhead));
                 (state.history(view), note)
             }
             Err(error) => {
@@ -171,7 +174,9 @@ impl Live {
                     text: format!("not compacted: {error:#}"),
                 });
                 state.stalled |= reason == CompactReason::Threshold;
-                let note = self.compactor.nearing(state.estimate(conversation, &view));
+                let note = self
+                    .compactor
+                    .nearing(state.estimate(conversation, &view, overhead));
                 (state.history(view), note)
             }
         }
@@ -218,12 +223,12 @@ impl State {
     /// About how many tokens a call on `view` of `conversation` takes in:
     /// what the last was reported to, and the messages since, else the
     /// whole view.
-    fn estimate(&self, conversation: &[Arc<Message>], view: &[Arc<Message>]) -> u64 {
+    fn estimate(&self, conversation: &[Arc<Message>], view: &[Arc<Message>], overhead: u64) -> u64 {
         let anchored = self.anchor.as_ref().and_then(|anchor| {
             let since = conversation.get(anchor.through..)?;
-            Some(anchor.tokens + estimate_tokens(since))
+            Some(anchor.tokens.saturating_add(estimate_tokens(since)))
         });
-        anchored.unwrap_or_else(|| estimate_tokens(view))
+        anchored.unwrap_or_else(|| estimate_tokens(view).saturating_add(overhead))
     }
 
     /// `view` without its prompt, as a call is sent it in place of its
@@ -237,10 +242,10 @@ impl State {
 
 /// How many distinct inline images a call is sent. Leave room for a typical
 /// comparison batch; the separate byte limit still protects large requests.
-const KEEP_IMAGES: usize = 12;
+pub(crate) const KEEP_IMAGES: usize = 12;
 
 /// The most base64 bytes of images a call is sent, the newest first.
-const IMAGE_BYTES: usize = 3 * 1024 * 1024;
+pub(crate) const IMAGE_BYTES: usize = 3 * 1024 * 1024;
 
 fn image_size(image: &Image) -> usize {
     match &image.data {
@@ -263,25 +268,31 @@ fn image_id(image: &Image) -> Option<u64> {
 /// `messages` with all but the newest `keep` inline images, and any past
 /// `bytes` of base64 counting from the newest, replaced by a note; `None`
 /// when none is.
-fn evict_images(messages: &[Arc<Message>], keep: usize, bytes: usize) -> Option<Vec<Arc<Message>>> {
+pub(crate) fn evict_images(
+    messages: &[Arc<Message>],
+    keep: usize,
+    bytes: usize,
+) -> Option<Vec<Arc<Message>>> {
     let mut kept = HashSet::new();
     let mut total = 0usize;
+    let mut count = 0usize;
     let mut changed = false;
     let mut out: Vec<Arc<Message>> = messages.to_vec();
     let mut hidden = |image: &Image| -> Option<Text> {
-        let id = image_id(image)?;
-        if kept.contains(&id) {
+        let id = image_id(image);
+        if id.is_some_and(|id| kept.contains(&id)) {
             return Some(Text::from(
                 "[duplicate image; the same image is retained later in this context]",
             ));
         }
         let size = image_size(image);
-        if kept.len() >= keep || total.saturating_add(size) > bytes {
-            return Some(Text::from(
-                "[older image omitted to fit the request; use observations already recorded rather than rereading the same batch]",
-            ));
+        if count >= keep || total.saturating_add(size) > bytes {
+            return Some(Text::from("[image omitted to fit the request budget]"));
         }
-        kept.insert(id);
+        if let Some(id) = id {
+            kept.insert(id);
+        }
+        count += 1;
         total += size;
         None
     };
@@ -289,36 +300,36 @@ fn evict_images(messages: &[Arc<Message>], keep: usize, bytes: usize) -> Option<
         let Message::User { content } = &**message else {
             continue;
         };
-        let mut edited = content.clone();
-        let mut touched = false;
-        for part in edited.iter_mut().rev() {
+        // Clone the message only when a part actually needs replacing.
+        let mut edited = None;
+        for (index, part) in content.iter().enumerate().rev() {
             match part {
                 UserContent::Image(image) if let Some(note) = hidden(image) => {
-                    *part = UserContent::Text(note);
-                    touched = true;
+                    edited.get_or_insert_with(|| content.clone())[index] = UserContent::Text(note);
                 }
                 UserContent::ToolResult(result) => {
-                    for block in result.content.iter_mut().rev() {
+                    for (block_index, block) in result.content.iter().enumerate().rev() {
                         if let ToolResultContent::Image(image) = block
                             && let Some(note) = hidden(image)
+                            && let UserContent::ToolResult(edited) =
+                                &mut edited.get_or_insert_with(|| content.clone())[index]
                         {
-                            *block = ToolResultContent::Text(note);
-                            touched = true;
+                            edited.content[block_index] = ToolResultContent::Text(note);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        if touched {
+        if let Some(content) = edited {
             changed = true;
-            *message = Arc::new(Message::User { content: edited });
+            *message = Arc::new(Message::User { content });
         }
     }
     changed.then_some(out)
 }
 
-pub struct Hook(pub Arc<Live>);
+pub struct Hook(pub Arc<Live>, pub u64);
 
 impl AgentHook for Hook {
     async fn on_completion_call(
@@ -332,25 +343,7 @@ impl AgentHook for Hook {
             .cloned()
             .chain([Arc::new(event.prompt.clone())])
             .collect();
-        let (history, nearing) = self.0.prepare(&conversation).await;
-        // Images are sent again with every call, and providers refuse a
-        // request body over a few MB (413), whatever its token count.
-        let history = {
-            let sent = history.unwrap_or_else(|| {
-                let mut all = conversation.clone();
-                all.pop();
-                all
-            });
-            let mut with_prompt = sent.clone();
-            with_prompt.push(Arc::new(event.prompt.clone()));
-            match evict_images(&with_prompt, KEEP_IMAGES, IMAGE_BYTES) {
-                Some(mut evicted) => {
-                    evicted.pop();
-                    Some(evicted)
-                }
-                None => self.0.applied().is_some().then_some(sent),
-            }
-        };
+        let (history, nearing) = self.0.prepare(&conversation, self.1).await;
         if history.is_none() && nearing.is_none() {
             return CompletionCallAction::continue_run();
         }
@@ -486,7 +479,7 @@ mod tests {
 
         AgentBuilder::new(answering.clone())
             .tool(Load::default())
-            .add_hook(Hook(live.clone()))
+            .add_hook(Hook(live.clone(), 0))
             .default_max_turns(3)
             .build()
             .prompt("q3")

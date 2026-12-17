@@ -77,6 +77,11 @@ impl AgentHook for ProgressGuard {
         else {
             return OutcomeAction::proceed();
         };
+        // A skip's explanatory text is not an observed read result. Using
+        // it as the new fingerprint would let the next repeat run again.
+        if result.is_skipped() {
+            return OutcomeAction::proceed();
+        }
         let mut state = self.state();
         match result.error() {
             Some(error)

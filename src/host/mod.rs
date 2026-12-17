@@ -1593,73 +1593,71 @@ impl Host {
         let routed_read = routes.routable("read");
         let tools = crate::stock::tools(tools, permissions.clone(), routes.clone());
         let hooks = ToolHooks::new(self.scope(id), run.clone());
-        let builder = agent::builder(model, tools, routes, permissions, run.clone(), Some(hooks))
-            .name("hey")
-            .preamble(system_prompt)
-            .append_preamble(crate::stock::GUIDANCE)
-            .append_preamble(&setting.render());
-        let builder = match &workspace {
-            Some(note) => builder.append_preamble(note),
-            None => builder,
-        };
-        let builder = match skills.catalog(&request.prompt) {
-            Some(catalog) => builder.append_preamble(&catalog),
-            None => builder,
-        };
-        let builder = match request.client.as_ref() {
-            Some(ClientInfo {
-                skills: client_skills,
-                lent: Some(lent),
-                ..
-            }) => {
-                let builder = match &lent.deferred {
-                    Some(deferred) => builder.append_preamble(
-                        &crate::mcp::deferred::client_preamble(&lent.machine, deferred),
-                    ),
-                    None => builder,
-                };
-                let catalog = if routed_skills || routed_read {
-                    skills::client_catalog(
-                        &lent.machine,
-                        client_skills,
-                        &request.prompt,
-                        routed_skills,
-                    )
-                } else {
-                    None
-                };
-                match catalog {
-                    Some(catalog) => builder.append_preamble(&catalog),
-                    None => builder,
-                }
-            }
-            _ => builder,
-        };
-        let mut builder = builder
-            .default_max_turns(conf.max_turns)
-            .memory(self.sessions.store())
-            .add_hook(ResultLimit {
-                bytes: conf.result_bytes,
-                spill: agent::spill(),
-            })
-            .add_hook(run.record().clone())
-            .add_hook(Delivery(run.clone()))
-            .add_hook(compaction::Hook(compaction.clone()))
-            .add_hook(crate::budget::Budget::new(
-                conf.max_turns,
-                Some(run.clone()),
-            ))
-            .add_hook(crate::recovery::Recovery);
-        if let Some(deferred) = conf.toolbox.preamble() {
-            builder = builder.append_preamble(&deferred);
+        let mut context = crate::request_context::Workspace::new(setting.workspace());
+        context.add("project", workspace);
+        context.add(
+            "project_instructions",
+            thread
+                .instructions
+                .as_ref()
+                .and_then(Instructions::preamble),
+        );
+        let mut turn = setting.turn();
+        if let Some(catalog) = skills.catalog(&request.prompt) {
+            turn.push('\n');
+            turn.push_str(&catalog);
         }
-        if let Some(instructions) = thread
-            .instructions
-            .as_ref()
-            .and_then(Instructions::preamble)
+        if let Some(ClientInfo {
+            skills: client_skills,
+            lent: Some(lent),
+            ..
+        }) = request.client.as_ref()
         {
-            builder = builder.append_preamble(&instructions);
+            context.add(
+                "client_mcp",
+                lent.deferred
+                    .as_ref()
+                    .map(|deferred| crate::mcp::deferred::client_preamble(&lent.machine, deferred)),
+            );
+            if (routed_skills || routed_read)
+                && let Some(catalog) = skills::client_catalog(
+                    &lent.machine,
+                    client_skills,
+                    &request.prompt,
+                    routed_skills,
+                )
+            {
+                turn.push('\n');
+                turn.push_str(&catalog);
+            }
         }
+        context.add("host_mcp", conf.toolbox.preamble());
+        let policy = crate::request_context::policy(system_prompt);
+        let preamble_tokens = context.estimated_tokens(&policy);
+        let mut builder =
+            agent::builder(model, tools, routes, permissions, run.clone(), Some(hooks))
+                .name("hey")
+                .preamble(&policy)
+                .add_hook(crate::request_context::Present::new(
+                    model,
+                    context,
+                    turn,
+                    notes.clone(),
+                ))
+                .default_max_turns(conf.max_turns)
+                .memory(self.sessions.store())
+                .add_hook(ResultLimit {
+                    bytes: conf.result_bytes,
+                    spill: agent::spill(),
+                })
+                .add_hook(run.record().clone())
+                .add_hook(Delivery(run.clone()))
+                .add_hook(compaction::Hook(compaction.clone(), preamble_tokens))
+                .add_hook(crate::budget::Budget::new(
+                    conf.max_turns,
+                    Some(run.clone()),
+                ))
+                .add_hook(crate::recovery::Recovery);
         // Anthropic refuses a request without `max_tokens`, and the catalog
         // does not know every model's, so fall back to a safe amount.
         let max_tokens = conf.max_tokens.or_else(|| {
@@ -1743,12 +1741,11 @@ impl Host {
             user_started,
             memory_scope,
         } = answering;
-        let notes = self.lock().get(&id).map(|thread| thread.notes.clone());
         let restart = request
             .client
             .clone()
             .map(|client| Wake::restart(request.options.clone(), client, request.surface));
-        let conversing = self.converse(&id, &run, &agent, &model, request, &skills, notes);
+        let conversing = self.converse(&id, &run, &agent, &model, request, &skills);
         let ending = until_stopped(&run, conversing)
             .await
             .unwrap_or(Ending::Interrupted);
@@ -2046,7 +2043,6 @@ impl Host {
 
     /// Answers `request`, then what the user sent meanwhile that the model
     /// was not yet handed, until an answer leaves nothing waiting.
-    #[allow(clippy::too_many_arguments)]
     async fn converse(
         &self,
         id: &SessionId,
@@ -2055,7 +2051,6 @@ impl Host {
         model: &Model,
         request: RunRequest,
         skills: &Found,
-        notes: Option<Arc<Notes>>,
     ) -> Ending {
         let RunRequest {
             prompt,
@@ -2093,17 +2088,11 @@ impl Host {
         let mut message = self
             .message(&prompt, &attachments, skills, model, run)
             .await;
-        let planning = || notes.as_ref().is_some_and(|notes| notes.planning());
         if let Message::User { content } = &mut message {
             content.extend(added.into_iter().map(UserContent::text));
         }
         let (mut stops, mut rounds) = (0, 0);
         loop {
-            if planning()
-                && let Message::User { content } = &mut message
-            {
-                content.push(rig_core::message::UserContent::text(tools::PLAN_REMINDER));
-            }
             let ending = self
                 .respond(id, run, agent, message, options.thinking)
                 .await;

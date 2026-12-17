@@ -2,9 +2,7 @@
 /*                                preamble.rs                                 */
 /* -------------------------------------------------------------------------- */
 
-//! What hey tells the model after the system prompt: what it is, which
-//! machine its tools act on, and where the user is, so it neither guesses
-//! at its surroundings nor reaches for files on the wrong machine.
+//! Workspace facts and request-local information, kept apart from stable policy.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -40,8 +38,6 @@ pub struct Setting<'a> {
     /// How the user is talking to hey.
     pub surface: Surface,
     pub model: &'a str,
-    /// Kept for the whole conversation rather than the run's own time, so
-    /// the preamble stays the same and the provider's prompt cache works.
     pub started: Option<NaiveDateTime>,
     pub thread: &'a SessionId,
     /// Where conversations are saved.
@@ -58,7 +54,7 @@ pub struct Setting<'a> {
 }
 
 impl Setting<'_> {
-    pub fn render(&self) -> String {
+    pub fn workspace(&self) -> String {
         let lines = [
             Some(format!(
                 "You are hey {VERSION}, a command-line agent ({HOMEPAGE}), answering as `{}`.",
@@ -66,16 +62,7 @@ impl Setting<'_> {
             )),
             Some(self.host_line()),
             self.user_line(),
-            Some(self.surface_line()),
-            self.system_line(),
             self.windows_line(),
-            self.started.map(|started| {
-                format!(
-                    "This conversation started {} in the user's local time, and may have gone \
-                     on since; run `date` for the current time.",
-                    started.format("%A %Y-%m-%d %H:%M")
-                )
-            }),
             self.host
                 .config
                 .as_deref()
@@ -89,9 +76,8 @@ impl Setting<'_> {
                     )
                 }),
             Some(format!(
-                "Conversations are saved in {}, a log each, named by its id; this one is `{}`.",
-                self.sessions.display(),
-                self.thread.as_str()
+                "Conversations are saved in {}, named by their IDs.",
+                self.sessions.display()
             )),
             Some(format!(
                 "`@shared:` mentions attach from {}, a repository on the host every client can \
@@ -107,50 +93,6 @@ impl Setting<'_> {
             )),
             Some(self.memories_line()),
             self.skills_line(),
-            Some(
-                "Tool arguments are one JSON object each. `edit` takes `path` and either `old_text` \
-                 and `new_text` for one change (prefer this), or `edits`, a real JSON array of \
-                 such pairs, not a string of JSON; keep each edit small, and use `write` to \
-                 replace a whole file."
-                    .into(),
-            ),
-            Some(
-                "Change files only with the file tools, never through the shell: `edit` to \
-                 change part of a file (its `edits` array takes many changes in one call, \
-                 however large or spread out), `write` for a new file or a whole rewrite, \
-                 `move` and `delete` to rename and remove. Never use `sed`, `awk`, `perl`, \
-                 `python`, `tee`, `echo >`, `cat >`, heredocs or any other command to write, \
-                 patch or rewrite a file, even for a big or repetitive change: those fail \
-                 silently when a pattern does not match and show the user nothing to review. \
-                 Before each shell call, ask whether it changes a file; if it does, use a file \
-                 tool instead. Likewise `read` to look at a file, `search` for contents and \
-                 `list` for directories, not `cat`, `grep`, `ls` or `find`. Keep the shell for \
-                 what the tools cannot do, such as builds, tests and git, and run independent \
-                 calls together."
-                    .into(),
-            ),
-            Some(
-                "When a task splits into independent parts, such as searching several areas, \
-                 researching several questions or changing separate files, divide and conquer: \
-                 use `spawn_agents` to run them in parallel, each with a self-contained task, \
-                 and combine their reports. Do small or sequential work yourself."
-                    .into(),
-            ),
-            Some(
-                "Your replies are printed to the terminal as raw Markdown, so Markdown tables \
-                 come out misaligned. To show a table, call the `table` tool: the user sees it \
-                 drawn with borders even when tool output is hidden, so do not repeat it in your \
-                 reply, and never write a Markdown table yourself."
-                    .into(),
-            ),
-            Some(
-                "When the user mentions something you don't recognise or aren't sure of (a \
-                 project, tool, library, person, event, version, error message or recent \
-                 change), don't guess or pretend to know it: if you have `web_search`, use it \
-                 to find context first, and `fetch` the best pages when the snippets are not \
-                 enough. Look in the working directory too when it may be local."
-                    .into(),
-            ),
             self.spill.map(|dir| {
                 format!(
                     "Tool output too long to give you whole is kept whole in {}.",
@@ -163,7 +105,21 @@ impl Setting<'_> {
             .flatten()
             .map(|line| format!("\n- {line}"))
             .collect();
-        format!("\nSetting:{bullets}")
+        format!("Workspace:{bullets}")
+    }
+
+    pub fn turn(&self) -> String {
+        let started = self.started.map_or_else(String::new, |started| {
+            format!(
+                " (started {} in the user's local time)",
+                started.format("%A %Y-%m-%d %H:%M")
+            )
+        });
+        format!(
+            "Conversation `{}`{started}. {}",
+            self.thread.as_str(),
+            self.surface_line()
+        )
     }
 
     fn memories_line(&self) -> String {
@@ -320,27 +276,10 @@ impl Setting<'_> {
                                  questions in the app. Use concise Markdown that reads well on \
                                  a phone; do not rely on terminal-only UI or tools."
                 .into(),
-            Surface::Acp => "You run as an external agent in an editor through the Agent \
-                             Client Protocol (`hey --acp`), not in a terminal: replies are \
-                             shown in the editor's chat panel, which renders Markdown \
-                             properly, so the `table` tool is not needed."
-                .into(),
-        }
-    }
-
-    /// The operating system of the client that started the conversation, which
-    /// may differ from the host's.
-    fn system_line(&self) -> Option<String> {
-        let client = self.client?;
-        Some(format!(
-            "The client that started this conversation runs {} ({}); {}",
-            os_name(&client.machine.os),
-            client.machine.arch,
-            match client.machine.os.as_str() {
-                "windows" => "expect Windows paths and conventions on their machine.",
-                _ => "expect that system's paths and conventions on their machine.",
+            Surface::Acp => {
+                "The user is following this conversation in an editor's chat panel.".into()
             }
-        ))
+        }
     }
 
     /// Shell guidance, for whichever machines in play run Windows.
@@ -379,15 +318,6 @@ impl Setting<'_> {
              permissions, MCP servers and memory; every option, with its default, is documented \
              at {DEFAULTS}. Changes take effect {restart}."
         )
-    }
-}
-
-fn os_name(os: &str) -> &str {
-    match os {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        "linux" => "Linux",
-        other => other,
     }
 }
 

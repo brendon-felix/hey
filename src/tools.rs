@@ -20,13 +20,8 @@ pub const TODO: &str = "todo";
 pub const ASK_USER: &str = "ask_user";
 pub const EXIT_PLAN: &str = "exit_plan";
 
-/// What the model is told with a message sent in plan mode.
-pub const PLAN_REMINDER: &str = "<plan_mode>\nThis conversation is in plan mode: only tools \
-that change nothing run. Investigate, then present your plan with `exit_plan`; the user approves \
-it before you change anything.\n</plan_mode>";
-
-/// Whether `text` is the part of a user message that reminds the model of
-/// plan mode, rather than what the user typed.
+/// Whether an older saved message carries a harness reminder rather than
+/// user-authored text. Current plan state is attached only at dispatch.
 pub fn is_reminder(text: &str) -> bool {
     text.starts_with("<plan_mode>")
 }

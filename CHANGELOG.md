@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
 - Recall indexed, source-labeled decisions and user excerpts within the current project or task. Require an explicit note to learn personal memory; learning still uses a bounded recent view when embeddings fail.
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
+- Keep workspace and per-turn details out of the system prompt and check request size, image count, and estimated input tokens before contacting the model.
 - Merge asynchronous desktop attachment picks into the latest draft and keep image drafts out of steering, where images cannot be delivered.
 - Preserve automatic continuation requests until a run is admitted, without letting stale requests consume newer ones.
 - Keep the first native Git task download incremental when the client already has its verified base.

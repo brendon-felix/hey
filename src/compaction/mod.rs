@@ -31,6 +31,7 @@ use crate::protocol::Event;
 const NEARING_PERCENT: u64 = 80;
 
 pub use hook::{Applied, Hook, Live};
+pub(crate) use hook::{IMAGE_BYTES, KEEP_IMAGES, evict_images};
 pub use tool::Compact;
 
 pub const TOOL: &str = "compact";

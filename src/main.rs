@@ -51,6 +51,7 @@ mod read_many;
 mod recovery;
 mod render;
 mod repl;
+mod request_context;
 mod results;
 mod retry;
 mod route;
