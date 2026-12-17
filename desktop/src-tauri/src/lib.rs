@@ -1,0 +1,456 @@
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, time::Duration};
+
+use futures_util::StreamExt;
+use reqwest::{Client, Method, RequestBuilder, Response, Url, header};
+use serde::Deserialize;
+use serde_json::Value;
+use tauri::{Manager, State, ipc::Channel};
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::{Mutex, oneshot};
+
+#[cfg(target_os = "macos")]
+mod chrome;
+
+type Reply<T> = Result<T, String>;
+
+#[derive(Clone)]
+struct Remote {
+    root: Url,
+    http: Client,
+}
+
+#[derive(Default)]
+struct Workspace {
+    remote: Mutex<Option<Remote>>,
+    streams: Mutex<HashMap<String, oneshot::Sender<()>>>,
+}
+
+fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn origin(input: &str) -> Reply<Url> {
+    let url = Url::parse(input.trim()).map_err(error)?;
+    let local = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if !(url.scheme() == "https" || local && url.scheme() == "http")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Use an HTTPS server origin (HTTP is allowed only on localhost).".into());
+    }
+    Ok(url)
+}
+
+fn sensitive(value: &str) -> Reply<header::HeaderValue> {
+    let mut value = header::HeaderValue::from_str(value).map_err(error)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+impl Remote {
+    fn new(url: &str, token: &str, headers: HashMap<String, String>) -> Reply<Self> {
+        let root = origin(url)?;
+        let mut defaults = header::HeaderMap::new();
+        for (name, value) in headers {
+            let name = header::HeaderName::try_from(name).map_err(error)?;
+            if matches!(
+                name.as_str(),
+                "authorization" | "host" | "content-length" | "transfer-encoding" | "connection"
+            ) {
+                return Err(format!("Cannot override the {name} header"));
+            }
+            defaults.insert(name, sensitive(&value)?);
+        }
+        if token.trim().is_empty() {
+            return Err("A hey server token is required.".into());
+        }
+        defaults.insert(
+            header::AUTHORIZATION,
+            sensitive(&format!("Bearer {}", token.trim()))?,
+        );
+        defaults.insert("x-hey-protocol", header::HeaderValue::from_static("1"));
+        let http = Client::builder()
+            .default_headers(defaults)
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(75))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(error)?;
+        Ok(Self { root, http })
+    }
+
+    fn request(&self, method: Method, path: &str, body: Option<Value>) -> Reply<RequestBuilder> {
+        let url = api_url(&self.root, path)?;
+        let req = self.http.request(method.clone(), url);
+        Ok(match body {
+            Some(mut body) => {
+                let run = if path.ends_with("/outbox") {
+                    body.get_mut("run")
+                } else if path.ends_with("/edit-latest") {
+                    body.pointer_mut("/target/run")
+                } else {
+                    None
+                };
+                if let Some(run) = run
+                    && let Some(value) = run.as_str()
+                {
+                    *run = Value::from(value.parse::<u64>().map_err(error)?);
+                }
+                req.json(&body)
+            }
+            None if method == Method::PUT || method == Method::POST => req.json(&Value::Null),
+            None => req,
+        })
+    }
+}
+
+fn api_url(root: &Url, path: &str) -> Reply<Url> {
+    let url = root.join(path).map_err(error)?;
+    if !path.starts_with("/v1/")
+        || url.origin() != root.origin()
+        || !url.path().starts_with("/v1/")
+        || url.fragment().is_some()
+    {
+        return Err("Invalid hey API path.".into());
+    }
+    Ok(url)
+}
+
+async fn checked(req: RequestBuilder) -> Reply<Response> {
+    let response = req.send().await.map_err(|e| error(e.without_url()))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    // Do not surface arbitrary proxy HTML or disclose credentials echoed by an upstream.
+    if status == reqwest::StatusCode::UNAUTHORIZED
+        || status == reqwest::StatusCode::FORBIDDEN
+        || status.is_redirection()
+    {
+        return Err(format!(
+            "{status}: check the server token and any proxy credentials."
+        ));
+    }
+    if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+        return Err("The desktop app and server use different hey protocol versions.".into());
+    }
+    let mut response = response;
+    let detail = response
+        .chunk()
+        .await
+        .ok()
+        .flatten()
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes[..bytes.len().min(1024)])
+                .trim()
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let detail = if detail.starts_with('<') || detail.is_empty() {
+        String::new()
+    } else {
+        format!(": {detail}")
+    };
+    Err(format!("{status}{detail}"))
+}
+
+async fn install_remote(state: &Workspace, remote: Remote) -> Reply<Value> {
+    let defaults = checked(remote.request(Method::GET, "/v1/defaults", None)?)
+        .await?
+        .json::<Value>()
+        .await
+        .map_err(error)?;
+    if defaults.get("model").and_then(Value::as_str).is_none() {
+        return Err("This server did not return a hey model configuration.".into());
+    }
+    let url = remote.root.to_string();
+    *state.remote.lock().await = Some(remote);
+    state.streams.lock().await.clear();
+    Ok(serde_json::json!({"url": url, "defaults": defaults}))
+}
+
+#[tauri::command]
+async fn connect(
+    state: State<'_, Workspace>,
+    url: String,
+    token: String,
+    headers: HashMap<String, String>,
+) -> Reply<Value> {
+    install_remote(&state, Remote::new(&url, &token, headers)?).await
+}
+
+#[derive(Deserialize)]
+struct Config {
+    remote: Option<String>,
+    #[serde(default)]
+    remotes: HashMap<String, Profile>,
+}
+
+#[derive(Deserialize)]
+struct Profile {
+    url: String,
+    token: Option<String>,
+    token_file: Option<String>,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+fn expand(value: &str) -> Reply<String> {
+    let mut rest = value;
+    let mut expanded = String::new();
+    while let Some((text, after)) = rest.split_once("${") {
+        let (key, tail) = after
+            .split_once('}')
+            .ok_or("Unclosed environment variable reference in hey.toml")?;
+        expanded.push_str(text);
+        expanded.push_str(&std::env::var(key).map_err(|_| format!("{key} is not available in this app's environment. Supply the proxy credentials in Connection settings or launch Hey from your shell."))?);
+        rest = tail;
+    }
+    expanded.push_str(rest);
+    Ok(expanded)
+}
+
+fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<Remote> {
+    let path = config_dir.join("hey").join("hey.toml");
+    let cfg: Config = toml::from_str(
+        &std::fs::read_to_string(path).map_err(|_| "Couldn't read your hey CLI configuration.")?,
+    )
+    .map_err(|_| "Couldn't parse your hey CLI configuration.")?;
+    let selected = cfg.remote.as_deref().unwrap_or("fermi");
+    let profile = cfg
+        .remotes
+        .get(selected)
+        .ok_or("No active remote in your hey CLI configuration.")?;
+    let token = if let Some(token) = &profile.token {
+        expand(token)?
+    } else if let Some(location) = &profile.token_file {
+        let location = expand(location)?;
+        let path = location
+            .strip_prefix("~/")
+            .or_else(|| location.strip_prefix("~\\"))
+            .map_or_else(|| PathBuf::from(&location), |sub| home.join(sub));
+        let path = if path.is_absolute() {
+            path
+        } else {
+            config_dir.join("hey").join(path)
+        };
+        std::fs::read_to_string(path)
+            .map_err(|_| "Couldn't read the token file specified in hey.toml.")?
+    } else {
+        return Err(
+            "Your hey CLI profile doesn't specify a token or token file. Enter the token manually."
+                .into(),
+        );
+    };
+    let headers = profile
+        .headers
+        .iter()
+        .map(|(key, value)| Ok((key.clone(), expand(value)?)))
+        .collect::<Reply<HashMap<_, _>>>()?;
+    Remote::new(&profile.url, &token, headers)
+}
+
+#[tauri::command]
+async fn connect_cli(app: tauri::AppHandle, state: State<'_, Workspace>) -> Reply<Value> {
+    let dir = app.path().config_dir().map_err(error)?;
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map_or(dir, PathBuf::from);
+    let home = app.path().home_dir().map_err(error)?;
+    let remote = tauri::async_runtime::spawn_blocking(move || profile(dir, home))
+        .await
+        .map_err(error)??;
+    install_remote(&state, remote).await
+}
+
+async fn remote(state: &Workspace) -> Reply<Remote> {
+    state
+        .remote
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "Connect to a hey server first.".into())
+}
+
+#[tauri::command]
+async fn api_request(
+    state: State<'_, Workspace>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+    discard: bool,
+) -> Reply<Value> {
+    let method = match method.as_str() {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "DELETE" => Method::DELETE,
+        _ => return Err("Unsupported hey API method.".into()),
+    };
+    let response = checked(remote(&state).await?.request(method, &path, body)?).await?;
+    if discard || response.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let mut value = response.json().await.map_err(error)?;
+    if path.ends_with("/edit-latest") {
+        normalize_run(&mut value);
+    }
+    Ok(value)
+}
+
+// Random u64 run IDs cannot round trip through JavaScript numbers.
+fn normalize_run(value: &mut Value) {
+    if let Some(fields) = value.as_object_mut() {
+        for (name, value) in fields {
+            if name == "run" {
+                if let Some(run) = value.as_u64() {
+                    *value = Value::String(run.to_string());
+                }
+            } else if value.is_object() {
+                normalize_run(value);
+            }
+        }
+    }
+}
+
+fn send_line(out: &Channel<Value>, line: &[u8]) -> Reply<()> {
+    let mut value = serde_json::from_slice(line).map_err(error)?;
+    normalize_run(&mut value);
+    out.send(value).map_err(error)
+}
+
+async fn read_lines(response: Response, out: Channel<Value>, first_only: bool) -> Reply<()> {
+    const MAX_LINE: usize = 64 * 1024 * 1024;
+    let mut chunks = response.bytes_stream();
+    let mut line = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(error)?;
+        for part in chunk.split_inclusive(|&byte| byte == b'\n') {
+            if part.len() + line.len() > MAX_LINE {
+                return Err("The server sent an oversized event.".into());
+            }
+            line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if line.iter().any(|b| !b.is_ascii_whitespace()) {
+                    send_line(&out, &line)?;
+                    if first_only {
+                        return Ok(());
+                    }
+                }
+                line.clear();
+            }
+        }
+    }
+    if line.iter().any(|b| !b.is_ascii_whitespace()) {
+        send_line(&out, &line)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn api_stream(
+    state: State<'_, Workspace>,
+    id: String,
+    path: String,
+    on_event: Channel<Value>,
+    first_only: bool,
+) -> Reply<()> {
+    let req = remote(&state).await?.request(Method::GET, &path, None)?;
+    let (send, mut cancel) = oneshot::channel();
+    state.streams.lock().await.insert(id.clone(), send);
+    let result = tokio::select! {
+        _ = &mut cancel => Ok(()),
+        result = async { read_lines(checked(req).await?, on_event, first_only).await } => result,
+    };
+    state.streams.lock().await.remove(&id);
+    result
+}
+
+#[tauri::command]
+async fn cancel_stream(state: State<'_, Workspace>, id: String) -> Reply<()> {
+    state.streams.lock().await.remove(&id);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, url: String) -> Reply<()> {
+    let url = Url::parse(&url).map_err(error)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("Only ordinary web links can be opened.".into());
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(error)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .manage(Workspace::default())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                chrome::apply(&window)?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true)
+                )
+                && let Some(main) = window.app_handle().get_webview_window("main")
+            {
+                let _ = chrome::realign(&main);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
+        })
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            connect_cli,
+            api_request,
+            api_stream,
+            cancel_stream,
+            open_link
+        ])
+        .run(tauri::generate_context!())
+        .expect("could not start Hey desktop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_never_escape_the_selected_origin_or_api() {
+        let root = origin("https://hey.example").unwrap();
+        assert!(api_url(&root, "/v1/threads/a?history_limit=40").is_ok());
+        for path in [
+            "//evil.example/v1/defaults",
+            "/v1/../admin",
+            "/v1/%2e%2e/admin",
+            "/v1/foo#bar",
+        ] {
+            assert!(api_url(&root, path).is_err(), "{path}");
+        }
+        assert!(origin("http://localhost:7700").is_ok());
+        assert!(origin("http://hey.example").is_err());
+        assert!(origin("https://user@hey.example").is_err());
+    }
+}

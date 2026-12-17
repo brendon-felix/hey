@@ -1,0 +1,216 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+
+export const defaultUrl = 'https://hey.felixb.dev';
+export const threadPath = (id: string, suffix = '') => `/v1/threads/${encodeURIComponent(id)}${suffix}`;
+export const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+export const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export const api = <T>(method: string, path: string, body?: unknown, discard = false) =>
+  invoke<T>('api_request', { method, path, body: body ?? null, discard });
+
+export function stream<T>(path: string, handle: (event: T) => void, firstOnly = false) {
+  const id = crypto.randomUUID();
+  const onEvent = new Channel<T>(value => { if (!cancelled) handle(value); });
+  let cancelled = false;
+  const done = invoke<void>('api_stream', { path, id, firstOnly, onEvent });
+  return { done, cancel() { cancelled = true; void invoke('cancel_stream', { id }).catch(() => {}); } };
+}
+
+export async function first<T>(path: string): Promise<T> {
+  let value: T | undefined;
+  await stream<T>(path, line => { value = line; }, true).done;
+  if (value === undefined) throw new Error('The server didn’t return a snapshot.');
+  return value;
+}
+
+export interface Connection { url: string; defaults: { model: string; thinking: string | null } }
+export interface Thread { id: string; title: string; status: string; archived?: boolean; pinned?: boolean; project?: string; origin?: string }
+export type Activity = Record<string, { run?: string; status: string; archived?: boolean }>;
+export interface Model { reference: string; name?: string; thinking: boolean; context_window?: number }
+export interface Attachment { kind: 'file' | 'image'; path: string; text?: string; media_type?: string; data?: string }
+export interface Draft { text: string; files: Attachment[] }
+export const emptyDraft: Draft = { text: '', files: [] };
+export interface Outbox { paused: boolean; items: { id: string; kind: string; prompt: string; state: string }[] }
+export interface Project { name?: string; paths?: unknown; [key: string]: unknown }
+export interface Request { prompt: string; attachments: Attachment[]; model: string; thinking: string | null; system_prompt: string | null; goal: string | null; task: 'answer' | 'compact'; surface: 'json' }
+export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: { prompt: string } | null; history_start?: number; last_message_at?: number }
+export interface SavedMessage { role: string; content: Block[] }
+export interface Block { type: string; text?: string; id?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string }
+export interface Ask { kind: string; question?: string; choices?: string[]; plan?: string; name?: string; agent?: string; machine?: string; path?: string }
+export interface Event {
+  event: string; at?: number; run?: string; id?: number; ask?: Ask; action?: Record<string, unknown>;
+  text?: string; name?: string; args?: string; machine?: string; call?: unknown; result?: Block;
+  prompt?: string; on?: boolean; summary?: string; agent?: string; label?: string; step?: Event;
+  ending?: { outcome: string; error?: string }; saved?: number; tokens?: number;
+}
+
+export function newThreadId(now = new Date(), random = crypto.randomUUID()) {
+  const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}${pad(now.getMilliseconds(), 3)}_${random.replaceAll('-', '').slice(0, 16)}`;
+}
+
+export async function readFiles(files: FileList | File[], existing: Attachment[]): Promise<Attachment[]> {
+  const attachments = [...existing];
+  const mime: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' };
+  for (const file of Array.from(files)) {
+    if (file.size > 512 * 1024) throw new Error(`${file.name}: choose a file smaller than 512 KB.`);
+    const path = file.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) || 'Attachment';
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const media_type = mime[file.type];
+    if (media_type) {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      attachments.push({ kind: 'image', path, media_type, data: btoa(binary) });
+    } else {
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new Error(`${path}: choose a UTF-8 text file or an image.`); }
+      if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) throw new Error(`${path}: this looks like a binary file.`);
+      attachments.push({ kind: 'file', path, text });
+    }
+  }
+  if (new TextEncoder().encode(JSON.stringify(attachments)).length > 1_500_000) throw new Error('These attachments are too large to send together.');
+  return attachments;
+}
+
+export type Part =
+  | { kind: 'text' | 'thought' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
+  | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string }
+  | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string };
+export type Row = { key: string; index: number; role: 'user' | 'assistant' | 'summary'; text?: string; parts?: Part[]; images?: string[] };
+export interface Run { id?: string; cursor: number; prompt: string; parts: Part[]; approvals: Record<number, Ask>; status: string; end?: Event['ending']; tokens?: number }
+
+const stringify = (key: unknown) => typeof key === 'string' ? key : key == null ? undefined : JSON.stringify(key);
+function parse(text?: string): unknown { try { return text && JSON.parse(text); } catch { return text; } }
+function addResult(parts: Part[], result: Block): Part[] {
+  const key = stringify(result.call_id ?? result.id);
+  let index = parts.findLastIndex(p => p.kind === 'tool' && key != null && p.id === key);
+  if (index < 0) index = parts.findLastIndex(p => p.kind === 'tool' && p.result === undefined);
+  if (index < 0) return [...parts, { kind: 'tool', name: 'Tool result', args: null, result }];
+  return parts.map((p, i) => p.kind === 'tool' && i === index ? { ...p, result } : p);
+}
+
+export function applyEvent(run: Run, e: Event): Run {
+  if (e.at != null && e.at <= run.cursor && e.event !== 'began') return run;
+  const next = { ...run, cursor: Math.max(run.cursor, e.at ?? 0) };
+  const push = (part: Part) => { next.parts = [...run.parts, part]; };
+  const last = run.parts.at(-1);
+  switch (e.event) {
+    case 'began': next.id = e.run; break;
+    case 'text':
+      next.status = 'Responding';
+      if (last?.kind === 'text' && !last.closed) next.parts = [...run.parts.slice(0, -1), { ...last, text: last.text + (e.text ?? '') }];
+      else push({ kind: 'text', text: e.text ?? '' });
+      break;
+    case 'part_end': if (last?.kind === 'text') next.parts = [...run.parts.slice(0, -1), { ...last, closed: true }]; break;
+    case 'reasoning': next.status = 'Thinking'; break;
+    case 'thought': push({ kind: 'thought', text: 'Thought through the request' }); break;
+    case 'tool_call_start': next.status = `Preparing ${e.name ?? 'an action'}`; break;
+    case 'tool_call': next.status = `Running ${e.name ?? 'an action'}`; push({ kind: 'tool', name: e.name ?? 'Tool', id: stringify(e.call), args: parse(e.args), machine: e.machine }); break;
+    case 'output': {
+      const index = run.parts.findLastIndex(p => p.kind === 'tool' && p.result === undefined);
+      next.parts = run.parts.map((p, i) => p.kind === 'tool' && index === i ? { ...p, output: ((p.output ?? '') + (e.text ?? '')).slice(-200_000) } : p);
+      break;
+    }
+    case 'tool_result': if (e.result) next.parts = addResult(run.parts, e.result); next.status = 'Waiting for model'; break;
+    case 'notice': case 'steered': case 'compacted': case 'attached':
+      push({ kind: { notice: 'notice', steered: 'steer', compacted: 'summary', attached: 'notice' }[e.event] as 'notice' | 'steer' | 'summary', text: e.text ?? e.prompt ?? e.summary ?? `Attached ${e.name}` }); break;
+    case 'agent_started': push({ kind: 'agent', id: e.agent ?? '', label: e.label ?? 'Subagent' }); break;
+    case 'agent_ended': next.parts = run.parts.map(p => p.kind === 'agent' && p.id === e.agent ? { ...p, done: true } : p); break;
+    case 'approval': if (e.id != null && e.ask) next.approvals = { ...run.approvals, [e.id]: e.ask }; break;
+    case 'decided': if (e.id != null) { next.approvals = { ...run.approvals }; delete next.approvals[e.id]; } break;
+    case 'context': next.tokens = e.tokens; break;
+    case 'end': next.end = e.ending ?? { outcome: 'answered' }; next.approvals = {}; break;
+  }
+  return next;
+}
+
+const summaryPrefix = 'The conversation before this point was compacted into this summary:\n\n<summary>\n';
+function hidden(text: string) {
+  return text.startsWith('<context>\nThe following items were attached by the user.') && text.endsWith('\n</context>')
+    || text.startsWith('<plan_mode>\nThis conversation is in plan mode:') && text.endsWith('\n</plan_mode>')
+    || text === 'The hey host restarted while you were answering, which stopped your reply. Carry on from where you left off, unless it was already done.';
+}
+
+export function historyRows(messages: SavedMessage[], start = 0): Row[] {
+  const rows: Row[] = [];
+  let parts: Part[] = [];
+  let replyStart = 0;
+  const flush = (through: number) => {
+    if (parts.length) rows.push({ key: `a:${start + replyStart}`, index: start + through, role: 'assistant', parts });
+    parts = [];
+  };
+  messages.forEach((m, i) => {
+    const blocks = Array.isArray(m.content) ? m.content : [];
+    if (m.role === 'assistant') {
+      if (!parts.length) replyStart = i;
+      for (const b of blocks) {
+        if (b.type === 'text' && b.text) parts.push({ kind: 'text', text: b.text, closed: true });
+        if (b.type === 'reasoning') parts.push({ kind: 'thought', text: 'Thought through the request' });
+        if (b.type === 'toolcall' && b.function) parts.push({ kind: 'tool', name: b.function.name, id: stringify(b.id), args: b.function.arguments });
+      }
+    }
+    if (m.role === 'user') {
+      for (const b of blocks) if (b.type === 'toolresult') { if (!parts.length) replyStart = i; parts = addResult(parts, b); }
+      const text = blocks.flatMap(b => b.type === 'text' && b.text?.trim() && !hidden(b.text) ? [b.text] : []).join('\n\n');
+      const images = blocks.filter(b => b.type === 'image').map(imageUrl).filter((value): value is string => !!value);
+      if (text || images.length) {
+        flush(i);
+        if (text.startsWith(summaryPrefix) && text.endsWith('\n</summary>')) rows.push({ key: `s:${start + i}`, index: start + i, role: 'summary', text: text.slice(summaryPrefix.length, -11) });
+        else rows.push({ key: `u:${start + i}`, index: start + i, role: 'user', text, images });
+      }
+    }
+  });
+  flush(messages.length);
+  return rows;
+}
+
+function imageUrl(block: Block): string | undefined {
+  const source = typeof block.data === 'string' ? block.data : (block.data as { data?: string } | null)?.data;
+  if (!source || !/^[A-Za-z0-9+/=\s]+$/.test(source)) return undefined;
+  const type = (block.media_type ?? 'png').replace(/^image\//, '');
+  if (!['png', 'jpeg', 'gif', 'webp'].includes(type)) return undefined;
+  return `data:image/${type};base64,${source}`;
+}
+
+export const replyText = (parts: Part[] = []) => parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('\n\n');
+export function pretty(value: unknown): string {
+  return typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value, null, 2);
+}
+
+export function toolResult(result: unknown): string {
+  const blocks = (result as Block | undefined)?.content;
+  if (!Array.isArray(blocks)) return pretty(result);
+  return blocks.map(block => typeof block?.text === 'string' ? block.text : pretty(block)).join('\n');
+}
+
+export function toolLabel(part: Extract<Part, { kind: 'tool' }>): string {
+  const safe = typeof part.args === 'string' ? parse(part.args) : part.args;
+  const args = safe as { path?: string; command?: string; query?: string; url?: string; from?: string; to?: string } | null;
+  return [args?.path, args?.command, args?.query, args?.url, args?.from && args?.to && `${args.from} → ${args.to}`].find((item): item is string => typeof item === 'string') ?? '';
+}
+
+export const isFileChange = (name: string) => ['write', 'edit', 'move', 'delete'].includes(name);
+export const isShell = (name: string) => name === 'shell' || name === 'bash';
+
+export function changesOf(part: Extract<Part, { kind: 'tool' }>): string {
+  const args = (typeof part.args === 'string' ? parse(part.args) : part.args) as { content?: unknown; old_text?: unknown; new_text?: unknown; edits?: unknown[] } | null | undefined;
+  if (part.name === 'write' && typeof args?.content === 'string') {
+    const lines = args.content.slice(0, 8000).replace(/\n$/, '').split('\n');
+    return lines.slice(0, 60).map(line => `+ ${line}`).concat(lines.length > 60 || args.content.length > 8000 ? ['…'] : []).join('\n');
+  }
+  if (part.name !== 'edit' || !args) return '';
+  const edits = Array.isArray(args.edits) ? args.edits : [args];
+  const preview = edits.slice(0, 6).flatMap(edit => {
+    if (!edit || typeof edit !== 'object' || !('old_text' in edit) || !('new_text' in edit)) return [];
+    if (typeof edit.old_text !== 'string' || typeof edit.new_text !== 'string' || edit.old_text === edit.new_text) return [];
+    const before = edit.old_text.split('\n'), after = edit.new_text.split('\n');
+    let prefix = 0, suffix = 0;
+    while (prefix < Math.min(before.length, after.length) && before[prefix] === after[prefix]) prefix++;
+    while (suffix < Math.min(before.length, after.length) - prefix && before.at(-suffix - 1) === after.at(-suffix - 1)) suffix++;
+    const format = (lines: string[], marker: string) => lines.slice(prefix, Math.min(lines.length - suffix, prefix + 20)).map(line => `${marker} ${line.slice(0, 400)}`);
+    return [[...format(before, '-'), ...format(after, '+'), ...(Math.max(before.length, after.length) - prefix - suffix > 20 ? ['…'] : [])].join('\n')];
+  });
+  if (edits.length > 6) preview.push('…');
+  return preview.join('\n\n');
+}
+
+export function queueId() { return crypto.randomUUID(); }

@@ -1,3 +1,13 @@
+# Desktop client
+
+**Goal:** A Tauri desktop workspace for the existing remote hey host, with the Subthread/Writeback window shell and the same conversation and outbox behavior as the other clients.
+
+**Done:** macOS window clip and traffic lights match Writeback (29pt continuous corners, lights centered 27pt from the top, 20pt apart). The 8pt-inset sidebar has a single sliding toggle and a resizable dock. The transcript scrolls under a 64px feathered blur/tint. The workspace includes remote history and streaming, conversation management, tool input/output and diff review, draft isolation, edit/branch, model choices, attachment picking, approvals, and the shared queue. It builds and installs as `~/Applications/Hey.app` on turing.
+
+**Verify:** `cd desktop && npm test && npm run build && npx playwright test && cargo test --locked --manifest-path src-tauri/Cargo.toml`. Native packaging: `nu desktop/install.nu`. The browser tests use mocked IPC; the app can connect to fermi using the turing CLI profile. Windows executes the NSIS installer in the Desktop Actions job.
+
+**Next:** Verify the Windows install job and collect hands-on feedback. Terminal-only facilities and persistence of GUI-entered credentials remain outside this milestone.
+
 # Android client
 
 **Verified:** The signed 0.2.2 app on the physical Pixel 10 opened and continued two saved fermi threads over private HTTPS, and answered a terminal-started request after backgrounding. The emulator verified draft isolation and catching up after a network drop.

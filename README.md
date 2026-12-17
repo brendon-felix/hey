@@ -936,6 +936,13 @@ recall = 20
 # enabled = false                           # turn memory off
 ```
 
+## Desktop client
+
+The [Tauri desktop app](desktop/README.md) connects to a hey host from macOS,
+Windows, or Linux. It shares conversations and the outbox with other clients,
+streams replies and tool activity, and supports plan review and prompt editing.
+Build and install it with `nu desktop/install.nu`.
+
 ## Android client
 
 The experimental [native Android client](android/README.md) opens existing remote

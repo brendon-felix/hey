@@ -1,0 +1,84 @@
+# Hey Desktop
+
+A Tauri 2 desktop client for a remote `hey --serve` host. Conversations, runs,
+permissions, and the shared outbox live on the host. The desktop window does
+not run a model or execute host tools locally.
+
+## Install from source
+
+Install Nushell 0.110+, Node.js 22.12+, Rust, and the [Tauri desktop prerequisites](https://v2.tauri.app/start/prerequisites/).
+From the repository root:
+
+```text
+nu desktop/install.nu
+```
+
+- **macOS:** Builds and ad-hoc signs `Hey.app`, verifies the signature, and
+  installs it into `~/Applications`. Quit Hey Desktop before reinstalling.
+- **Windows:** Build from the MSVC Rust toolchain with Visual Studio Build
+  Tools (Desktop development with C++) and WebView2. The script runs the NSIS
+  installer for the current user, waits for it, and checks its exit status.
+  Open **Hey** from the Start menu. No Bash or Unix tools are required.
+- **Linux:** With the Tauri WebKitGTK dependencies installed, builds the binary
+  and installs `~/.local/bin/hey-desktop`.
+
+Use `--bundle-only` to build without installing. On macOS, `--open` opens
+Hey after installation.
+
+## Connect
+
+Hey first tries the active remote in your local `hey.toml`. It reads the
+profile's `token` or `token_file` and proxy headers in Rust; the WebView does
+not receive those stored credentials. CLI profiles that keep the token only
+in the CLI keychain are not imported. Use **Connection settings** to enter a
+server token and, if needed, Cloudflare Access service credentials. These are
+session-only. Do not put credentials in the server URL.
+
+For a CLI profile with proxy credentials supplied by shell environment
+variables, launch the installed app from that shell rather than Finder:
+
+```text
+~/Applications/Hey.app/Contents/MacOS/hey-desktop
+```
+
+The default address in the manual form is `https://hey.felixb.dev`. The same
+app can use any compatible trusted HTTPS origin (or HTTP on loopback).
+
+## Use
+
+- **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+K** searches by title or
+  project. **⌘/Ctrl+Shift+K** opens commands. **⌘/Ctrl+B** toggles the sidebar.
+  Use the navigation arrows to switch between recently opened views.
+- Right-click a conversation or use its **…** button to rename, pin, assign a
+  project, archive, restore, branch, or move it to Trash.
+- Use **Enter** to send, **Shift+Enter** for a newline. During a response the
+  composer opens Queue, Steer, and Interrupt choices. **⌘/Ctrl+Enter** queues
+  a follow-up when the host supports it. Stop leaves a shared queue paused so
+  you can review it; Interrupt and send is only offered on an empty, unpaused
+  shared queue so it does not jump ahead of another client's work.
+- Expand an activity summary to inspect inputs and output. Tool and question
+  decisions go to the exact active run. Edit the latest prompt with host
+  confirmation, or edit an earlier prompt in a new branch. Paste, drop, or pick
+  UTF-8 files or PNG, JPEG, GIF, or WebP images (512 KB each).
+- The current host exposes queued prompt text, not attachments, when another
+  client takes a message back. Hey Desktop can restore its own queued
+  attachments within the same app session.
+
+Desktop supports the remote conversation workflows; it does not yet replace
+terminal-only facilities such as client-lent shell/MCP tools, native Git sync,
+terminal pane controls, headless scheduling, or agent hooks configuration.
+
+## Development
+
+```text
+cd desktop
+npm ci
+npm run tauri -- dev
+npm test
+npx playwright install firefox
+npx playwright test
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+The browser suite uses a fixture for Tauri IPC and never connects to a real
+hey host. Regenerate the bundle icon with `npm run tauri -- icon public/hey.svg`.

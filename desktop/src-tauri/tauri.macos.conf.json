@@ -1,0 +1,5 @@
+{
+  "app": {
+    "windows": [{"label":"main","title":"Hey","width":1160,"height":800,"minWidth":620,"minHeight":520,"titleBarStyle":"Overlay","hiddenTitle":true,"decorations":false,"visible":false,"dragDropEnabled":false}]
+  }
+}

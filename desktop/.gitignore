@@ -1,0 +1,16 @@
+node_modules/
+dist/
+playwright-report/
+test-results/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/*
+!src-tauri/icons/icon.png
+!src-tauri/icons/icon.ico
+!src-tauri/icons/icon.icns
+!package.json
+!package-lock.json
+!tsconfig.json
+!src-tauri/tauri.conf.json
+!src-tauri/tauri.macos.conf.json
+!src-tauri/capabilities/default.json
