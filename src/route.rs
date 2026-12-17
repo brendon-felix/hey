@@ -90,7 +90,7 @@ impl Kit {
                 .collect(),
         };
         let Some(lent) = &self.lent else {
-            return (own, Arc::new(Routes::default()));
+            return (own, Arc::new(Routes::host_only(&self.host)));
         };
         let routes = Arc::new(Routes::new(&self.host, lent, &own).with_run(self.run.clone()));
         let mut tools: Vec<DynamicTool> = own
@@ -239,6 +239,34 @@ impl std::fmt::Debug for Routes {
 }
 
 impl Routes {
+    pub(crate) fn host_only(host: &str) -> Self {
+        Self {
+            host: host.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// Check the gateway's outer routing field, without interpreting a
+    /// host-only tool's inner `machine` domain parameter as a route.
+    pub fn check_gateway_route(&self, tool: &str, machine: &Value) -> Result<(), String> {
+        let machine = match machine {
+            Value::Null => return Ok(()),
+            Value::String(machine) if machine.trim().is_empty() => return Ok(()),
+            Value::String(machine) => machine,
+            _ => return Err(format!("`{ARG}` must be a machine name or null")),
+        };
+        match self.on.get(tool) {
+            None if *machine != self.host => Err(format!(
+                "`{tool}` is host-only and cannot run on `{machine}`. Omit the outer `{ARG}` to use the host."
+            )),
+            Some(On::Client) if Some(machine.as_str()) != self.client.as_deref() => Err(format!(
+                "`{tool}` is only available on `{}`; cannot route it to `{machine}`.",
+                self.client.as_deref().unwrap_or_default()
+            )),
+            _ => self.target(tool, Some(machine)).map(|_| ()),
+        }
+    }
+
     fn new(host: &str, lent: &Lent, own: &[DynamicTool]) -> Self {
         let on = lent
             .tools
@@ -287,6 +315,10 @@ impl Routes {
         self.on.contains_key(tool)
     }
 
+    pub fn shared(&self, tool: &str) -> bool {
+        self.on.get(tool) == Some(&On::Either)
+    }
+
     /// Where a call to `tool` with `args` runs.
     pub fn target_of(&self, tool: &str, args: &str) -> Result<Target, String> {
         let args: Value = serde_json::from_str(args).unwrap_or_default();
@@ -297,7 +329,10 @@ impl Routes {
     /// have that names none runs on the host.
     fn target(&self, tool: &str, machine: Option<&str>) -> Result<Target, String> {
         let client = || self.client.clone().unwrap_or_default();
-        match (self.on.get(tool), machine) {
+        match (
+            self.on.get(tool),
+            machine.filter(|name| !name.trim().is_empty()),
+        ) {
             (None, _) => Ok(Target::Host),
             (Some(On::Client), _) => Ok(Target::Client(client())),
             (Some(On::Either), Some(machine)) if machine == self.host => Ok(Target::Host),

@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::mcp::deferred::rank::{Candidate, ranked};
 use crate::mcp::deferred::{
-    BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, preferred_builtin,
+    BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, check_gateway,
+    preferred_builtin,
 };
 use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
@@ -77,6 +78,7 @@ pub fn tools(
             move |context, args| {
                 let (deferred, permissions, routes, mcp_search) = (deferred.clone(), permissions.clone(), routes.clone(), mcp_search.clone());
                 Box::pin(async move {
+                    check_gateway(SEARCH, &args, &routes).map_err(ToolExecutionError::invalid_args)?;
                     let server = args.get("server").and_then(Value::as_str);
                     let query = args.get("query").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let route_args = args.to_string();
@@ -133,11 +135,12 @@ pub fn tools(
         move |context, args| {
             let (deferred, mcp_call, routes) = (deferred.clone(), mcp_call.clone(), routes.clone());
             Box::pin(async move {
+                check_gateway(CALL, &args, &routes).map_err(ToolExecutionError::invalid_args)?;
                 let invalid_arguments = || ToolExecutionError::invalid_args("Provide the tool name and `arguments` as a JSON object string matching the schema from `tool_search`.");
                 if args.get("server").and_then(Value::as_str) == Some(BUILTIN) {
-                    let (name, args) = builtin_call(&args, &routes).ok_or_else(invalid_arguments)?;
+                    let (name, inner) = builtin_call(&args, &routes).ok_or_else(invalid_arguments)?;
                     let tool = deferred.iter().find(|t| t.name().as_str() == name).ok_or_else(|| missing(name))?;
-                    return tool.run_with(context, args).await;
+                    return tool.run_with(context, inner).await;
                 }
                 if let Some((server, tool)) = args.get("server").and_then(Value::as_str).zip(args.get("tool").and_then(Value::as_str))
                     && let Some(builtin) = preferred_builtin(server, tool)
@@ -308,6 +311,28 @@ mod tests {
             let error = call.run(args).await.unwrap_err();
             assert!(error.message().contains("JSON object string"));
         }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_call_rejects_non_host_routes_for_host_only_builtins() {
+        let stock = tools(
+            vec![tool("host_only", "host-only test tool")],
+            Arc::default(),
+            Arc::new(Routes::host_only("fermi")),
+        );
+        let gateway = stock
+            .iter()
+            .find(|tool| tool.name().as_str() == CALL)
+            .unwrap();
+        let mut args = json!({
+            "server": BUILTIN, "tool": "host_only", "machine": "laptop",
+            "arguments": {"machine": "laptop"},
+        });
+        let error = gateway.run(args.clone()).await.unwrap_err();
+        assert!(error.message().contains("host-only"));
+        args[ARG] = json!("fermi");
+        let result = gateway.run(args).await.unwrap();
+        assert_eq!(result.as_json(), Some(&json!({"machine": "laptop"})));
     }
 
     #[test]

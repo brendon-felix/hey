@@ -131,7 +131,7 @@ impl Config {
     fn parse(text: &str, machine: &str, os: &str) -> Result<Self> {
         let config: Self = toml::from_str(text)?;
         if config.on.is_empty() {
-            return Ok(config);
+            return config.validate_mcp_names();
         }
         let mut root: toml::Table = toml::from_str(text)?;
         root.remove("on");
@@ -143,6 +143,8 @@ impl Config {
             merge(&mut merged, overlay.clone());
             toml::Value::Table(merged)
                 .try_into::<Self>()
+                .map_err(anyhow::Error::from)
+                .and_then(Self::validate_mcp_names)
                 .with_context(|| format!("in `[on.{name}]`"))?;
         }
         for name in [os, machine] {
@@ -150,7 +152,17 @@ impl Config {
                 merge(&mut applied, overlay.clone());
             }
         }
-        Ok(toml::Value::Table(applied).try_into()?)
+        toml::Value::Table(applied)
+            .try_into::<Self>()?
+            .validate_mcp_names()
+    }
+
+    fn validate_mcp_names(self) -> Result<Self> {
+        anyhow::ensure!(
+            !self.mcp_servers.contains_key(crate::mcp::deferred::BUILTIN),
+            "MCP server name `builtin` is reserved for hey's tools"
+        );
+        Ok(self)
     }
 }
 
@@ -1155,6 +1167,17 @@ mod tests {
         assert!(error("[tools]\ndefault = \"maybe\"").contains("unknown variant"));
         assert!(error("thinking = \"huge\"").contains("unknown variant"));
         assert!(error("[server]\ntoken = \"t\"\ntoken_file = \"f\"").contains("not both"));
+    }
+
+    #[test]
+    fn builtin_is_reserved_even_in_another_machines_overlay() {
+        for config in [
+            "[mcp_servers.builtin]\ncommand = 'tool'",
+            "[on.other.mcp_servers.builtin]\ncommand = 'tool'",
+        ] {
+            let error = Config::parse(config, "here", "linux").unwrap_err();
+            assert!(format!("{error:#}").contains("`builtin` is reserved"));
+        }
     }
 
     #[test]

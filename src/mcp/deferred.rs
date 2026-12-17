@@ -21,7 +21,7 @@ use rig_rmcp::McpConnection;
 use rmcp::model::ResourceContents;
 use serde_json::{Value, json};
 
-use super::{Tool, model_name};
+use super::Tool;
 
 pub(crate) mod rank;
 use rank::{Candidate, ranked};
@@ -69,12 +69,28 @@ pub fn builtin_call<'a>(
     let tool = args.get("tool")?.as_str()?;
     let mut inner = crate::lenient::normalize(tool, call_arguments(args)?);
     // For host-only tools an inner `machine` may be a tool parameter, not a route.
-    if routes.routable(tool)
-        && let Some(machine) = args.get(crate::route::ARG).filter(|value| !value.is_null())
+    if routes.shared(tool)
+        && let Some(machine) = args[crate::route::ARG]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
     {
-        inner[crate::route::ARG] = machine.clone();
+        inner[crate::route::ARG] = machine.into();
     }
     Some((tool, inner))
+}
+
+/// Validate the outer route before approval and again at gateway execution.
+pub fn check_gateway(
+    gateway: &str,
+    args: &Value,
+    routes: &crate::route::Routes,
+) -> Result<(), String> {
+    let target = if gateway == CALL && args["server"].as_str() == Some(BUILTIN) {
+        args["tool"].as_str().unwrap_or(gateway)
+    } else {
+        gateway
+    };
+    routes.check_gateway_route(target, &args[crate::route::ARG])
 }
 
 pub fn resolved_builtin(
@@ -122,8 +138,7 @@ pub struct Deferred {
     servers: Vec<Server>,
 }
 
-/// The name a deferred tool's permission is kept under, `mcp__<server>__<tool>`,
-/// when `args` call one through `mcp_call`.
+/// The original server/tool permission identity for a gateway call.
 pub fn called(tool: &str, args: &str) -> Option<String> {
     if tool != CALL {
         return None;
@@ -134,7 +149,7 @@ pub fn called(tool: &str, args: &str) -> Option<String> {
     Some(if server == BUILTIN {
         tool.to_owned()
     } else {
-        model_name(server, tool)
+        crate::permissions::mcp_key(server, tool)
     })
 }
 
@@ -189,7 +204,9 @@ impl Deferred {
             .filter_map(|(server, tool)| {
                 if preferred_builtin(server, mcp_tool(tool)).is_some()
                     || permissions.is_some_and(|p| {
-                        p.planning() || p.get(&tool.name) == crate::permissions::Permission::Deny
+                        p.planning()
+                            || p.get(&tool.origin.identity(&tool.name))
+                                == crate::permissions::Permission::Deny
                     })
                 {
                     return None;
@@ -459,10 +476,33 @@ pub fn client_preamble(machine: &str, listed: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions::Origin;
+    use crate::permissions::{Origin, Permission, Permissions};
+
+    #[test]
+    fn colliding_provider_aliases_do_not_share_permissions() {
+        let dashed = tool("web", "read.file", "read");
+        let underscored = tool("web", "read_file", "read");
+        assert_eq!(dashed.name, underscored.name);
+        let rules: crate::config::Tools =
+            toml::from_str("[permissions]\n\"mcp:web:read.file\" = \"deny\"").unwrap();
+        let permissions = Permissions::resolve(
+            [&dashed, &underscored].map(|entry| (entry.name.as_str(), &entry.origin)),
+            &rules,
+        );
+        let call_key =
+            |tool| called(CALL, &json!({"server":"web","tool":tool}).to_string()).unwrap();
+        assert_eq!(permissions.get(&call_key("read.file")), Permission::Deny);
+        permissions.allow(&call_key("read_file"));
+        assert_eq!(permissions.get(&call_key("read_file")), Permission::Allow);
+        assert_eq!(permissions.get(&call_key("read.file")), Permission::Deny);
+        assert_ne!(
+            crate::permissions::mcp_key("a:b", "c"),
+            crate::permissions::mcp_key("a", "b:c")
+        );
+    }
 
     fn tool(server: &str, tool: &str, description: &str) -> Tool {
-        let name = model_name(server, tool);
+        let name = crate::mcp::model_name(server, tool);
         Tool {
             tool: DynamicTool::new(
                 ToolName::new(name.clone()).unwrap(),
@@ -570,7 +610,7 @@ mod tests {
     #[test]
     fn a_call_is_permitted_as_the_tool_it_calls() {
         let args = r#"{"server": "web", "tool": "scrape", "arguments": {}}"#;
-        assert_eq!(called(CALL, args).as_deref(), Some("mcp__web__scrape"));
+        assert_eq!(called(CALL, args).as_deref(), Some("mcp:web:scrape"));
         assert_eq!(called("read", args), None);
         assert_eq!(called(CALL, "{}"), None);
         let args = json!({

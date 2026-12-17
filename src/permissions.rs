@@ -110,15 +110,31 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// Lossless permission identity, independent of provider aliases.
+    pub fn identity(&self, name: &str) -> String {
+        match self {
+            Self::Builtin => name.to_owned(),
+            Self::Mcp { server, tool } => mcp_key(server, tool),
+        }
+    }
+
     /// The config keys that apply, most specific first.
     fn keys(&self, name: &str) -> Vec<String> {
         match self {
             Origin::Builtin => vec![name.to_owned()],
             Origin::Mcp { server, tool } => {
-                vec![format!("mcp:{server}:{tool}"), format!("mcp:{server}")]
+                vec![mcp_key(server, tool), mcp_server_key(server)]
             }
         }
     }
+}
+
+fn mcp_server_key(server: &str) -> String {
+    format!("mcp:{}", server.replace('%', "%25").replace(':', "%3A"))
+}
+
+pub fn mcp_key(server: &str, tool: &str) -> String {
+    format!("{}:{tool}", mcp_server_key(server))
 }
 
 /// Where the rules of tools that appear after startup are found, such as
@@ -159,6 +175,19 @@ struct ProjectRules {
     rules: BTreeMap<String, Permission>,
 }
 
+impl ProjectRules {
+    fn get(&self, tool: &str) -> Option<Permission> {
+        self.rules.get(tool).copied().or_else(|| {
+            // Legacy project rules used lossy aliases. Honor a denial (fail
+            // closed) but never transfer a legacy grant to a colliding tool.
+            let (server, name) = tool.strip_prefix("mcp:")?.split_once(':')?;
+            let server = server.replace("%3A", ":").replace("%25", "%");
+            let alias = crate::mcp::model_name(&server, name);
+            (self.rules.get(&alias) == Some(&Permission::Deny)).then_some(Permission::Deny)
+        })
+    }
+}
+
 impl Permissions {
     pub fn resolve<'a>(
         tools: impl IntoIterator<Item = (&'a str, &'a Origin)>,
@@ -192,7 +221,7 @@ impl Permissions {
         };
         tools
             .into_iter()
-            .map(|(name, origin)| (name.to_owned(), permission(name, origin)))
+            .map(|(name, origin)| (origin.identity(name), permission(name, origin)))
             .collect()
     }
 
@@ -206,7 +235,7 @@ impl Permissions {
 
     pub fn get(&self, tool: &str) -> Permission {
         if let Some(project) = &self.project {
-            let rule = project.rules.get(tool).copied();
+            let rule = project.get(tool);
             if rule == Some(Permission::Deny) {
                 return Permission::Deny;
             }
@@ -237,10 +266,11 @@ impl Permissions {
         if let Some(project) = &self.project {
             rules.extend(project.rules.clone());
             if let Some(grants) = self.grants().get(&project.name) {
-                for tool in grants {
-                    if project.rules.get(tool) != Some(&Permission::Deny) {
-                        rules.insert(tool.clone(), Permission::Allow);
-                    }
+                rules.extend(grants.iter().map(|tool| (tool.clone(), Permission::Allow)));
+            }
+            for (tool, rule) in &mut rules {
+                if project.get(tool) == Some(Permission::Deny) {
+                    *rule = Permission::Deny;
                 }
             }
         }
@@ -381,6 +411,13 @@ impl<R: Reporter> AgentHook for Approval<R> {
             return DispatchAction::proceed();
         };
         let args = event.tool_args().unwrap_or_default();
+        use crate::mcp::deferred::{CALL, SEARCH, check_gateway};
+        if matches!(name, CALL | SEARCH)
+            && let Ok(parsed) = serde_json::from_str(args)
+            && let Err(error) = check_gateway(name, &parsed, &self.routes)
+        {
+            return DispatchAction::skip(error);
+        }
         let resolved = crate::mcp::deferred::resolved_builtin(name, args, &self.routes);
         let (name, args) = resolved
             .as_ref()
@@ -566,8 +603,8 @@ mod tests {
         );
         assert_eq!(permissions.get("read"), Permission::Allow);
         assert_eq!(permissions.get("shell"), Permission::Deny);
-        assert_eq!(permissions.get("mcp__web__search"), Permission::Allow);
-        assert_eq!(permissions.get("mcp__web__fetch"), Permission::Confirm);
+        assert_eq!(permissions.get("mcp:web:search"), Permission::Allow);
+        assert_eq!(permissions.get("mcp:web:fetch"), Permission::Confirm);
     }
 
     #[test]
@@ -583,14 +620,7 @@ mod tests {
         ] {
             assert!(plans_with(tool), "{tool}");
         }
-        for tool in [
-            "write",
-            "edit",
-            "shell",
-            "delete",
-            "move",
-            "mcp__web__search",
-        ] {
+        for tool in ["write", "edit", "shell", "delete", "move", "mcp:web:search"] {
             assert!(!plans_with(tool), "{tool}");
         }
         let permissions = resolve("");
@@ -614,7 +644,7 @@ mod tests {
             "mcp:web" = "confirm"
             "#,
         );
-        for tool in ["read", "shell", "mcp__web__search", "mcp__web__fetch"] {
+        for tool in ["read", "shell", "mcp:web:search", "mcp:web:fetch"] {
             assert_eq!(permissions.get(tool), Permission::Allow, "{tool}");
         }
     }
