@@ -40,6 +40,7 @@ mod permissions;
 mod preamble;
 mod processes;
 mod program_status;
+mod progress_guard;
 mod project_sync;
 mod projects;
 mod projects_tool;

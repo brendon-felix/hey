@@ -9,7 +9,8 @@
 - [ ] Check wake admission and native-sync delta failure cases from the audit.
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
-- [ ] Prevent repeated no-progress calls and make multi-image inspection work without rereads. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
+- [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
+- [ ] Add multi-image comparison via artifact handles. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
 - [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.

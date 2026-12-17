@@ -11,6 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Keep MCP permissions under the original server and tool identity; reject the reserved server name `builtin` and impossible gateway routes.
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
 - Learn personal memories only from user-authored text and keep learning from a bounded recent view when embeddings fail.
+- Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

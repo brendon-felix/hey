@@ -2,6 +2,8 @@
 /*                             compaction/hook.rs                             */
 /* -------------------------------------------------------------------------- */
 
+use std::collections::{HashSet, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rig_agent::agent::{
@@ -233,8 +235,9 @@ impl State {
     }
 }
 
-/// How many of the newest images a call is sent.
-const KEEP_IMAGES: usize = 3;
+/// How many distinct inline images a call is sent. Leave room for a typical
+/// comparison batch; the separate byte limit still protects large requests.
+const KEEP_IMAGES: usize = 12;
 
 /// The most base64 bytes of images a call is sent, the newest first.
 const IMAGE_BYTES: usize = 3 * 1024 * 1024;
@@ -242,33 +245,45 @@ const IMAGE_BYTES: usize = 3 * 1024 * 1024;
 fn image_size(image: &Image) -> usize {
     match &image.data {
         DocumentSourceKind::Base64(data) => data.len(),
-        DocumentSourceKind::Raw(bytes) => bytes.len() / 3 * 4,
+        DocumentSourceKind::Raw(bytes) => bytes.len().div_ceil(3).saturating_mul(4),
         _ => 0,
     }
 }
 
-fn placeholder() -> Text {
-    Text::from(
-        "[image dropped from the conversation to keep requests small; \
-         read its file again to see it]",
-    )
+fn image_id(image: &Image) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    match &image.data {
+        DocumentSourceKind::Base64(data) => data.hash(&mut hasher),
+        DocumentSourceKind::Raw(bytes) => bytes.hash(&mut hasher),
+        _ => return None,
+    }
+    Some(hasher.finish())
 }
 
 /// `messages` with all but the newest `keep` inline images, and any past
 /// `bytes` of base64 counting from the newest, replaced by a note; `None`
 /// when none is.
 fn evict_images(messages: &[Arc<Message>], keep: usize, bytes: usize) -> Option<Vec<Arc<Message>>> {
-    let (mut seen, mut total) = (0usize, 0usize);
+    let mut kept = HashSet::new();
+    let mut total = 0usize;
     let mut changed = false;
     let mut out: Vec<Arc<Message>> = messages.to_vec();
-    let mut over = |image: &Image| -> bool {
-        let size = image_size(image);
-        if size == 0 {
-            return false;
+    let mut hidden = |image: &Image| -> Option<Text> {
+        let id = image_id(image)?;
+        if kept.contains(&id) {
+            return Some(Text::from(
+                "[duplicate image; the same image is retained later in this context]",
+            ));
         }
-        seen += 1;
+        let size = image_size(image);
+        if kept.len() >= keep || total.saturating_add(size) > bytes {
+            return Some(Text::from(
+                "[older image omitted to fit the request; use observations already recorded rather than rereading the same batch]",
+            ));
+        }
+        kept.insert(id);
         total += size;
-        seen > keep || total > bytes
+        None
     };
     for message in out.iter_mut().rev() {
         let Message::User { content } = &**message else {
@@ -278,16 +293,16 @@ fn evict_images(messages: &[Arc<Message>], keep: usize, bytes: usize) -> Option<
         let mut touched = false;
         for part in edited.iter_mut().rev() {
             match part {
-                UserContent::Image(image) if over(image) => {
-                    *part = UserContent::Text(placeholder());
+                UserContent::Image(image) if let Some(note) = hidden(image) => {
+                    *part = UserContent::Text(note);
                     touched = true;
                 }
                 UserContent::ToolResult(result) => {
                     for block in result.content.iter_mut().rev() {
                         if let ToolResultContent::Image(image) = block
-                            && over(image)
+                            && let Some(note) = hidden(image)
                         {
-                            *block = ToolResultContent::Text(placeholder());
+                            *block = ToolResultContent::Text(note);
                             touched = true;
                         }
                     }
@@ -424,6 +439,16 @@ mod tests {
         assert_ne!(out[0], all[0]);
         assert!(evict_images(&all, 5, usize::MAX).is_none());
         assert_eq!(images(&evict_images(&all, 5, 2500).unwrap()), 2);
+    }
+
+    #[test]
+    fn duplicate_images_do_not_displace_distinct_images() {
+        let all: Vec<_> = ["a", "b", "c", "c", "c"].into_iter().map(shot).collect();
+        let out = evict_images(&all, 3, 3000).unwrap();
+        assert_eq!(images(&out), 3);
+        for index in [0, 1, 4] {
+            assert_eq!(out[index], all[index]);
+        }
     }
 
     #[tokio::test]

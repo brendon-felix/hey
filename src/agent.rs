@@ -261,7 +261,8 @@ pub fn builder<R: Reporter>(
     // Guard before hooks that can have effects of their own.
     let builder = builder
         .add_hook(crate::permissions::ToolAdmission(reporter.clone()))
-        .add_hook(crate::lenient::CanonicalArgs);
+        .add_hook(crate::lenient::CanonicalArgs)
+        .add_hook(crate::progress_guard::ProgressGuard::default());
     // Before the approval, so a call a hook blocks is never asked about.
     let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter));
     let builder = match hooks {
