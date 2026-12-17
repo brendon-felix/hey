@@ -1484,7 +1484,7 @@ impl Host {
                 || thread.permissions.clone(),
                 |(name, project)| Arc::new(thread.permissions.for_project(name, project.tools)),
             );
-        let (mut tools, routes) =
+        let (mut tools, routes, local_mcp) =
             kit.tools(skills, &thread.seen, Some(live), None, permissions.clone());
         let notes = &thread.notes;
         use crate::toolbox::dynamic;
@@ -1597,7 +1597,7 @@ impl Host {
         }
         let routed_skills = routes.routable(skills::TOOL);
         let routed_read = routes.routable("read");
-        let tools = crate::stock::tools(tools, permissions.clone(), routes.clone());
+        let tools = crate::stock::prepare(tools, local_mcp, permissions.clone(), routes.clone());
         let hooks = ToolHooks::new(self.scope(id), run.clone());
         let mut context = crate::request_context::Workspace::new(setting.workspace());
         context.add("project", workspace);

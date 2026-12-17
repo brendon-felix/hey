@@ -46,7 +46,7 @@ impl Kind {
             "project" => Self::Project,
             "tool_search" => Self::ToolLookup,
             "mcp_call" | "mcp_resources" | "mcp_read_resource" => Self::Mcp,
-            _ if name.starts_with("mcp__") => Self::Mcp,
+            _ if name.starts_with("mcp__") || name.starts_with("mcp:") => Self::Mcp,
             "table" | "ask_user" | "spawn_agents" | "compact" => return None,
             _ if name == crate::tools::TODO || name == crate::tools::EXIT_PLAN => return None,
             _ => Self::Other,

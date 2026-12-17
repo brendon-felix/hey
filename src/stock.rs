@@ -1,5 +1,9 @@
-//! The stock agent's small direct toolbox. The rest of the built-ins stay
-//! behind the same discovery and call gateway as MCP, not in every request.
+//! The stock agent's small initial toolbox and the deferred catalog it can activate.
+
+mod activation;
+pub(crate) use activation::{ActivateTools, Activation, Catalog, Operation};
+
+use crate::mcp::Tool as McpTool;
 
 use std::sync::Arc;
 
@@ -17,7 +21,7 @@ use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
 
 pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same operation on the same machine. \
-    Use `tool_search` and `mcp_call` for capabilities not in your direct toolbox. \
+    Use `tool_search` for capabilities not in your direct toolbox. Call its `call_as` name with typed arguments, including `machine` when the result specifies it. Activations last for this run; use `mcp_call` only as a fallback. \
     Deferred built-ins cover file moves and deletion, background processes, desktop notifications, \
     terminal tables and clipboard, plans and todos, memory, and conversation and subagent management.";
 
@@ -41,11 +45,26 @@ const DIRECT: &[&str] = &[
     crate::subagents::JOIN,
 ];
 
+pub(crate) struct Stock {
+    pub direct: Vec<DynamicTool>,
+    pub catalog: Catalog,
+}
+
+/// The lending protocol uses discovery and the legacy gateway, not an agent registry.
 pub fn tools(
     tools: Vec<DynamicTool>,
     permissions: Arc<Permissions>,
     routes: Arc<Routes>,
 ) -> Vec<DynamicTool> {
+    prepare(tools, Vec::new(), permissions, routes).direct
+}
+
+pub(crate) fn prepare(
+    tools: Vec<DynamicTool>,
+    local_mcp: Vec<McpTool>,
+    permissions: Arc<Permissions>,
+    routes: Arc<Routes>,
+) -> Stock {
     let mut direct = Vec::new();
     let mut deferred = Vec::new();
     let mut mcp_search = None;
@@ -61,10 +80,16 @@ pub fn tools(
             _ => deferred.push(tool),
         }
     }
-    if deferred.is_empty() && mcp_search.is_none() && mcp_call.is_none() {
-        return direct;
-    }
     let deferred = Arc::new(deferred);
+    let local_mcp = if mcp_call.is_some() {
+        local_mcp
+    } else {
+        Vec::new()
+    };
+    let catalog = Catalog::new(deferred.clone(), mcp_call.clone(), local_mcp);
+    if deferred.is_empty() && mcp_search.is_none() && mcp_call.is_none() {
+        return Stock { direct, catalog };
+    }
     {
         let deferred = deferred.clone();
         let permissions = permissions.clone();
@@ -76,7 +101,7 @@ pub fn tools(
         });
         direct.push(DynamicTool::new_with_context(
             name(SEARCH),
-            "Find a few relevant tool schemas. Prefer hey's built-ins; look up MCP only for capabilities they don't cover. Use the `server` and `tool` returned with `mcp_call`.",
+            "Find a few relevant tool schemas and activate them for subsequent calls. Prefer hey's built-ins; look up MCP only for capabilities they don't cover. Call the `call_as` name directly, or use `server` and `tool` with `mcp_call` if no name was activated.",
             schema,
             move |context, args| {
                 let (deferred, permissions, routes, mcp_search) = (deferred.clone(), permissions.clone(), routes.clone(), mcp_search.clone());
@@ -158,7 +183,7 @@ pub fn tools(
             })
         },
     ));
-    direct
+    Stock { direct, catalog }
 }
 
 fn builtin_candidates(

@@ -242,7 +242,7 @@ impl Crew {
             .clone()
             .unwrap_or_else(agent::working_directory);
         let host_skills = skills::find(&cwd);
-        let (mut tools, routes) = kit.tools(
+        let (mut tools, routes, local_mcp) = kit.tools(
             &host_skills,
             &team.seen(turn.agent),
             None,
@@ -265,7 +265,7 @@ impl Crew {
         let prompt = turn.kind.map_or(PROMPT, |kind| kind.prompt.as_str());
         let builder = agent::builder(
             model,
-            crate::stock::tools(tools, turn.permissions.clone(), routes.clone()),
+            crate::stock::prepare(tools, local_mcp, turn.permissions.clone(), routes.clone()),
             routes,
             turn.permissions.clone(),
             Arc::new(reporter),

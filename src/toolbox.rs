@@ -365,6 +365,28 @@ impl Toolbox {
         place: Place,
         permissions: Option<Arc<Permissions>>,
     ) -> Vec<DynamicTool> {
+        self.tools_from(seen, place, permissions, &self.mcp.snapshot())
+    }
+
+    /// Keep discovery and typed activation on the same connection snapshot.
+    pub(crate) fn agent_tools(
+        &self,
+        seen: &Seen,
+        place: Place,
+        permissions: Arc<Permissions>,
+    ) -> (Vec<DynamicTool>, Vec<mcp::Tool>) {
+        let connected = self.mcp.snapshot();
+        let tools = self.tools_from(seen, place, Some(permissions), &connected);
+        (tools, connected.deferred.tools().cloned().collect())
+    }
+
+    fn tools_from(
+        &self,
+        seen: &Seen,
+        place: Place,
+        permissions: Option<Arc<Permissions>>,
+        connected: &Connected,
+    ) -> Vec<DynamicTool> {
         let Place {
             workspace,
             base,
@@ -465,7 +487,6 @@ impl Toolbox {
             dynamic(self.web.image_search()),
         ];
         let search = self.web.search().map(dynamic);
-        let connected = self.mcp.snapshot();
         let stand_ins = deferred::tools(&connected.deferred, permissions)
             .into_iter()
             .chain(deferred::resource_tools(&connected.resources));

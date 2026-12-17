@@ -389,23 +389,26 @@ pub struct Approval<R> {
     reporter: Arc<R>,
     gate: Gate,
     routes: Arc<Routes>,
+    activation: Arc<crate::stock::Activation>,
     /// Held while a call is reported and decided, so each question shows
     /// right under its own call.
     deciding: tokio::sync::Mutex<()>,
 }
 
 impl<R> Approval<R> {
-    pub fn new(
+    pub(crate) fn new(
         permissions: Arc<Permissions>,
         reporter: Arc<R>,
         gate: Gate,
         routes: Arc<Routes>,
+        activation: Arc<crate::stock::Activation>,
     ) -> Self {
         Self {
             permissions,
             reporter,
             gate,
             routes,
+            activation,
             deciding: tokio::sync::Mutex::default(),
         }
     }
@@ -424,14 +427,37 @@ impl<R: Reporter> AgentHook for Approval<R> {
         {
             return DispatchAction::skip(error);
         }
-        let resolved = crate::mcp::deferred::resolved_builtin(name, args, &self.routes);
-        let (name, args) = resolved
-            .as_ref()
-            .map_or((name, args), |(tool, args)| (tool.as_str(), args.as_str()));
-        let admission = self.gate.admit(name).await;
+        if let Some(message) = crate::mcp::deferred::overlap(name, args) {
+            return DispatchAction::skip(message);
+        }
+        let operation = self.activation.operation(name, args);
+        let (name, args, target, admission) = match operation {
+            Some(crate::stock::Operation {
+                name,
+                args,
+                target,
+                read_only,
+            }) => (
+                name,
+                args,
+                target,
+                self.gate.admit_classified(read_only).await,
+            ),
+            None if name == CALL => {
+                return DispatchAction::skip(
+                    "Provide `server`, `tool`, and `arguments` as a JSON object or a JSON object string.",
+                );
+            }
+            None => (
+                name.to_owned(),
+                args.to_owned(),
+                self.routes.target_of(name, args),
+                self.gate.admit(name).await,
+            ),
+        };
         let action = {
             let _deciding = self.deciding.lock().await;
-            self.decide(name, args, event.call_id).await
+            self.decide(&name, &args, target, event.call_id).await
         };
         // Only a call that runs keeps its admission: rig reports no outcome
         // for one stopped here, whose admission would keep the calls behind
@@ -455,8 +481,13 @@ impl<R: Reporter> AgentHook for Approval<R> {
 }
 
 impl<R: Reporter> Approval<R> {
-    async fn decide(&self, name: &str, args: &str, call: Option<&CallId>) -> DispatchAction {
-        let target = self.routes.target_of(name, args);
+    async fn decide(
+        &self,
+        name: &str,
+        args: &str,
+        target: Result<Target, String>,
+        call: Option<&CallId>,
+    ) -> DispatchAction {
         tracing::info!(tool = name, call = ?call, ?target, "tool call");
         let machine = match &target {
             Ok(Target::Client(machine)) => Some(machine.clone()),
@@ -477,17 +508,12 @@ impl<R: Reporter> Approval<R> {
             self.reporter.emit(notice).await;
             return DispatchAction::skip(planning_refusal(name));
         }
-        if let Some(message) = crate::mcp::deferred::overlap(name, args) {
-            return DispatchAction::skip(message);
-        }
         match target {
             Ok(Target::Host) => {}
             Ok(Target::Client(_)) => return DispatchAction::proceed(),
             Err(error) => return DispatchAction::skip(error),
         }
-        // A deferred tool called through `mcp_call` asks as that tool does.
-        let called = crate::mcp::deferred::called(name, args);
-        let name = crate::toolbox::canonical(called.as_deref().unwrap_or(name));
+        let name = crate::toolbox::canonical(name);
         match self.permissions.get(name) {
             Permission::Allow => DispatchAction::proceed(),
             Permission::Deny => {

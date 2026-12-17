@@ -9,6 +9,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Apply file-tool argument aliases before checking client directory grants and capturing undo state.
 - Keep project tool rules and approvals scoped to their workspace, and refresh workspace instructions when a conversation resumes.
 - Keep MCP permissions under the original server and tool identity; reject the reserved server name `builtin` and impossible gateway routes.
+- Activate typed tools found by `tool_search` for the current run. Check the actual tool's permissions and concurrency classification, with `mcp_call` still available for older clients and as a fallback.
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
 - Keep subagent task reports across restarts and let the parent opt into nonblocking task handles with `join_agents`.
 - Recall indexed, source-labeled decisions and user excerpts within the current project or task. Require an explicit note to learn personal memory; learning still uses a bounded recent view when embeddings fail.

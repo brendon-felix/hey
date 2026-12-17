@@ -6,11 +6,9 @@
 //! all of it on every call: `tool_search` and `mcp_call` for the tools of
 //! deferred servers, `mcp_resources` and `mcp_read_resource` for resources.
 //!
-//! A deferred tool is called through `mcp_call` rather than added to the
-//! agent once found: the tools an agent is given stay the same through a
-//! run, its subagents and a remote client's lent tools, and the provider's
-//! prompt cache keeps working. A call is permitted under the deferred
-//! tool's own `mcp:<server>:<tool>` rules, as [`called`] names it.
+//! The stock agent activates discovered schemas, while the lending protocol
+//! and legacy `mcp_call` use the stable gateway. Both check the target tool's
+//! own `mcp:<server>:<tool>` rules.
 
 use std::sync::Arc;
 
@@ -185,7 +183,8 @@ impl Deferred {
             .collect();
         Some(format!(
             "\nDeferred MCP servers, whose tools you are not shown until you look them up: \
-             `{SEARCH}` gives their parameters, then `{CALL}` calls one.{servers}"
+             `{SEARCH}` activates matching tools. Use the `call_as` name it returns; \
+             `{CALL}` is the fallback.{servers}"
         ))
     }
 

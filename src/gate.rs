@@ -42,8 +42,13 @@ impl Gate {
 
     /// Waits until a call to `tool` may run beside those running now.
     pub async fn admit(&self, tool: &str) -> Admission {
+        self.admit_classified(self.reads_only(tool)).await
+    }
+
+    /// A legacy gateway uses the underlying tool's classification.
+    pub async fn admit_classified(&self, read_only: bool) -> Admission {
         let running = self.running.clone();
-        match self.reads_only(tool) {
+        match read_only {
             true => Admission::Beside(running.read_owned().await),
             false => Admission::Alone(running.write_owned().await),
         }

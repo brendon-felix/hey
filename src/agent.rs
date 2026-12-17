@@ -13,7 +13,6 @@ use rig_core::catalog::{Catalog, ModelSpec};
 use rig_core::operation::{Completion, Embedding};
 use rig_core::providers::ollama::OllamaConfig;
 use rig_core::providers::registry::{ConnectOptions, ProviderId};
-use rig_core::tool::DynamicTool;
 use rig_tools::Spill;
 
 use crate::config::{self, Providers};
@@ -224,20 +223,27 @@ pub fn ollama_daemon(providers: &Providers) -> Result<OllamaConfig> {
 /// `permissions` say, through `reporter`, and run side by
 /// side where that is safe: the gate sees every tool the agent ends up
 /// with, however it was added.
-pub fn builder<R: Reporter>(
+pub(crate) fn builder<R: Reporter>(
     model: &Model,
-    tools: Vec<DynamicTool>,
+    tools: crate::stock::Stock,
     routes: Arc<Routes>,
     permissions: Arc<Permissions>,
     reporter: Arc<R>,
     hooks: Option<ToolHooks>,
 ) -> AgentBuilder {
     let server = ToolServer::new().run();
+    let activation = Arc::new(crate::stock::Activation::new(
+        tools.catalog,
+        server.clone(),
+        routes.clone(),
+        permissions.clone(),
+    ));
     let approval = Approval::new(
         permissions,
         reporter.clone(),
         Gate::new(server.clone()),
         routes.clone(),
+        activation.clone(),
     );
     let builder = AgentBuilder::new(model.inner.clone())
         .record_content_telemetry(crate::log::content())
@@ -246,14 +252,15 @@ pub fn builder<R: Reporter>(
     let builder = builder
         .add_hook(crate::permissions::ToolAdmission(reporter.clone()))
         .add_hook(crate::lenient::CanonicalArgs)
-        .add_hook(crate::progress_guard::ProgressGuard::default());
+        .add_hook(crate::progress_guard::ProgressGuard::default())
+        .add_hook(crate::stock::ActivateTools(activation.clone()));
     // Before the approval, so a call a hook blocks is never asked about.
     let builder = builder.add_hook(crate::shell_guard::ShellGuard::new(reporter));
     let builder = match hooks {
-        Some(hooks) => builder.add_hook(hooks.with_routes(routes)),
+        Some(hooks) => builder.add_hook(hooks.with_activation(activation)),
         None => builder,
     };
-    builder.add_hook(approval).dynamic_tools(tools)
+    builder.add_hook(approval).dynamic_tools(tools.direct)
 }
 
 /// Where tools keep whole the output they cut.

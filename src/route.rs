@@ -58,11 +58,11 @@ impl Kit {
         live: Option<Live>,
         tag: Option<Tag>,
         permissions: Arc<crate::permissions::Permissions>,
-    ) -> (Vec<DynamicTool>, Arc<Routes>) {
-        let mut own = self.toolbox.tools(
+    ) -> (Vec<DynamicTool>, Arc<Routes>, Vec<crate::mcp::Tool>) {
+        let (mut own, local_mcp) = self.toolbox.agent_tools(
             seen,
             Place::here(live).in_directory(self.directory.clone()),
-            Some(permissions),
+            permissions,
         );
         let loader = host_skills.loader();
         // Even an empty host catalog needs a loader when the client lends one,
@@ -90,7 +90,7 @@ impl Kit {
                 .collect(),
         };
         let Some(lent) = &self.lent else {
-            return (own, Arc::new(Routes::host_only(&self.host)));
+            return (own, Arc::new(Routes::host_only(&self.host)), local_mcp);
         };
         let routes = Arc::new(Routes::new(&self.host, lent, &own).with_run(self.run.clone()));
         let mut tools: Vec<DynamicTool> = own
@@ -106,7 +106,7 @@ impl Kit {
             .filter(|tool| routes.on.get(tool.name.as_str()) == Some(&On::Client))
             .map(|tool| self.client_only(tool.clone(), &lent.machine, tag.clone()));
         tools.extend(client_only);
-        (tools, routes)
+        (tools, routes, local_mcp)
     }
 
     /// `tool`, run on the host or the client as the call's `machine` says.
@@ -278,7 +278,7 @@ impl Routes {
         }
     }
 
-    fn new(host: &str, lent: &Lent, own: &[DynamicTool]) -> Self {
+    pub(crate) fn new(host: &str, lent: &Lent, own: &[DynamicTool]) -> Self {
         let on = lent
             .tools
             .iter()

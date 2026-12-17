@@ -292,7 +292,7 @@ fn read(stdout: &str) -> Reply {
 pub struct ToolHooks {
     scope: Scope,
     run: Arc<Run>,
-    routes: Arc<crate::route::Routes>,
+    activation: Option<Arc<crate::stock::Activation>>,
     /// The calls a hook blocked, which `PostToolUse` hooks skip.
     blocked: Mutex<HashSet<EffectId>>,
 }
@@ -302,14 +302,20 @@ impl ToolHooks {
         Self {
             scope,
             run,
-            routes: Arc::default(),
+            activation: None,
             blocked: Mutex::default(),
         }
     }
 
-    pub fn with_routes(mut self, routes: Arc<crate::route::Routes>) -> Self {
-        self.routes = routes;
+    pub(crate) fn with_activation(mut self, activation: Arc<crate::stock::Activation>) -> Self {
+        self.activation = Some(activation);
         self
+    }
+
+    fn operation(&self, name: &str, input: Option<&str>) -> Option<crate::stock::Operation> {
+        self.activation
+            .as_ref()?
+            .operation(name, input.unwrap_or_default())
     }
 }
 
@@ -321,15 +327,11 @@ impl AgentHook for ToolHooks {
         else {
             return DispatchAction::proceed();
         };
-        let resolved = crate::mcp::deferred::resolved_builtin(
-            name,
-            event.tool_args().unwrap_or_default(),
-            &self.routes,
-        );
-        let (name, input) = resolved
+        let operation = self.operation(name, event.tool_args());
+        let (name, input) = operation
             .as_ref()
-            .map_or((name, event.tool_args()), |(name, input)| {
-                (name.as_str(), Some(input.as_str()))
+            .map_or((name, event.tool_args()), |operation| {
+                (operation.name.as_str(), Some(operation.args.as_str()))
             });
         let fields = json!({ "tool_name": name, "tool_input": args(input) });
         let verdict = self
@@ -369,15 +371,11 @@ impl AgentHook for ToolHooks {
             .iter()
             .filter_map(ToolResultContent::as_text)
             .collect();
-        let resolved = crate::mcp::deferred::resolved_builtin(
-            name,
-            event.tool_args().unwrap_or_default(),
-            &self.routes,
-        );
-        let (name, input) = resolved
+        let operation = self.operation(name, event.tool_args());
+        let (name, input) = operation
             .as_ref()
-            .map_or((name, event.tool_args()), |(name, input)| {
-                (name.as_str(), Some(input.as_str()))
+            .map_or((name, event.tool_args()), |operation| {
+                (operation.name.as_str(), Some(operation.args.as_str()))
             });
         let fields = json!({
             "tool_name": name,
