@@ -285,21 +285,36 @@ private fun HeyApp(model: HeyModel) {
 }
 
 @Composable
-private fun Setup(state: HeyState, connect: (String, String) -> Unit, modifier: Modifier) {
+private fun Setup(state: HeyState, connect: (String, String, String, String) -> Unit, modifier: Modifier) {
     var host by rememberSaveable { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    var showAccess by rememberSaveable { mutableStateOf(false) }
+    var clientId by remember { mutableStateOf("") }
+    var clientSecret by remember { mutableStateOf("") }
     Box(modifier, contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Connect to hey", style = MaterialTheme.typography.headlineMedium)
-            Text("Open the same threads you use in your terminal. Use your server’s private HTTPS address and hey token.")
+            Text("Open the same threads you use in your terminal. Use your server’s HTTPS address and hey token.")
             OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("Server URL") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
             OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Hey token") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            TextButton(onClick = { showAccess = !showAccess }) {
+                Text(if (showAccess) "Hide Cloudflare Access fields" else "Cloudflare Access (optional)")
+            }
+            if (showAccess) {
+                OutlinedTextField(clientId, { clientId = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Cloudflare Client ID") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
+                OutlinedTextField(clientSecret, { clientSecret = it }, Modifier.fillMaxWidth(),
+                    label = { Text("Cloudflare Client Secret") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            }
             state.setupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            Button(onClick = { connect(host, token) }, enabled = !state.loadingConnection &&
+            Button(onClick = { connect(host, token, clientId, clientSecret) }, enabled = !state.loadingConnection &&
                 host.isNotBlank() && token.isNotBlank()) { Text("Connect") }
         }
     }

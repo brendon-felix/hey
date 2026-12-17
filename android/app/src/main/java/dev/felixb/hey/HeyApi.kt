@@ -31,16 +31,25 @@ import okio.BufferedSink
 internal class HttpFailure(val status: Int) : IOException("hey returned HTTP $status.")
 internal class ProtocolMismatch : IOException("This server uses a different hey protocol version.")
 
-internal class Connection private constructor(val url: HttpUrl, val token: String) {
+internal class AccessCredentials(val clientId: String, val clientSecret: String)
+
+internal class Connection private constructor(val url: HttpUrl, val token: String, val access: AccessCredentials?) {
     companion object {
-        fun read(host: String, token: String): Connection? {
+        fun read(host: String, token: String, clientId: String = "", clientSecret: String = ""): Connection? {
             val url = host.trim().toHttpUrlOrNull() ?: return null
             val secret = token.trim()
             if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() ||
                 url.query != null || url.fragment != null || secret.isEmpty() ||
                 secret.any { it !in '!'..'~' }
             ) return null
-            return Connection(url, secret)
+            val id = clientId.trim()
+            val accessSecret = clientSecret.trim()
+            val access = when {
+                id.isEmpty() && accessSecret.isEmpty() -> null
+                id.isEmpty() || accessSecret.isEmpty() || (id + accessSecret).any { it !in '!'..'~' } -> return null
+                else -> AccessCredentials(id, accessSecret)
+            }
+            return Connection(url, secret, access)
         }
     }
 }
@@ -49,8 +58,9 @@ internal class HeyApi(
     private val url: HttpUrl,
     private val token: String,
     private val http: OkHttpClient = client,
+    private val access: AccessCredentials? = null,
 ) {
-    constructor(connection: Connection) : this(connection.url, connection.token)
+    constructor(connection: Connection) : this(connection.url, connection.token, access = connection.access)
 
     companion object {
         private const val VERSION = "1"
@@ -68,7 +78,12 @@ internal class HeyApi(
         path.forEach(endpoint::addPathSegment)
         if (after != null) endpoint.addQueryParameter("after", after.toString())
         return Request.Builder().url(endpoint.build()).header(PROTOCOL, VERSION)
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", "Bearer $token").apply {
+                access?.let {
+                    header("CF-Access-Client-Id", it.clientId)
+                    header("CF-Access-Client-Secret", it.clientSecret)
+                }
+            }
     }
 
     suspend fun threads(): List<ThreadSummary> = withContext(Dispatchers.Default) {

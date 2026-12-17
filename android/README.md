@@ -31,13 +31,15 @@ adb install -r app/build/outputs/apk/release/hey-release.apk
 
 ## Connect
 
-Use a trusted HTTPS endpoint on a private network. For example, on a Tailscale host with HTTPS Serve enabled and hey listening locally on `127.0.0.1:7700`:
+Use a trusted HTTPS endpoint. For a Cloudflare Tunnel protected by Access, create a service token and allow it in the Hey application's **Service Auth** policy. Enter the public HTTPS address and the **Hey token**, then expand **Cloudflare Access (optional)** and enter the service token's Client ID and Client Secret. The app sends all three credentials to that server only and does not follow redirects. No client VPN or inbound origin port is needed.
+
+For a private endpoint, leave the Cloudflare fields blank. For example, on a Tailscale host with HTTPS Serve enabled and hey listening locally on `127.0.0.1:7700`:
 
 ```sh
 sudo tailscale serve --bg --https=8443 http://127.0.0.1:7700
 ```
 
-Use the tailnet HTTPS URL printed by Serve, connect the phone to that tailnet, and enter the server's hey bearer token. This is the token used by `hey --remote`, **not** a Cloudflare service credential. Do not use Tailscale Funnel or put the token into a URL, shell history, or a synced note. The app encrypts the token with Android Keystore and does not persist transcripts. Forgetting the server removes the phone's stored credentials, but does not revoke the server token.
+Use the tailnet HTTPS URL printed by Serve, connect the phone to that tailnet, and enter the server's hey bearer token. This is the token used by `hey --remote`, **not** a Cloudflare service credential. Do not use Tailscale Funnel or put the token into a URL, shell history, or a synced note. The app encrypts the Hey token and any Cloudflare credentials with Android Keystore and does not persist transcripts. Forgetting the server removes the phone's stored credentials, but does not revoke either token.
 
 The phone uses the host's default model and thinking settings. New hosts recognize the Android surface; older v1 hosts can still serve threads and accept replies. Failed sends are never automatically retried; check the thread before resending an unconfirmed draft.
 

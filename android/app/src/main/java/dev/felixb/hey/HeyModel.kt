@@ -95,11 +95,11 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun connect(host: String, token: String) {
+    fun connect(host: String, token: String, clientId: String, clientSecret: String) {
         if (mutable.value.loadingConnection) return
-        val connection = Connection.read(host, token)
+        val connection = Connection.read(host, token, clientId, clientSecret)
         if (connection == null) {
-            mutable.update { it.copy(setupError = "Enter an HTTPS server URL and a valid hey token.") }
+            mutable.update { it.copy(setupError = "Enter an HTTPS server URL and a valid hey token. If using Cloudflare Access, enter both service credentials.") }
             return
         }
         mutable.update { it.copy(loadingConnection = true, setupError = null) }
@@ -867,7 +867,8 @@ private fun IOException.userMessage() = when {
     this is ProtocolMismatch -> message.orEmpty()
     this is SSLException -> "Could not verify the server’s HTTPS connection."
     this is WireException -> message.orEmpty()
-    this is HttpFailure && status in setOf(401, 403) -> "The server refused the token. Check your connection settings."
+    this is HttpFailure && status in setOf(301, 302, 303, 307, 308) -> "The server redirected the request. Check the HTTPS address and any Cloudflare Access credentials."
+    this is HttpFailure && status in setOf(401, 403) -> "Access denied. Check the hey token and any Cloudflare Access credentials."
     this is HttpFailure -> message.orEmpty()
     else -> "Connection lost. Reconnecting…"
 }
