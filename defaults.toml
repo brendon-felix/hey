@@ -255,7 +255,8 @@ default = "confirm"
 # Most bytes of a result from an MCP tool, `fetch` or `web_search` the model
 # reads. The model reads all of a result before it can go on, at a few seconds
 # per 16 KiB on a local model, so a longer one is cut here and kept whole in a
-# file the model can `read` or `search`. `web_search` asks for about this much.
+# spill file. `continue_output` gets the next page in the same run without
+# rerunning the tool. `web_search` asks for about this much.
 # The other built-in tools bound their own output. Formerly `mcp_result_bytes`,
 # which still works.
 result_bytes = 16384
@@ -266,7 +267,7 @@ result_bytes = 16384
 # Rules by tool. Built-in tools: read, list, search, write, edit, move (also move_many), delete,
 # shell, spawn_process, process_output, process_list, process_kill, skill,
 # fetch, web_search, image_search, download, spawn_agents, resume_agent, join_agents, compact, todo, ask_user, exit_plan,
-# tool_search, mcp_call, mcp_resources, mcp_read_resource, clipboard, threads,
+# tool_search, mcp_call, mcp_resources, mcp_read_resource, continue_output, clipboard, threads,
 # thread_message, terminal, undo_changes, enter_plan, goal, settings, catalog,
 # subagent_view, init_agents_md, project. In plan mode
 # (`/plan`, `hey --plan`) only those that change nothing run, whatever their
@@ -280,6 +281,7 @@ list = "allow"
 search = "allow"
 process_output = "allow"
 process_list = "allow"
+continue_output = "allow"
 skill = "allow"
 spawn_agents = "allow"
 resume_agent = "allow"

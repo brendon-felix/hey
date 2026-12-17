@@ -69,6 +69,7 @@ impl Conf {
             tools::EXIT_PLAN,
             projects::TOOL,
             wake::TOOL,
+            crate::results::CONTINUE,
         ]
         .into_iter()
         .chain(control::names())

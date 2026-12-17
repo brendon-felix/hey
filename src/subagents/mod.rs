@@ -330,15 +330,14 @@ impl Crew {
             None => builder,
         };
         let settings = self.settings();
+        let results = ResultLimit::new(settings.result_bytes, agent::spill());
         let mut builder = builder
             .default_max_turns(settings.max_turns)
             .add_hook(crate::budget::Budget::new(settings.max_turns, None))
             .add_hook(crate::recovery::Recovery)
             .memory(team.store.clone())
-            .add_hook(ResultLimit {
-                bytes: settings.result_bytes,
-                spill: agent::spill(),
-            });
+            .tool(results.reader())
+            .add_hook(results);
         if let Some(max_tokens) = settings.max_tokens {
             builder = builder.max_tokens(max_tokens);
         }

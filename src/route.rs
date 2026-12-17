@@ -283,6 +283,10 @@ impl Routes {
             .tools
             .iter()
             .filter_map(|tool| {
+                // Continuations read output held by this agent, never by a lent client.
+                if tool.name.as_str() == crate::results::CONTINUE {
+                    return None;
+                }
                 let shared = own.iter().find(|own| own.name() == &tool.name);
                 let on = match shared {
                     None => On::Client,
@@ -449,6 +453,15 @@ mod tests {
         assert!(serde_json::from_value::<rig_tools::WriteArgs>(overwrite).is_err());
         let edit = json!({"path":"a", "old_text":"a", "new_text":"b"});
         assert_eq!(client_arguments("edit", edit.clone()), edit);
+    }
+
+    #[test]
+    fn output_continuations_cannot_be_lent_by_a_client() {
+        let name = crate::results::CONTINUE;
+        let routes = routes_with(&[name]);
+        assert!(!routes.routable(name));
+        assert_eq!(routes.target_of(name, "{}"), Ok(Target::Host));
+        assert!(routes.check_gateway_route(name, &json!("laptop")).is_err());
     }
 
     #[test]

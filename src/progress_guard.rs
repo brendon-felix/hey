@@ -83,7 +83,7 @@ impl AgentHook for ProgressGuard {
             return OutcomeAction::proceed();
         }
         let mut state = self.state();
-        match result.error() {
+        match result.error().or_else(|| result.refusal()) {
             Some(error)
                 if matches!(
                     error.kind(),
@@ -94,7 +94,11 @@ impl AgentHook for ProgressGuard {
             {
                 state.observe(key(name, args), hash((error.kind(), error.message())));
             }
-            None if matches!(name, "read" | "read_many" | "list" | "search" | "skill") => {
+            None if matches!(
+                name,
+                "read" | "read_many" | "list" | "search" | "skill" | crate::results::CONTINUE
+            ) =>
+            {
                 if let Some(result) = fingerprint(result.output()) {
                     state.observe(key(name, args), result);
                 }

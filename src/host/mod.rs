@@ -1640,6 +1640,7 @@ impl Host {
         context.add("host_mcp", conf.toolbox.preamble());
         let policy = crate::request_context::policy(system_prompt);
         let preamble_tokens = context.estimated_tokens(&policy);
+        let results = ResultLimit::new(conf.result_bytes, agent::spill());
         let mut builder =
             agent::builder(model, tools, routes, permissions, run.clone(), Some(hooks))
                 .name("hey")
@@ -1652,10 +1653,8 @@ impl Host {
                 ))
                 .default_max_turns(conf.max_turns)
                 .memory(self.sessions.store())
-                .add_hook(ResultLimit {
-                    bytes: conf.result_bytes,
-                    spill: agent::spill(),
-                })
+                .tool(results.reader())
+                .add_hook(results)
                 .add_hook(run.record().clone())
                 .add_hook(Delivery(run.clone()))
                 .add_hook(compaction::Hook(compaction.clone(), preamble_tokens))
