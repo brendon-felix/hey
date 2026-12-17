@@ -38,6 +38,13 @@ pub fn normalize(name: &str, mut args: Value) -> Value {
     };
     match name {
         "read" | "write" | "list" | "delete" => path(object),
+        "read_many" => {
+            if let Some(files) = object.get_mut("files").and_then(Value::as_array_mut) {
+                for file in files.iter_mut().filter_map(Value::as_object_mut) {
+                    path(file);
+                }
+            }
+        }
         "move" => relocate(object),
         "fetch" => {
             // Claude Code's WebFetch takes a prompt to run over the page.

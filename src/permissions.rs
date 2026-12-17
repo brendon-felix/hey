@@ -67,6 +67,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
 /// share their conversation's permissions, so theirs are held to it too.
 const PLANNING: &[&str] = &[
     "read",
+    "read_many",
     "list",
     "search",
     "process_output",

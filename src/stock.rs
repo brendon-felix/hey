@@ -23,6 +23,7 @@ pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same op
 
 const DIRECT: &[&str] = &[
     "read",
+    "read_many",
     "list",
     "search",
     "edit",

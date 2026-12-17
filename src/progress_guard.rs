@@ -89,7 +89,7 @@ impl AgentHook for ProgressGuard {
             {
                 state.observe(key(name, args), hash((error.kind(), error.message())));
             }
-            None if matches!(name, "read" | "list" | "search" | "skill") => {
+            None if matches!(name, "read" | "read_many" | "list" | "search" | "skill") => {
                 if let Some(result) = fingerprint(result.output()) {
                     state.observe(key(name, args), result);
                 }

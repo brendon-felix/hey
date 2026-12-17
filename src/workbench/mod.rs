@@ -381,6 +381,12 @@ fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
             vec![field("path")]
         }
         List::NAME | Search::NAME => vec![field("path").or(Some("."))],
+        "read_many" => args["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|file| file["path"].as_str())
+            .collect(),
         Move::NAME => vec![field("from"), field("to")],
         Shell::NAME | "bash" | "spawn_process" => vec![field("cwd").or(Some("."))],
         _ => Vec::new(),
@@ -565,6 +571,13 @@ mod tests {
             dirs(
                 "move",
                 json!({ "from": "src/a.rs", "to": "../elsewhere/a.rs" })
+            ),
+            [cwd.clone(), root.join("elsewhere")]
+        );
+        assert_eq!(
+            dirs(
+                "read_many",
+                json!({"files": [{"path": "src/a"}, {"file_path": "../elsewhere/a"}]})
             ),
             [cwd.clone(), root.join("elsewhere")]
         );

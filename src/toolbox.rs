@@ -28,14 +28,16 @@ use crate::mcp::{self, deferred, deferred::Deferred};
 use crate::permissions::{Later, Origin, Permission, Permissions};
 use crate::processes::{ProcessKill, ProcessList, ProcessOutput, SpawnProcess};
 use crate::protocol::ServerReport;
+use crate::read_many::ReadMany;
 use crate::render;
 use crate::table::Table;
 use crate::web::{Download, Web};
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
-pub const BUILTIN: [&str; 15] = [
+pub const BUILTIN: [&str; 16] = [
     Read::NAME,
+    ReadMany::NAME,
     List::NAME,
     Search::NAME,
     Write::NAME,
@@ -403,6 +405,12 @@ impl Toolbox {
                 confine,
                 seen: seen.clone(),
             }),
+            dynamic(ReadMany(Read {
+                workspace: workspace.clone(),
+                base: base.clone(),
+                confine,
+                seen: seen.clone(),
+            })),
             dynamic(List {
                 workspace: workspace.clone(),
                 base: base.clone(),
@@ -517,10 +525,13 @@ fn briefly(tool: &str, error: ToolExecutionError) -> ToolExecutionError {
 /// The name other agents give `shell`, which models call it by.
 pub const ALIAS: &str = "bash";
 
-/// The tool a call to `name` is, as permissions and routing know it: `bash`
-/// is `shell`.
+/// The policy shared by entry points that perform the same operation.
 pub fn canonical(name: &str) -> &str {
-    if name == ALIAS { Shell::NAME } else { name }
+    match name {
+        ALIAS => Shell::NAME,
+        ReadMany::NAME => Read::NAME,
+        _ => name,
+    }
 }
 
 /// `tool` under another `name`, taking the same arguments, so that a model
