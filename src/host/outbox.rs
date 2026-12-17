@@ -38,8 +38,8 @@ pub(super) struct Item {
     pub id: String,
     #[serde(rename = "state")]
     pub delivery: Delivery,
-    // Live handoff is enough to hide a row, not enough to forget it on disk:
-    // the transcript may still be unsaved if the run or host stops.
+    // Tracks steering handed to the live run so it can be removed from
+    // the journal once the conversation is saved.
     #[serde(skip)]
     confirmed: bool,
     #[serde(flatten)]
@@ -209,7 +209,7 @@ impl RunSteers {
         lock(&self.store).change(&self.thread, |q| Ok(q.withdraw(id)))
     }
 
-    /// Hide only the claims whose handoff was observed by this run.
+    /// Record the claims whose handoff was observed by this run.
     pub fn confirm(&self, run: u64, ids: &[String]) {
         if !ids.is_empty()
             && let Some(queue) = lock(&self.store).threads.get_mut(&self.thread)
@@ -257,7 +257,9 @@ impl Outbox {
             items: queue
                 .into_iter()
                 .flat_map(|queue| &queue.items)
-                .filter(|item| !item.confirmed)
+                // Claims are in flight, not waiting. Keep them in the journal
+                // for crash recovery without exposing them in the queue.
+                .filter(|item| item.delivery != Delivery::Claimed)
                 .map(|item| {
                     let (kind, prompt) = match &item.payload {
                         Payload::FollowUp { request } => ("follow_up", &request.prompt),
@@ -528,6 +530,16 @@ mod tests {
             .change(&thread, |queue| Ok(queue.claim_follow_up()))?
             .unwrap();
         assert_eq!(first.id, "first");
+        assert_eq!(
+            store
+                .view(&thread)
+                .items
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["second", "third"],
+            "a dispatched follow-up is not a waiting message"
+        );
         store.change(&thread, |queue| {
             queue.complete_claim(&first.id);
             Ok(())
@@ -537,10 +549,10 @@ mod tests {
             .unwrap();
         assert_eq!(second.id, "second");
         let mut restored = Outbox::open(path)?;
-        assert_eq!(
-            restored.get(&thread).items[0].delivery,
-            Delivery::NeedsReview
-        );
+        let view = restored.view(&thread);
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(view.items[0].id, "second");
+        assert_eq!(view.items[0].state, Delivery::NeedsReview);
         assert!(
             restored
                 .change(&thread, |queue| Ok(queue.claim_follow_up()))?
@@ -559,7 +571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steering_leaves_the_queue_at_handoff_not_at_run_end() -> Result<()> {
+    async fn claimed_steering_is_hidden_but_recoverable_until_saved() -> Result<()> {
         use rig_agent::agent::{AgentBuilder, MultiTurnStreamItem};
         use rig_core::completion::Usage;
         use rig_core::message::ToolName;
@@ -642,9 +654,12 @@ mod tests {
             item.expect("mock reply finishes");
         }
         let waiting = run.last_steers();
-        assert_eq!(lock(&store).view(&thread).items[0].state, Delivery::Claimed);
-        run.show_prompt_steers(&waiting);
+        assert_eq!(
+            lock(&store).get(&thread).items[1].delivery,
+            Delivery::Claimed
+        );
         assert!(lock(&store).view(&thread).items.is_empty());
+        run.show_prompt_steers(&waiting);
 
         let recovered = Outbox::open(path.clone())?.view(&thread);
         assert_eq!(recovered.items.len(), 2);
