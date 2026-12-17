@@ -3,7 +3,8 @@
 **Goal:** Make delegation, workspace routing, tools, artifacts, and continuity easier for models to use. Check each change against a recorded failure shape or a regression test. Keep approvals and undo intact; don't change the live host merely by changing the checkout.
 
 - [x] Accept missing, null, empty, and whitespace-only subagent IDs as launches; preserve real follow-up IDs. Regression reproduced before the fix and passed afterward.
-- [ ] Fix canonical argument handling before routing, directory grants, and undo; isolate project permissions and refresh workspace instructions; preserve lossless MCP permission identities and reject impossible routes. Check wake admission and native-sync delta failure cases from the audit.
+- [x] Canonicalize aliases before tool policy, client directory grants, and undo. Reproduced the grant and undo regressions and verified both fixes.
+- [ ] Isolate project permissions and refresh workspace instructions; preserve lossless MCP permission identities and reject impossible routes. Check wake admission and native-sync delta failure cases from the audit.
 - [ ] Separate subagent launch and resume, pass scoped workspace/artifact context, and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [ ] Prevent repeated no-progress calls and make multi-image inspection work without rereads. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
 - [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.

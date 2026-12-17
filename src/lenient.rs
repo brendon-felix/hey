@@ -8,7 +8,28 @@
 //! milliseconds. Those are mapped to hey's own before the call, so the model
 //! is not made to retry over a spelling. The tools' schemas stay as they are.
 
+use rig_agent::agent::{AgentHook, DispatchAction, DispatchEvent, HookContext};
 use serde_json::{Map, Value, json};
+
+/// Canonicalize model calls before policy hooks see them.
+pub struct CanonicalArgs;
+
+impl AgentHook for CanonicalArgs {
+    async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
+        let (Some(tool), Some(args)) = (event.tool_name(), event.tool_args()) else {
+            return DispatchAction::proceed();
+        };
+        let Ok(value) = serde_json::from_str::<Value>(args) else {
+            return DispatchAction::proceed();
+        };
+        let normalized = normalize(tool, value.clone());
+        if normalized == value {
+            DispatchAction::proceed()
+        } else {
+            DispatchAction::rewrite_tool_args(event.kind, normalized)
+        }
+    }
+}
 
 /// `args` for tool `name`, with other agents' spellings turned into hey's.
 pub fn normalize(name: &str, mut args: Value) -> Value {
@@ -33,7 +54,7 @@ pub fn normalize(name: &str, mut args: Value) -> Value {
             object.remove("timeout_secs");
         }
         "edit" => edit(object),
-        "shell" => shell(object),
+        "shell" | "bash" => shell(object),
         "search" => search(object),
         _ => {}
     }

@@ -67,7 +67,7 @@ pub fn builtin_call<'a>(
         return None;
     }
     let tool = args.get("tool")?.as_str()?;
-    let mut inner = call_arguments(args)?;
+    let mut inner = crate::lenient::normalize(tool, call_arguments(args)?);
     // For host-only tools an inner `machine` may be a tool parameter, not a route.
     if routes.routable(tool)
         && let Some(machine) = args.get(crate::route::ARG).filter(|value| !value.is_null())

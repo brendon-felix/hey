@@ -380,6 +380,7 @@ fn ignored(root: &Path, path: &Path) -> bool {
 pub fn files(tool: DynamicTool, turn: Arc<Turn>, base: Option<PathBuf>) -> DynamicTool {
     wrap(tool, move |tool, context, args| {
         let (turn, base) = (turn.clone(), base.clone());
+        let args = crate::lenient::normalize(tool.name().as_str(), args);
         Box::pin(async move {
             for name in ["path", "from", "to"] {
                 if let Some(path) = args.get(name).and_then(Value::as_str) {
@@ -499,6 +500,35 @@ mod tests {
         let id = SessionId::new();
         drop(checkpoints.turn(&id));
         assert!(checkpoints.undo(&id).unwrap().is_none());
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[tokio::test]
+    async fn undo_keeps_files_edited_with_an_argument_alias() {
+        let base = scratch("undo-alias");
+        let (root, data) = (base.join("work"), base.join("data"));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.txt");
+        fs::write(&file, "old").unwrap();
+        let checkpoints = Checkpoints::new(&data, root.clone());
+        let id = SessionId::new();
+        let tool = files(
+            crate::toolbox::dynamic(rig_tools::Write {
+                workspace: Arc::new(Local),
+                base: Some(root.clone()),
+                confine: false,
+                seen: Default::default(),
+            }),
+            checkpoints.turn(&id),
+            Some(root),
+        );
+        tool.run(serde_json::json!({"file_path": "a.txt", "content": "new"}))
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        drop(tool);
+        assert!(checkpoints.undo(&id).unwrap().is_some());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
         fs::remove_dir_all(&base).ok();
     }
 

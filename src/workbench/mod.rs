@@ -144,7 +144,8 @@ impl Workbench {
                 .map(ToolOutput::into_content)
                 .map_err(|error| error.to_string());
         }
-        for dir in directories(&call.tool, &args, &self.cwd) {
+        let (args, dirs) = file_scope(&call.tool, args, &self.cwd);
+        for dir in dirs {
             self.admit(&lending, dir, reporter).await?;
         }
         let (output, live) = mpsc::unbounded_channel::<String>();
@@ -369,10 +370,11 @@ async fn forward(mut live: mpsc::UnboundedReceiver<String>, reporter: &impl Repo
     }
 }
 
-/// The directories a call to the built-in `tool` with `args` works in, as
-/// the user is asked about them; none for any other tool, whose reach is
-/// not known.
-fn directories(tool: &str, args: &Value, cwd: &Path) -> Vec<PathBuf> {
+/// Normalize client calls at the admission boundary, including those from
+/// older hosts. The grant check and executor must see the same paths.
+/// No directories are inferred for tools whose reach is not known.
+fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
+    let args = crate::lenient::normalize(tool, args);
     let field = |key| args.get(key).and_then(Value::as_str);
     let paths = match tool {
         Read::NAME | Write::NAME | Edit::NAME | Delete::NAME | crate::web::Download::NAME => {
@@ -389,7 +391,7 @@ fn directories(tool: &str, args: &Value, cwd: &Path) -> Vec<PathBuf> {
             dirs.push(dir);
         }
     }
-    dirs
+    (args, dirs)
 }
 
 /// The directory a call on `path` works in: the working directory when the
@@ -522,7 +524,7 @@ mod tests {
         std::fs::create_dir_all(root.join("elsewhere")).unwrap();
         let root = root.canonicalize().unwrap();
         let cwd = root.join("project");
-        let dirs = |tool: &str, args: Value| directories(tool, &args, &cwd);
+        let dirs = |tool: &str, args: Value| file_scope(tool, args, &cwd).1;
 
         let here = std::slice::from_ref(&cwd);
         assert_eq!(dirs("read", json!({ "path": "src/main.rs" })), here);
@@ -536,6 +538,25 @@ mod tests {
             dirs("write", json!({ "path": "../elsewhere/new/file.txt" })),
             [root.join("elsewhere/new")]
         );
+        for (tool, canonical, alias) in [
+            (
+                "write",
+                json!({ "path": "../elsewhere/a" }),
+                json!({ "file_path": "../elsewhere/a" }),
+            ),
+            (
+                "move",
+                json!({ "from": "src/a", "to": "../elsewhere/a" }),
+                json!({ "source": "src/a", "destination": "../elsewhere/a" }),
+            ),
+            (
+                "shell",
+                json!({ "cwd": "../elsewhere" }),
+                json!({ "workdir": "../elsewhere" }),
+            ),
+        ] {
+            assert_eq!(dirs(tool, alias), dirs(tool, canonical), "{tool}");
+        }
         assert_eq!(
             dirs("list", json!({ "path": "../elsewhere" })),
             [root.join("elsewhere")]
