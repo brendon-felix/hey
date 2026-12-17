@@ -445,8 +445,8 @@ impl Catalog {
             writeln!(out, "{command:<28} → {tool}").ok();
         }
         out.push_str(
-            "\nPlus `thread_message` (start or message other conversations), `spawn_agents` and \
-             the memory and project tools.\n",
+            "\nPlus `thread_message` (start or message other conversations), `spawn_agents`, \
+             `resume_agent`, `join_agents`, and the memory and project tools.\n",
         );
         out
     }

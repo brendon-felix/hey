@@ -42,6 +42,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
         "process_list",
         crate::subagents::TOOL,
         crate::subagents::RESUME,
+        crate::subagents::JOIN,
         crate::skills::TOOL,
         crate::compaction::TOOL,
         crate::tools::TODO,
@@ -81,6 +82,7 @@ const PLANNING: &[&str] = &[
     crate::compaction::TOOL,
     crate::subagents::TOOL,
     crate::subagents::RESUME,
+    crate::subagents::JOIN,
     crate::tools::TODO,
     crate::tools::ASK_USER,
     crate::tools::EXIT_PLAN,
@@ -621,6 +623,8 @@ mod tests {
             "ask_user",
             "exit_plan",
             "spawn_agents",
+            "resume_agent",
+            "join_agents",
         ] {
             assert!(plans_with(tool), "{tool}");
         }

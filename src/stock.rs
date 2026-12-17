@@ -38,6 +38,7 @@ const DIRECT: &[&str] = &[
     crate::projects::TOOL,
     crate::subagents::TOOL,
     crate::subagents::RESUME,
+    crate::subagents::JOIN,
 ];
 
 pub fn tools(
@@ -272,7 +273,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stock_exposes_project_and_spawn_agents_directly() {
+    async fn stock_exposes_project_and_subagent_tools_directly() {
         let spawn = DynamicTool::new(
             name(crate::subagents::TOOL),
             "start workers",
@@ -286,12 +287,20 @@ mod tests {
             },
         );
         let stock = tools(
-            vec![tool(crate::projects::TOOL, "manage projects"), spawn],
+            vec![
+                tool(crate::projects::TOOL, "manage projects"),
+                spawn,
+                tool(crate::subagents::RESUME, "follow up"),
+                tool(crate::subagents::JOIN, "get reports"),
+            ],
             Arc::default(),
             Arc::default(),
         );
         let names: Vec<_> = stock.iter().map(|t| t.name().as_str()).collect();
-        assert_eq!(names, ["project", "spawn_agents"]);
+        assert_eq!(
+            names,
+            ["project", "spawn_agents", "resume_agent", "join_agents"]
+        );
         let tasks = json!({"agents":[{"label":"Check schema","message":"Check the schema."}]});
         let output = stock[1].run(tasks.clone()).await.unwrap();
         assert_eq!(output.as_json(), Some(&tasks));

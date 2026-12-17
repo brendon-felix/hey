@@ -8,9 +8,10 @@
 
 mod kinds;
 mod spawn;
+mod tasks;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -33,11 +34,12 @@ use crate::skills;
 pub use kinds::{Kind, Kinds, find as kinds};
 #[cfg(test)]
 pub(crate) use spawn::SpawnArgs;
-pub use spawn::{Resume, Spawn};
+pub use spawn::{Join, Resume, Spawn};
 
 /// The name the model calls the tool that starts subagents by.
 pub const TOOL: &str = "spawn_agents";
 pub const RESUME: &str = "resume_agent";
+pub const JOIN: &str = "join_agents";
 
 const PROMPT: &str = "You are a subagent of hey, working on one task that the main agent \
 delegated to you. You cannot see its conversation or ask the user anything: the task is all you \
@@ -70,6 +72,7 @@ working around the refusal.\n\
 /// gives them, and what each conversation's subagents have done.
 pub struct Crew {
     settings: RwLock<Settings>,
+    directory: PathBuf,
     teams: Mutex<HashMap<SessionId, Arc<Team>>>,
 }
 
@@ -95,6 +98,7 @@ impl Settings {
 
 /// A conversation's subagents.
 pub struct Team {
+    tasks: tasks::Tasks,
     /// Their conversations, for follow-ups.
     store: MemoryStore,
     seen: Mutex<HashMap<AgentId, Seen>>,
@@ -137,9 +141,10 @@ pub struct Turn<'a> {
 }
 
 impl Crew {
-    pub fn new(config: &Config) -> Self {
+    pub fn new(config: &Config, directory: PathBuf) -> Self {
         Self {
             settings: RwLock::new(Settings::of(config)),
+            directory,
             teams: Mutex::default(),
         }
     }
@@ -164,12 +169,23 @@ impl Crew {
         let mut teams = lock(&self.teams);
         let team = teams
             .entry(thread.clone())
-            .or_insert_with(|| Arc::new(Team::new()));
+            .or_insert_with(|| Arc::new(Team::new(self.path(thread))));
         team.clone()
     }
 
-    pub fn forget(&self, thread: &SessionId) {
-        lock(&self.teams).remove(thread);
+    fn path(&self, thread: &SessionId) -> PathBuf {
+        self.directory.join(format!("{}.json", thread.as_str()))
+    }
+
+    pub fn forget(&self, thread: &SessionId) -> std::io::Result<()> {
+        let mut teams = lock(&self.teams);
+        match std::fs::remove_file(self.path(thread)) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        teams.remove(thread);
+        Ok(())
     }
 
     /// The subagents of conversation `thread`, if it has had any since the
@@ -331,8 +347,9 @@ impl Crew {
 }
 
 impl Team {
-    fn new() -> Self {
+    fn new(path: PathBuf) -> Self {
         Self {
+            tasks: tasks::Tasks::open(path),
             store: MemoryStore::default(),
             seen: Mutex::default(),
             kinds: Mutex::default(),

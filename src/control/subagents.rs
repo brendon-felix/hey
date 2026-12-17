@@ -25,8 +25,9 @@ const GUIDANCE: &str = "Looks at the subagents you started in this conversation,
 `/outline <agent>` does. `list` gives each with its id, label and whether it works now. `read` \
 gives what one said and did (`agent` is its id or words of its label): its conversation, and \
 for one still working, the task and the steps so far. `detail` adds the tool calls and results. \
-Use `spawn_agents` to start one and `resume_agent` to follow up; the host keeps subagents only until it \
-restarts. To choose their model or thinking, use `settings`.";
+Use `spawn_agents` to start one and `resume_agent` to follow up while its conversation is in memory. \
+For saved task reports, including after a host restart, use `join_agents`. To choose their model or \
+thinking, use `settings`.";
 
 pub struct Subagents {
     pub ctx: Arc<Context>,

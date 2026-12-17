@@ -9,7 +9,8 @@
 - [x] Preserve pending reconnect/restart work across startup failures; admit only the same pending wake.
 - [x] Repack first native-sync task downloads against a verified local base without conflating it with the tracking ref.
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents. Live smoke on fermi after the user's deploy: three workers returned reports with nonempty IDs; exact-ID `resume_agent` returned the requested prior commit hash.
-- [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
+- [x] Save subagent task reports independently of conversation compaction and host restart. `spawn_agents` and `resume_agent` wait by default; `wait: false` returns task IDs for `join_agents`. Unfinished work is interrupted at parent turn end or restart, never replayed. Regressions cover waiting, storage failure, and report recovery.
+- [ ] Pass selected artifact references to subagents (media worktree). Smoke-test durable reports and join handles with a real model after deliberate deployment.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
 - [x] Fix desktop attachment draft races and prevent lossy image steering; unit, build, and Chromium regression tests passed.
 - [x] Add bounded page-by-page text extraction for existing local PDFs via `read_pdf` and Poppler.

@@ -265,7 +265,7 @@ result_bytes = 16384
 
 # Rules by tool. Built-in tools: read, list, search, write, edit, move (also move_many), delete,
 # shell, spawn_process, process_output, process_list, process_kill, skill,
-# fetch, web_search, image_search, download, spawn_agents, resume_agent, compact, todo, ask_user, exit_plan,
+# fetch, web_search, image_search, download, spawn_agents, resume_agent, join_agents, compact, todo, ask_user, exit_plan,
 # tool_search, mcp_call, mcp_resources, mcp_read_resource, clipboard, threads,
 # thread_message, terminal, undo_changes, enter_plan, goal, settings, catalog,
 # subagent_view, init_agents_md, project. In plan mode
@@ -283,6 +283,7 @@ process_list = "allow"
 skill = "allow"
 spawn_agents = "allow"
 resume_agent = "allow"
+join_agents = "allow"
 compact = "allow"
 todo = "allow"
 ask_user = "allow"

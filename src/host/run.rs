@@ -14,6 +14,7 @@ use rig_core::message::{AssistantContent, CallId as ToolCallId, ToolResult, Tool
 use rig_core::streaming::{Item, PartKind, StreamEvent};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::record::Record;
 use crate::compaction;
@@ -51,6 +52,8 @@ pub struct Run {
     calls: Mutex<Calls>,
     next_id: AtomicU64,
     stop: CancellationToken,
+    subagent_stop: CancellationToken,
+    subagent_tasks: TaskTracker,
     edit: Mutex<Edit>,
     /// What the run said, for when it ends without saving it.
     record: Record,
@@ -129,6 +132,8 @@ impl Run {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             now.map_or(0, |since| since.as_nanos() as u64)
         }));
+        let stop = CancellationToken::new();
+        let subagent_stop = stop.child_token();
         Self {
             id,
             started: Instant::now(),
@@ -146,7 +151,9 @@ impl Run {
             approvals: Mutex::default(),
             calls: Mutex::default(),
             next_id: AtomicU64::new(0),
-            stop: CancellationToken::new(),
+            stop,
+            subagent_stop,
+            subagent_tasks: TaskTracker::new(),
             edit: Mutex::default(),
             record: Record::default(),
             asking_changed: Box::new(asking_changed),
@@ -553,6 +560,22 @@ impl Run {
 
     pub async fn stopped(&self) {
         self.stop.cancelled().await;
+    }
+
+    pub fn spawn_subagent(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.subagent_tasks.spawn(work);
+    }
+
+    pub async fn subagents_stopped(&self) {
+        self.subagent_stop.cancelled().await;
+    }
+
+    /// The model's tool futures have been dropped. End any workers that still
+    /// use this run's tools and wait until their outcomes have been recorded.
+    pub async fn close_subagents(&self) {
+        self.subagent_stop.cancel();
+        self.subagent_tasks.close();
+        self.subagent_tasks.wait().await;
     }
 
     /// The events after the first `after`, then each as it happens, until

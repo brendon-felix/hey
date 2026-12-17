@@ -2,13 +2,16 @@
 /*                             subagents/spawn.rs                             */
 /* -------------------------------------------------------------------------- */
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use futures::future::join_all;
+use futures::FutureExt;
+use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{Tool, ToolContext, ToolErrorKind, ToolExecutionError, args_schema};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
+use super::tasks::Report;
 use super::{Crew, Kind, Kinds, TOOL, Team, Turn};
 use crate::config::Thinking;
 use crate::hooks::{HookEvent, MAX_STOP_BLOCKS, Scope};
@@ -33,10 +36,11 @@ tool calls would do.
 - Put independent tasks in one call so they run in parallel. Give agents that edit files disjoint \
 sets of files.
 - Do not repeat work you delegated: coordinate, and combine what the agents report.
-- To follow up, call `resume_agent` with the returned ID and the new message. It remembers its \
-earlier work.
-
-You get only each agent's final reply, with its id.";
+- To follow up, call `resume_agent` with the returned agent ID and the new message. It remembers \
+its earlier work until the host restarts.
+- By default this waits for the reports. Set `wait: false` to get task IDs immediately, then use \
+`join_agents` before ending your turn. Unfinished workers are interrupted when your turn ends. \
+Task reports remain available in this conversation after the host restarts.";
 
 /// The tool that starts subagents for a run, on the host, with the run's
 /// tools.
@@ -65,6 +69,9 @@ pub struct Spawn {
 pub struct SpawnArgs {
     /// The tasks, run at the same time.
     pub agents: Vec<TaskArgs>,
+    /// Wait for reports (default true). False returns join handles for this turn's workers.
+    #[serde(default = "wait_by_default")]
+    pub wait: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -95,15 +102,12 @@ fn nonblank_agent<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<String>::deserialize(deserializer)?.filter(|id| !id.trim().is_empty()))
 }
 
-/// How one agent's task went, as the model gets it.
-#[derive(Debug, Serialize)]
-pub struct Report {
-    agent: AgentId,
-    label: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+fn wait_by_default() -> bool {
+    true
+}
+
+fn storage_error(error: anyhow::Error) -> ToolExecutionError {
+    ToolExecutionError::new(ToolErrorKind::Other, format!("{error:#}"))
 }
 
 impl Tool for Spawn {
@@ -131,7 +135,7 @@ impl Tool for Spawn {
                 format!("start at most {MAX_AGENTS} agents at once"),
             ));
         }
-        Ok(join_all(args.agents.into_iter().map(|task| self.start(task))).await)
+        self.launch(args.agents, args.wait).await
     }
 }
 
@@ -144,6 +148,9 @@ pub struct ResumeArgs {
     pub agent_id: String,
     /// The new instruction or question; the agent has its original task.
     pub message: String,
+    /// Wait for the report (default true). False returns a new task ID to join.
+    #[serde(default = "wait_by_default")]
+    pub wait: bool,
 }
 
 impl Tool for Resume {
@@ -153,7 +160,7 @@ impl Tool for Resume {
     type Error = ToolExecutionError;
 
     fn description(&self) -> String {
-        "Follow up with a subagent from this conversation. Use its ID and send only the new instruction or question.".into()
+        "Follow up with a subagent whose conversation is still in memory. Use its agent ID and send only the new instruction or question. Set `wait: false` to get a new task ID for `join_agents`.".into()
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -175,62 +182,159 @@ impl Tool for Resume {
             .filter(|_| self.0.team.remembers(&agent))
             .ok_or_else(|| {
                 ToolExecutionError::invalid_args(
-                    "No finished subagent with that ID; use `subagent_view` to list valid IDs.",
+                    "No finished subagent with that ID in memory; use `subagent_view` to list live agents or `join_agents` for saved reports.",
                 )
             })?;
-        Ok(self
+        let mut reports = self
             .0
-            .start(TaskArgs {
-                label: info.label,
-                message: args.message,
-                agent: Some(agent.0),
-                kind: None,
-            })
-            .await)
+            .launch(
+                vec![TaskArgs {
+                    label: info.label,
+                    message: args.message,
+                    agent: Some(agent.0),
+                    kind: None,
+                }],
+                args.wait,
+            )
+            .await?;
+        Ok(reports.remove(0))
+    }
+}
+
+/// Read durable receipts and optionally wait for the still-running workers.
+pub struct Join(pub Arc<Team>);
+
+const MAX_JOIN: usize = 32;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JoinArgs {
+    /// Exact task IDs from spawn/resume, not agent IDs. Omit to list up to 32 recent receipts.
+    #[serde(default)]
+    task_ids: Vec<String>,
+    /// When listing without IDs, skip this many receipts, newest first.
+    #[serde(default)]
+    offset: usize,
+    /// Wait for the specified tasks (default true). False checks without blocking.
+    #[serde(default = "wait_by_default")]
+    wait: bool,
+}
+
+impl Tool for Join {
+    const NAME: &'static str = super::JOIN;
+    type Args = JoinArgs;
+    type Output = Vec<Report>;
+    type Error = ToolExecutionError;
+
+    fn description(&self) -> String {
+        "Get subagent task reports from this conversation, including after a host restart. Omit `task_ids` to discover recent IDs and statuses without report text. Pass task IDs to wait for their final reports, or set `wait: false` to check without blocking. Pending tasks are interrupted, not rerun, if the turn ends or the host restarts.".into()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        args_schema::<JoinArgs>()
+    }
+
+    fn annotations(&self) -> ToolAnnotations {
+        ToolAnnotations::default()
+            .with_read_only(true)
+            .with_open_world(false)
+    }
+
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: JoinArgs,
+    ) -> Result<Vec<Report>, ToolExecutionError> {
+        if args.task_ids.is_empty() {
+            return self
+                .0
+                .tasks
+                .recent(args.offset, MAX_JOIN)
+                .map_err(storage_error);
+        }
+        if args.offset != 0 {
+            return Err(ToolExecutionError::invalid_args(
+                "offset only applies when listing without task IDs",
+            ));
+        }
+        if args.task_ids.len() > MAX_JOIN {
+            return Err(ToolExecutionError::invalid_args(format!(
+                "join at most {MAX_JOIN} tasks at once"
+            )));
+        }
+        self.0
+            .tasks
+            .join(&args.task_ids, args.wait)
+            .await
+            .map_err(storage_error)
     }
 }
 
 impl Spawn {
-    async fn start(&self, args: TaskArgs) -> Report {
-        let (agent, result) = match args.agent.map(AgentId) {
-            Some(agent) if !self.team.remembers(&agent) => {
-                let error = format!(
-                    "no agent `{agent}` in this conversation; leave `agent` out to start one"
-                );
-                (agent, Err(error))
-            }
-            Some(agent) => {
-                let kind = self.team.kind(&agent);
-                let result = self
-                    .work(&agent, &args.label, &args.message, kind.as_ref())
-                    .await;
-                (agent, result)
-            }
-            None => {
-                let agent = AgentId::new();
-                let result = match self.kind(args.kind.as_deref()) {
-                    Ok(kind) => {
-                        if let Some(kind) = &kind {
-                            self.team.set_kind(&agent, kind.clone());
-                        }
-                        self.work(&agent, &args.label, &args.message, kind.as_ref())
-                            .await
-                    }
-                    Err(error) => Err(error),
-                };
-                (agent, result)
-            }
-        };
-        let (output, error) = match result {
-            Ok(output) => (Some(output), None),
-            Err(error) => (None, Some(error)),
-        };
-        Report {
-            agent,
-            label: args.label,
-            output,
-            error,
+    async fn launch(
+        &self,
+        args: Vec<TaskArgs>,
+        wait: bool,
+    ) -> Result<Vec<Report>, ToolExecutionError> {
+        if args.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut reports = Vec::with_capacity(args.len());
+        let mut jobs = Vec::with_capacity(args.len());
+        let mut follow_ups = Vec::new();
+        for task in args {
+            let (agent, kind) = match task.agent.map(AgentId) {
+                Some(agent) if self.team.remembers(&agent) => {
+                    let kind = self.team.kind(&agent);
+                    follow_ups.push(agent.clone());
+                    (agent, Ok(kind))
+                }
+                Some(agent) => {
+                    return Err(ToolExecutionError::invalid_args(format!(
+                        "no agent `{agent}` in memory in this conversation"
+                    )));
+                }
+                None => (AgentId::new(), self.kind(task.kind.as_deref())),
+            };
+            reports.push(Report::new(agent, task.label).map_err(storage_error)?);
+            jobs.push((task.message, kind));
+        }
+        self.team
+            .tasks
+            .register(&reports, &follow_ups)
+            .map_err(storage_error)?;
+        for (report, (message, kind)) in reports.iter().cloned().zip(jobs) {
+            let kind = match kind {
+                Ok(kind) => kind,
+                Err(error) => {
+                    let mut report = report;
+                    report.finish(Err(error));
+                    self.team.tasks.finish(report, |_| {});
+                    continue;
+                }
+            };
+            if let Some(kind) = &kind {
+                self.team.set_kind(&report.agent, kind.clone());
+            }
+            let spawn = self.clone();
+            let (agent, label) = (report.agent.clone(), report.label.clone());
+            self.team.begin(&agent, &label, &message);
+            launch_task(
+                self.kit.run.clone(),
+                self.team.clone(),
+                report,
+                async move { spawn.work(&agent, &label, &message, kind.as_ref()).await },
+            );
+        }
+        let ids = reports
+            .into_iter()
+            .map(|report| report.task_id)
+            .collect::<Vec<_>>();
+        self.team
+            .tasks
+            .join(&ids, wait)
+            .await
+            .map_err(storage_error)
     }
 
     /// The kind a new task's `type` names, or why there is none.
@@ -259,11 +363,6 @@ impl Spawn {
         message: &str,
         kind: Option<&Kind>,
     ) -> Result<String, String> {
-        let run = &self.kit.run;
-        run.emit(Event::AgentStarted {
-            agent: agent.clone(),
-            label: label.to_owned(),
-        });
         let chosen = self
             .notes
             .as_ref()
@@ -273,7 +372,7 @@ impl Spawn {
         let thinking = chosen.thinking.or(self.thinking);
         let mut message = message.to_owned();
         let mut blocked = 0;
-        let result = loop {
+        loop {
             let turn = Turn {
                 agent,
                 label,
@@ -287,28 +386,48 @@ impl Spawn {
                 instructions: self.instructions.as_deref(),
             };
             let reporter = Tagged {
-                run: run.clone(),
+                run: self.kit.run.clone(),
                 team: self.team.clone(),
                 agent: agent.clone(),
                 label: label.to_owned(),
             };
-            self.team.begin(agent, label, &message);
             let result = self.crew.run(&self.team, &self.kit, turn, reporter).await;
-            self.team.end(agent);
             match (&result, self.stopped(agent, label, &result).await) {
                 (Ok(_), Some(reason)) if blocked < MAX_STOP_BLOCKS => {
                     blocked += 1;
                     message = reason;
+                    self.team.begin(agent, label, &message);
                 }
-                _ => break result,
+                _ => return result,
             }
-        };
-        run.emit(Event::AgentEnded {
-            agent: agent.clone(),
-            error: result.as_ref().err().cloned(),
-        });
-        result
+        }
     }
+}
+
+/// This worker belongs to the parent run, not to the tool future that joins it.
+fn launch_task(
+    run: Arc<Run>,
+    team: Arc<Team>,
+    mut report: Report,
+    work: impl Future<Output = Result<String, String>> + Send + 'static,
+) {
+    run.emit(Event::AgentStarted {
+        agent: report.agent.clone(),
+        label: report.label.clone(),
+    });
+    run.clone().spawn_subagent(async move {
+        tokio::select! {
+            biased;
+            () = run.subagents_stopped() => report.interrupt("the parent run ended or was stopped before the task finished"),
+            result = AssertUnwindSafe(work).catch_unwind() => {
+                report.finish(result.unwrap_or_else(|_| Err("subagent worker panicked".into())));
+            }
+        }
+        team.end(&report.agent);
+        team.tasks.finish(report, |report| run.emit(Event::AgentEnded {
+            agent: report.agent.clone(), error: report.error.clone(),
+        }));
+    });
 }
 
 /// The tool's description: the guidance, and the kinds of agent a task may
@@ -372,6 +491,10 @@ struct Tagged {
 }
 
 impl Reporter for Tagged {
+    fn begin_tool(&self) -> bool {
+        self.run.begin_edit_sensitive_work()
+    }
+
     async fn emit(&self, event: Event) {
         self.team.step(&self.agent, &event);
         self.run.emit(Event::Agent {
@@ -427,6 +550,102 @@ mod tests {
             serde_json::from_value::<ResumeArgs>(serde_json::json!({"message":"follow up"}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn waiting_is_the_default_and_handles_are_opt_in() {
+        let spawn: SpawnArgs = serde_json::from_str(r#"{"agents":[]}"#).unwrap();
+        let background: SpawnArgs = serde_json::from_str(r#"{"agents":[],"wait":false}"#).unwrap();
+        let resume: ResumeArgs =
+            serde_json::from_str(r#"{"agent_id":"first","message":"next"}"#).unwrap();
+        let lookup: JoinArgs = serde_json::from_str("{}").unwrap();
+        assert!(spawn.wait && resume.wait && lookup.wait);
+        assert!(lookup.task_ids.is_empty());
+        assert!(!background.wait);
+        assert_eq!(
+            args_schema::<SpawnArgs>()["properties"]["wait"]["type"],
+            "boolean"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_join_does_not_drop_the_worker_or_its_report() {
+        use super::super::tasks::Status;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("thread.json");
+        let team = Arc::new(Team::new(path.clone()));
+        let run = Arc::new(Run::new("task".into(), "test/model".into(), 0, || {}));
+        let report = Report::new(AgentId::new(), "worker".into()).unwrap();
+        let ids = [report.task_id.clone()];
+        let (send, receive) = tokio::sync::oneshot::channel();
+        team.tasks
+            .register(std::slice::from_ref(&report), &[])
+            .unwrap();
+        launch_task(run.clone(), team.clone(), report, async move {
+            Ok(receive.await.unwrap())
+        });
+        assert_eq!(
+            team.tasks.join(&ids, false).await.unwrap()[0].status,
+            Status::Running
+        );
+        assert!(team.tasks.join(&ids, true).now_or_never().is_none());
+
+        let joins =
+            async { tokio::join!(team.tasks.join(&ids, true), team.tasks.join(&ids, true)) };
+        let release = async { send.send("the final report".into()).unwrap() };
+        let ((first, second), ()) = tokio::join!(joins, release);
+        assert_eq!(first.unwrap()[0].status, Status::Completed);
+        assert_eq!(
+            second.unwrap()[0].output.as_deref(),
+            Some("the final report")
+        );
+        run.close_subagents().await;
+        drop(team);
+        let reopened = Arc::new(Team::new(path));
+        let join = crate::toolbox::dynamic(Join(reopened.clone()));
+        let list = join.run(serde_json::json!({})).await.unwrap();
+        assert_eq!(list.as_json().unwrap()[0]["task_id"], ids[0]);
+        assert!(list.as_json().unwrap()[0].get("output").is_none());
+        let saved = join
+            .run(serde_json::json!({"task_ids": ids}))
+            .await
+            .unwrap();
+        let saved = &saved.as_json().unwrap()[0];
+        assert_eq!(saved["status"], "completed");
+        assert_eq!(saved["output"], "the final report");
+        assert!(!reopened.remembers(&AgentId(saved["agent"].as_str().unwrap().into())));
+    }
+
+    #[tokio::test]
+    async fn an_ending_parent_cancels_and_records_unfinished_workers() {
+        use super::super::tasks::Status;
+        for stopped in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("thread.json");
+            let team = Arc::new(Team::new(path.clone()));
+            let run = Arc::new(Run::new("task".into(), "test/model".into(), 0, || {}));
+            let report = Report::new(AgentId::new(), "worker".into()).unwrap();
+            let ids = [report.task_id.clone()];
+            let (started, running) = tokio::sync::oneshot::channel();
+            team.tasks
+                .register(std::slice::from_ref(&report), &[])
+                .unwrap();
+            team.begin(&report.agent, &report.label, "do work");
+            launch_task(run.clone(), team.clone(), report, async move {
+                started.send(()).unwrap();
+                std::future::pending().await
+            });
+            running.await.unwrap();
+            if stopped {
+                run.stop();
+            }
+            run.close_subagents().await;
+            assert!(!team.roster()[0].working);
+            let reopened = Team::new(path);
+            let reports = reopened.tasks.join(&ids, true).await.unwrap();
+            assert_eq!(reports[0].status, Status::Interrupted);
+            assert!(reports[0].error.as_deref().unwrap().contains("parent run"));
+        }
     }
 
     #[test]

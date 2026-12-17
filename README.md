@@ -656,8 +656,19 @@ process is known only to the machine it runs on.
 The agent can hand tasks to subagents with its `spawn_agents` tool, several at once. Each works
 on one task with the agent's own tools and replies with a report, which is all the agent sees;
 its tool calls show under its label as it works, and are permitted as the agent's are. The agent
-can follow up with a subagent later in the conversation, which remembers its earlier work until
-hey (or, with a remote, the host) restarts. Subagents cannot start subagents. The outline shows each
+can follow up with `resume_agent` using the agent ID. A subagent remembers its earlier work until
+hey (or, with a remote, the host) restarts.
+
+`spawn_agents` and `resume_agent` wait for reports by default. Set `wait: false` to get a task ID
+for each job while it runs, and call `join_agents` with those `task_ids` to wait for the reports
+(or set `wait: false` there to check their status). Each follow-up has its own task ID. Workers use
+the parent turn's tools and permissions, so unfinished work is interrupted when that turn ends
+or is stopped; it is not replayed after a restart. Interrupting a task does not undo its tool calls.
+Completed reports, failures, and interrupted task receipts stay available in the originating
+conversation across host restarts. Call `join_agents` without IDs to discover receipts, newest
+first; use `offset` for older ones. This saves reports, not the workers' full conversation histories.
+
+Subagents cannot start subagents. The outline shows each
 subagent as a card in its conversation, which opens the subagent's own; see
 [The outline](#the-outline).
 `[subagents] model` picks a cheaper model for them, and `enabled = false` turns them off.

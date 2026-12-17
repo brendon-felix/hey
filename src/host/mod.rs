@@ -228,7 +228,7 @@ impl Host {
         let sessions_dir = config.sessions.dir()?;
         let sessions = Sessions::open(sessions_dir.clone(), config.sessions.markdown_dir()?)?;
         let conf = Conf::build(config, None)?;
-        let crew = Arc::new(Crew::new(config));
+        let crew = Arc::new(Crew::new(config, sessions_dir.join("subagent-tasks")));
         Ok(Self {
             hosting,
             machine: Machine::here(config.file.as_deref()),
@@ -303,6 +303,9 @@ impl Host {
             }
             for id in &counts.trashed {
                 threads.remove(id);
+                if let Err(error) = self.crew.forget(id) {
+                    tracing::warn!(thread = id.as_str(), %error, "cannot remove subagent task receipts");
+                }
             }
             tracing::info!(
                 archived = counts.archived,
@@ -724,7 +727,9 @@ impl Host {
         }
         _ = std::fs::remove_file(self.notes_file(id));
         self.wakes.forget(id);
-        self.crew.forget(id);
+        self.crew
+            .forget(id)
+            .map_err(|error| ThreadError::Other(error.into()))?;
         self.sessions.delete(id).map_err(ThreadError::Other)?;
         self.publish(&threads);
         Ok(())
@@ -1579,6 +1584,7 @@ impl Host {
                 permissions.clone(),
                 workspace.clone(),
             );
+            tools.push(dynamic(subagents::Join(spawn.team.clone())));
             tools.push(dynamic(subagents::Resume(spawn.clone())));
             tools.push(dynamic(spawn));
         }
@@ -1749,6 +1755,7 @@ impl Host {
         let ending = until_stopped(&run, conversing)
             .await
             .unwrap_or(Ending::Interrupted);
+        run.close_subagents().await;
         run.close_steers();
         if !run.seal_edit() {
             self.end(&id, &run, Ending::Interrupted, None);
