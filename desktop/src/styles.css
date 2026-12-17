@@ -210,10 +210,9 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .vim-editor .cm-editor.cm-focused { outline:none; }
 .vim-editor .cm-scroller { min-height:49px; max-height:168px; font:inherit; line-height:1.45; }
 .vim-editor .cm-content { padding:7px 4px 3px; }
-/* Use the native blinking caret in Insert mode. drawSelection normally
-   suppresses it and draws a default black cursor, invisible on our dark canvas. */
-.vim-editor .cm-scroller:not(.cm-vimMode) .cm-content { caret-color:var(--ink) !important; }
-.vim-editor .cm-scroller:not(.cm-vimMode) > .cm-cursorLayer { visibility:hidden; }
+/* drawSelection supplies the blinking Insert caret; Vim swaps in its own
+   block cursor in Normal mode. Use the app's text color in either theme. */
+.vim-editor .cm-cursor { border-left-color:var(--ink); }
 .vim-editor .cm-placeholder { color:var(--faint); }
 .vim-editor .cm-editor .cm-panels { color:var(--muted); background:transparent; border:none; }
 .vim-editor .cm-editor .cm-vim-panel { color:var(--muted); font:10px/1.5 var(--mono); padding:0 6px; }

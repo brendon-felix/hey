@@ -518,16 +518,37 @@ test('Vim mode badges share existing controls without a permanent editor panel',
   await expect(goalBadge).toHaveText('Insert');
 });
 
-test('Insert mode uses a visible native caret in light and dark themes', async ({ page }) => {
+test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields to the Normal cursor', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const cursorLayer = page.locator('.composer .cm-cursorLayer:not(.cm-vimCursorLayer)');
+  const caret = cursorLayer.locator('.cm-cursor-primary');
+  const block = page.locator('.composer .cm-fat-cursor');
   await expect(editor).toHaveAttribute('contenteditable', 'true');
   await expect(editor).toBeFocused();
+  await expect(caret).toBeVisible();
+  const emptyCaret = (await caret.boundingBox())!;
   for (const [theme, rgb] of [['dark', 'rgb(231, 226, 228)'], ['light', 'rgb(53, 46, 53)']]) {
     await page.evaluate(mode => { document.documentElement.dataset.theme = mode; }, theme);
-    await expect(editor).toHaveCSS('caret-color', rgb);
+    await expect(caret).toHaveCSS('border-left-color', rgb);
   }
+  for (const [fraction, opacity] of [[0, '1'], [0.75, '0'], [1, '1']] as const) {
+    await cursorLayer.evaluate((layer, fraction) => {
+      const [blink] = layer.getAnimations();
+      blink.pause();
+      blink.currentTime = fraction * Number(blink.effect!.getTiming().duration);
+    }, fraction);
+    await expect(cursorLayer).toHaveCSS('opacity', opacity);
+  }
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('draft');
+  await expect.poll(async () => (await caret.boundingBox())?.y).toBeGreaterThan(emptyCaret.y);
+  await expect.poll(async () => (await caret.boundingBox())?.x).toBeGreaterThan(emptyCaret.x);
   await page.keyboard.press('Escape');
-  await expect(page.locator('.cm-scroller.cm-vimMode')).toHaveCount(1);
+  await expect(caret).toBeHidden();
+  await expect(block).toBeVisible();
+  await page.keyboard.press('a');
+  await expect(caret).toBeVisible();
+  await expect(block).toBeHidden();
 });
 
 test('Vim Insert mode completes host mentions without sending the draft', async ({ page }) => {
