@@ -945,7 +945,7 @@ recall = 20
 The [Tauri desktop app](desktop/README.md) connects to a hey host from macOS,
 Windows, or Linux. It shares conversations and the outbox with other clients,
 streams replies and tool activity, and supports plan review and prompt editing.
-Build and install it with `nu desktop/install.nu`.
+From the repository root, build and install it with `nu install.nu`.
 
 ## Android client
 

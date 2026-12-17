@@ -10,7 +10,7 @@ Install Nushell 0.110+, Node.js 22.12+, Rust, and the [Tauri desktop prerequisit
 From the repository root:
 
 ```text
-nu desktop/install.nu
+nu install.nu
 ```
 
 - **macOS:** Builds and ad-hoc signs `Hey.app`, verifies the signature, and
@@ -22,8 +22,9 @@ nu desktop/install.nu
 - **Linux:** With the Tauri WebKitGTK dependencies installed, builds the binary
   and installs `~/.local/bin/hey-desktop`.
 
-Use `--bundle-only` to build without installing. On macOS, `--open` opens
-Hey after installation.
+Use `--bundle-only` to build without installing, or `--offline` to reuse
+installed npm dependencies and cached Cargo crates. On macOS, `--open` opens
+Hey after installation. `nu desktop/install.nu` also works.
 
 ## Connect
 
