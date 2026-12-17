@@ -70,7 +70,7 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
 
-function ConnectionForm({ connect, connectCli, working, error }: { connect: (url: string, token: string, headers: Record<string, string>) => void; connectCli: () => void; working: boolean; error: string }) {
+function ConnectionForm({ connect, connectCli, forget, working, error }: { connect: (url: string, token: string, headers: Record<string, string>) => void; connectCli: () => void; forget: () => void; working: boolean; error: string }) {
   const [url, setUrl] = useState(stored('origin', defaultUrl));
   const [token, setToken] = useState('');
   const [id, setId] = useState('');
@@ -82,7 +82,7 @@ function ConnectionForm({ connect, connectCli, working, error }: { connect: (url
     if (secret.trim()) headers['CF-Access-Client-Secret'] = secret.trim();
     connect(url, token, headers);
   }}>
-    <p className="muted">Use your existing hey CLI remote, or enter a server and token. Credentials you enter here are kept only for this app session.</p>
+    <p className="muted">Use your existing hey CLI remote, or enter a server and token. Hey saves a successful connection in your system credential store so it can reconnect when you open the app.</p>
     <button className="pill wide" type="button" disabled={working} onClick={connectCli}><Terminal size={16} /> Use my hey CLI remote</button>
     <div className="form-divider"><span>or connect manually</span></div>
     <label>Server URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
@@ -90,6 +90,7 @@ function ConnectionForm({ connect, connectCli, working, error }: { connect: (url
     <details className="proxy"><summary>Cloudflare Access service token</summary><label>Client ID<input value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label><label>Client secret<input type="password" value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label></details>
     {error && <div className="error" role="alert">{error}</div>}
     <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : 'Connect'}</button>
+    <button className="pill wide" type="button" disabled={working} onClick={forget}>Forget saved connection</button>
   </form>;
 }
 
@@ -217,13 +218,20 @@ function App() {
   useEffect(() => { store('sidebar', sidebar ? 'open' : 'closed'); }, [sidebar]);
   useEffect(() => { setQuickText(''); }, [sheet]);
 
-  async function connect(command: string, args?: Record<string, unknown>, silent = false) {
+  async function connect(command: 'connect' | 'connect_cli' | 'startup', args?: Record<string, unknown>) {
     if (connectingRef.current) return;
     connectingRef.current = true;
     setConnecting(true); setConnectError('');
     try {
-      const config = await invoke<Connection>(command, args);
-      if (connection?.url !== config.url) {
+      let config: Connection | null;
+      if (command === 'startup') {
+        config = await invoke<Connection | null>('connect_saved');
+        if (!config) {
+          try { config = await invoke<Connection>('connect_cli', { remember: false }); }
+          catch { return; } // A CLI profile is optional and may depend on the launching shell.
+        }
+      } else config = await invoke<Connection>(command, args);
+      if (connection && connection.url !== config.url) {
         setDrafts({}); setGoals({}); scrollPositions.current = {}; queuedFiles.current.clear();
         setSelected(null); setNavigation({ list: [null], index: 0 }); setNewPlan(false); setProjectFilter('');
       }
@@ -231,10 +239,23 @@ function App() {
       setConnection(config); setModel(config.defaults.model); setThinking(config.defaults.thinking);
       setSheet(null);
       if (connection) focusComposer();
-    } catch (e) { if (!silent) setConnectError(messageOf(e)); }
+    } catch (e) {
+      setConnectError(messageOf(e));
+      if (command === 'startup') setSheet({ type: 'connection', title: 'Connection settings' });
+    }
     finally { setConnecting(false); connectingRef.current = false; }
   }
-  useEffect(() => { void connect('connect_cli', undefined, true); }, []);
+  async function forgetConnection() {
+    if (connectingRef.current) return;
+    connectingRef.current = true;
+    setConnecting(true); setConnectError('');
+    try {
+      await invoke('forget_saved_connection');
+      inform('Saved connection removed. This window stays connected until you quit.');
+    } catch (e) { setConnectError(messageOf(e)); }
+    finally { setConnecting(false); connectingRef.current = false; }
+  }
+  useEffect(() => { void connect('startup'); }, []);
   useEffect(() => { if (signedIn) focusComposer(); }, [signedIn]);
   function rememberScroll() {
     const el = scroll.current;
@@ -751,7 +772,7 @@ function App() {
   }
 
   function renderSheet(sh: Sheet) {
-    if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli')} working={connecting} error={connectError} />;
+    if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli', { remember: true })} forget={() => void forgetConnection()} working={connecting} error={connectError} />;
     if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
     if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} submit={(text) => void attempt(async () => {

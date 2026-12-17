@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, oneshot};
 
 #[cfg(target_os = "macos")]
 mod chrome;
+mod credentials;
 mod window_actions;
 
 type Reply<T> = Result<T, String>;
@@ -165,7 +166,16 @@ async fn checked(req: RequestBuilder) -> Reply<Response> {
     Err(format!("{status}{detail}"))
 }
 
-async fn install_remote(state: &Workspace, remote: Remote) -> Reply<Value> {
+async fn install_remote(
+    state: &Workspace,
+    credentials: credentials::Credentials,
+    remember: bool,
+) -> Reply<Value> {
+    let remote = Remote::new(
+        &credentials.url,
+        &credentials.token,
+        credentials.headers.clone(),
+    )?;
     let defaults = checked(remote.request(Method::GET, "/v1/defaults", None)?)
         .await?
         .json::<Value>()
@@ -175,6 +185,11 @@ async fn install_remote(state: &Workspace, remote: Remote) -> Reply<Value> {
         return Err("This server did not return a hey model configuration.".into());
     }
     let url = remote.root.to_string();
+    if remember {
+        tauri::async_runtime::spawn_blocking(move || credentials::save(credentials))
+            .await
+            .map_err(error)??;
+    }
     *state.remote.lock().await = Some(remote);
     state.streams.lock().await.clear();
     Ok(serde_json::json!({"url": url, "defaults": defaults}))
@@ -187,7 +202,16 @@ async fn connect(
     token: String,
     headers: HashMap<String, String>,
 ) -> Reply<Value> {
-    install_remote(&state, Remote::new(&url, &token, headers)?).await
+    install_remote(
+        &state,
+        credentials::Credentials {
+            url,
+            token,
+            headers,
+        },
+        true,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -221,7 +245,7 @@ fn expand(value: &str) -> Reply<String> {
     Ok(expanded)
 }
 
-fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<Remote> {
+fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<credentials::Credentials> {
     let path = config_dir.join("hey").join("hey.toml");
     let cfg: Config = toml::from_str(
         &std::fs::read_to_string(path).map_err(|_| "Couldn't read your hey CLI configuration.")?,
@@ -258,18 +282,44 @@ fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<Remote> {
         .iter()
         .map(|(key, value)| Ok((key.clone(), expand(value)?)))
         .collect::<Reply<HashMap<_, _>>>()?;
-    Remote::new(&profile.url, &token, headers)
+    Ok(credentials::Credentials {
+        url: profile.url.clone(),
+        token,
+        headers,
+    })
 }
 
 #[tauri::command]
-async fn connect_cli(app: tauri::AppHandle, state: State<'_, Workspace>) -> Reply<Value> {
+async fn connect_cli(
+    app: tauri::AppHandle,
+    state: State<'_, Workspace>,
+    remember: Option<bool>,
+) -> Reply<Value> {
     let dir = app.path().config_dir().map_err(error)?;
     let dir = std::env::var_os("XDG_CONFIG_HOME").map_or(dir, PathBuf::from);
     let home = app.path().home_dir().map_err(error)?;
     let remote = tauri::async_runtime::spawn_blocking(move || profile(dir, home))
         .await
         .map_err(error)??;
-    install_remote(&state, remote).await
+    install_remote(&state, remote, remember.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn connect_saved(state: State<'_, Workspace>) -> Reply<Option<Value>> {
+    let saved = tauri::async_runtime::spawn_blocking(credentials::load)
+        .await
+        .map_err(error)??;
+    match saved {
+        Some(saved) => install_remote(&state, saved, false).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn forget_saved_connection() -> Reply<()> {
+    tauri::async_runtime::spawn_blocking(credentials::forget)
+        .await
+        .map_err(error)?
 }
 
 async fn remote(state: &Workspace) -> Reply<Remote> {
@@ -432,6 +482,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             connect,
             connect_cli,
+            connect_saved,
+            forget_saved_connection,
             api_request,
             api_stream,
             cancel_stream,

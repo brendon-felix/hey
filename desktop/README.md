@@ -27,19 +27,20 @@ Hey after installation.
 
 ## Connect
 
-Hey first tries the active remote in your local `hey.toml`. It reads the
-profile's `token` or `token_file` and proxy headers in Rust; the WebView does
-not receive those stored credentials. CLI profiles that keep the token only
-in the CLI keychain are not imported. Use **Connection settings** to enter a
-server token and, if needed, Cloudflare Access service credentials. These are
-session-only. Do not put credentials in the server URL.
+Hey reconnects to its saved server on launch. In **Connection settings**, enter
+an HTTPS address and Hey token, plus Cloudflare Access credentials if required.
+After verifying the connection, Hey saves the credentials in macOS Keychain,
+Windows Credential Manager, or the Linux Secret Service. Stored secrets stay
+in the native backend and are not returned to the WebView. Linux requires an
+available Secret Service. Do not put credentials in the server URL.
 
-For a CLI profile with proxy credentials supplied by shell environment
-variables, launch the installed app from that shell rather than Finder:
-
-```text
-~/Applications/Hey.app/Contents/MacOS/hey-desktop
-```
+If no saved connection exists, Hey tries the active CLI remote from `hey.toml`.
+Choose **Use my hey CLI remote** explicitly to save that connection for future
+launches. If its proxy headers depend on shell environment variables, launch
+Hey from that shell for this initial import; later launches can use the saved
+connection. CLI profiles that keep the token only in the CLI keychain are not
+imported. **Forget saved connection** removes the desktop credential entry
+without changing the CLI profile or interrupting the current session.
 
 The default address in the manual form is `https://hey.felixb.dev`. The same
 app can use any compatible trusted HTTPS origin (or HTTP on loopback).

@@ -61,7 +61,13 @@ test.beforeEach(async ({ page }, testInfo) => {
         if (command === 'plugin:event|listen' && args.event === desktopEvent) { desktopListener = args.handler; return Promise.resolve(args.handler); }
         if (command === 'desktop_shortcuts_ready') return Promise.resolve();
         if (command === 'desktop_window_action') { windowActions.push(args.action); return Promise.resolve(); }
-        if (command === 'connect_cli') return Promise.resolve(remote);
+        if (command === 'connect_saved' || command === 'connect_cli' || command === 'forget_saved_connection') {
+          requests.push({ method: 'IPC', path: command, body: args });
+          if (command === 'connect_saved') return Promise.resolve(sessionStorage.getItem('mock-saved-connection') ? remote : null);
+          if (command === 'forget_saved_connection') { sessionStorage.removeItem('mock-saved-connection'); return Promise.resolve(); }
+          if (args.remember) sessionStorage.setItem('mock-saved-connection', 'yes');
+          return Promise.resolve(remote);
+        }
         if (command === 'cancel_stream') { pending.get(args.id)?.(); return Promise.resolve(); }
         if (command === 'api_stream') {
           const to = callbacks.get(args.onEvent.id);
@@ -124,6 +130,26 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+});
+
+test('imports a connection explicitly, restores it before the CLI, and can forget it', async ({ page }) => {
+  const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
+  expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved', 'connect_cli']);
+  expect((await requests())[1].body).toEqual({ remember: false });
+  const openSettings = () => page.getByRole('button', { name: 'test.example', exact: true }).click();
+  await openSettings();
+  await page.getByRole('button', { name: 'Use my hey CLI remote' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect((await requests()).at(-1).body).toEqual({ remember: true });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
+  await openSettings();
+  await page.getByRole('button', { name: 'Forget saved connection' }).click();
+  await expect(page.getByText('Saved connection removed.', { exact: false })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved', 'connect_cli']);
 });
 
 test('inspect tool output and queue, steer, or interrupt without swapping threads', async ({ page }) => {
