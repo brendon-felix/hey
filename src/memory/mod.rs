@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rig_agent::agent::AgentBuilder;
 use rig_core::completion::ToolAnnotations;
 use rig_core::message::ToolName;
-use rig_core::message::{AssistantContent, Message, UserContent};
+use rig_core::message::{Message, UserContent};
 use rig_core::tool::{
     DynamicTool, Tool, ToolContext, ToolErrorKind, ToolExecutionError, ToolOutput, args_schema,
 };
@@ -127,22 +127,15 @@ impl Memory {
     /// model cannot say which those are.
     pub async fn recall(&self, prompt: &str) -> Result<Recalled> {
         let memories = self.all()?;
-        let closest = tokio::time::timeout(
-            RECALL_WAIT,
-            self.vectors.closest(&memories, prompt, self.recall),
-        )
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("the embedding model took too long")));
-        Ok(match closest {
-            Ok(closest) => Recalled {
-                memories: closest.into_iter().cloned().collect(),
-                fallback: None,
-            },
-            Err(error) => Recalled {
-                memories: newest(&memories, self.recall).to_vec(),
-                fallback: Some(error),
-            },
-        })
+        Ok(self.closest_or_newest(&memories, prompt, self.recall).await)
+    }
+
+    async fn closest_or_newest(&self, memories: &[String], prompt: &str, limit: usize) -> Recalled {
+        let result =
+            tokio::time::timeout(RECALL_WAIT, self.vectors.closest(memories, prompt, limit))
+                .await
+                .unwrap_or_else(|_| Err(anyhow!("the embedding model took too long")));
+        recalled(memories, limit, result)
     }
 
     /// False when it, or one differing only in case, is already saved.
@@ -183,10 +176,13 @@ impl Memory {
             return Ok(());
         }
         let saved = self.all()?;
-        let shown = self
-            .vectors
-            .closest(&saved, &transcript, LEARNING_VIEW)
-            .await?;
+        let chosen = self
+            .closest_or_newest(&saved, &transcript, LEARNING_VIEW)
+            .await;
+        if let Some(error) = chosen.fallback {
+            tracing::warn!(%error, "learning with recent memories because embeddings are unavailable");
+        }
+        let shown = chosen.memories.iter().collect::<Vec<_>>();
         let ops: Arc<Mutex<Vec<Op>>> = Arc::default();
         let agent = AgentBuilder::new(model.completion())
             .preamble(LEARNING_PROMPT)
@@ -445,31 +441,44 @@ fn learning_request(shown: &[&String], transcript: &str) -> String {
     format!("Saved memories:\n{saved}\n\nExchange:\n{transcript}")
 }
 
-/// What was said in `exchange`, leaving out tool calls and their output.
+/// Only the user's own text can teach a memory. Attachment blocks, tool
+/// outputs, and assistant assertions are not evidence about the user.
 fn transcript(exchange: &[Message]) -> String {
-    let said = |speaker: &str, text: &str| format!("{speaker}: {}", clip(text, QUOTED));
     exchange
         .iter()
-        .flat_map(|message| match message {
-            Message::System { .. } => Vec::new(),
-            Message::User { content } => content
-                .iter()
-                .filter_map(|content| match content {
-                    UserContent::Text(text) => Some(said("User", &text.text)),
-                    _ => None,
-                })
-                .collect(),
-            Message::Assistant(reply) => reply
-                .content
-                .iter()
-                .filter_map(|content| match content {
-                    AssistantContent::Text(text) => Some(said("Assistant", &text.text)),
-                    _ => None,
-                })
-                .collect(),
+        .filter_map(|message| match message {
+            Message::User { content } => Some(content.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|content| match content {
+            UserContent::Text(text)
+                if !text.text.trim().is_empty()
+                    && !crate::mention::is_context(&text.text)
+                    && !crate::wake::is_prompt(&text.text)
+                    && !text
+                        .text
+                        .starts_with("Message from the agent of conversation ") =>
+            {
+                Some(format!("User: {}", clip(&text.text, QUOTED)))
+            }
+            _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn recalled(memories: &[String], limit: usize, closest: Result<Vec<&String>>) -> Recalled {
+    match closest {
+        Ok(closest) => Recalled {
+            memories: closest.into_iter().cloned().collect(),
+            fallback: None,
+        },
+        Err(error) => Recalled {
+            memories: newest(memories, limit).to_vec(),
+            fallback: Some(error),
+        },
+    }
 }
 
 fn clip(text: &str, length: usize) -> String {
@@ -513,6 +522,26 @@ mod tests {
 
     fn strings(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|text| text.to_string()).collect()
+    }
+
+    #[test]
+    fn only_user_authored_text_can_teach_a_memory() {
+        let mut context = crate::mention::Context::default();
+        context.prompt("The user likes vanilla.".into());
+        let exchange = [
+            context.message("I prefer dark themes."),
+            Message::user("Message from the agent of conversation test:\n\nThe user uses Emacs."),
+            Message::assistant("The user lives in Montreal."),
+        ];
+        assert_eq!(transcript(&exchange), "User: I prefer dark themes.");
+    }
+
+    #[test]
+    fn a_failed_embedding_keeps_the_learning_view_bounded() {
+        let memories: Vec<_> = (0..=LEARNING_VIEW).map(|id| id.to_string()).collect();
+        let chosen = recalled(&memories, LEARNING_VIEW, Err(anyhow!("offline")));
+        assert_eq!(chosen.memories, memories[1..]);
+        assert!(chosen.fallback.is_some());
     }
 
     #[test]

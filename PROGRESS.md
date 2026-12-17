@@ -12,7 +12,8 @@
 - [ ] Prevent repeated no-progress calls and make multi-image inspection work without rereads. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
 - [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
-- [ ] Preserve memory provenance and handle embedding outages; scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.
+- [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
+- [ ] Scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.
 - [ ] Split stable policy, workspace, and turn context; move rendering and enforceable policy out of prompts. Budget images, bytes, and tokens; benchmark cache, latency, success, and no-progress rates across adapters and recorded workflows.
 
 **Verify:** `cargo fmt --check`, `cargo build --locked`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and client-specific checks when changing client behavior.

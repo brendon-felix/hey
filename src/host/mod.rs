@@ -170,6 +170,7 @@ struct Answering {
     request: RunRequest,
     skills: Found,
     live: Arc<compaction::Live>,
+    user_started: bool,
 }
 
 /// What `work` came to, unless `run` was stopped first.
@@ -923,6 +924,7 @@ impl Host {
                     request,
                     skills: self.skills(),
                     live: Arc::new(live),
+                    user_started: origin == ThreadOrigin::User,
                 };
                 let agent = self.agent(&id, thread, &run, &answering, Arc::downgrade(self));
                 self.clone()
@@ -1340,6 +1342,7 @@ impl Host {
             request,
             skills,
             live: compaction,
+            ..
         } = answering;
         let live = Live::new({
             let run = run.clone();
@@ -1670,6 +1673,7 @@ impl Host {
             request,
             skills,
             live,
+            user_started,
         } = answering;
         let notes = self.lock().get(&id).map(|thread| thread.notes.clone());
         let restart = request
@@ -1695,7 +1699,7 @@ impl Host {
         }
         let answered = matches!(ending, Ending::Answered);
         // Read before a summary takes the place of what the answer said.
-        let exchange = (answered && self.conf().memory.is_some()).then(|| {
+        let exchange = (answered && user_started && self.conf().memory.is_some()).then(|| {
             let messages = self.sessions.messages(&id)?;
             anyhow::Ok(messages.get(run.history()..).unwrap_or_default().to_vec())
         });
