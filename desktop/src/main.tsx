@@ -8,6 +8,7 @@ import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
 import { VimEditor, type VimHandle } from './VimEditor';
 import { ViNavigation } from './viNavigation';
+import { mentionAt, mentionChoices, replaceMention, type Mention, type MentionChoice, type Skill } from './mentions';
 import './styles.css';
 
 const isMac = /Mac/.test(navigator.platform);
@@ -87,6 +88,8 @@ function ConnectionForm({ connect, connectCli, working, error }: { connect: (url
 
 function App() {
   const [connection, setConnection] = useState<Connection | null>(null);
+  const connectionRef = useRef(connection);
+  connectionRef.current = connection;
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -113,6 +116,8 @@ function App() {
   const [archive, setArchive] = useState(false);
   const [projectFilter, setProjectFilter] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<string | null>(null);
   const [goals, setGoals] = useState<Record<string, string>>({});
@@ -133,6 +138,11 @@ function App() {
   const scroll = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const fileMention = useRef<{ key: string; mention: Mention } | null>(null);
+  const [mentionCursor, setMentionCursor] = useState<number | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [dismissedMention, setDismissedMention] = useState('');
+  const [catalog, setCatalog] = useState<{ connection: Connection; skills: Skill[]; shared: string[]; unavailable: boolean }>();
   const stick = useRef(true);
   const pageAnchor = useRef<{ height: number; top: number } | null>(null);
   const scrollKey = useRef<string | null>(null);
@@ -147,6 +157,26 @@ function App() {
   const key = selected ?? newDraft;
   currentKey.current = key;
   const draft = drafts[key] ?? emptyDraft;
+  const activeMention = mentionCursor === null ? undefined : mentionAt(draft.text, mentionCursor);
+  const mentionKey = activeMention ? `${key}:${activeMention.from}:${activeMention.query}` : '';
+  const mentionOpen = !!activeMention && mentionKey !== dismissedMention && !sheet && !menu;
+  const known = catalog?.connection === connection ? catalog : undefined;
+  const mentionItems = mentionOpen ? mentionChoices(activeMention!.query, known?.skills ?? [], threads.filter(t => t.id !== selected), known?.shared ?? []) : [];
+  const mentionSelected = Math.min(mentionIndex, mentionItems.length - 1);
+  const mentionOption = (index: number) => `hey-mention-${index}`;
+  const picker = mentionOpen ? { id: 'hey-mentions', selectedId: mentionSelected >= 0 ? mentionOption(mentionSelected) : undefined } : undefined;
+  useEffect(() => { setMentionIndex(0); }, [mentionKey]);
+  useEffect(() => { if (!activeMention) setDismissedMention(''); }, [mentionKey]);
+  useEffect(() => { setMentionCursor(null); }, [key]);
+  useEffect(() => {
+    if (!connection || !mentionOpen || known) return;
+    let stale = false;
+    void Promise.allSettled([api<{ skills: Skill[] }>('GET', '/v1/skills'), api<string[]>('GET', '/v1/shared')]).then(([skills, shared]) => {
+      if (!stale) setCatalog({ connection, skills: skills.status === 'fulfilled' ? skills.value.skills ?? [] : [], shared: shared.status === 'fulfilled' ? shared.value ?? [] : [], unavailable: skills.status === 'rejected' || shared.status === 'rejected' });
+    });
+    return () => { stale = true; };
+  }, [connection, mentionOpen, known]);
+  useEffect(() => { if (mentionOpen && mentionSelected >= 0) document.getElementById(mentionOption(mentionSelected))?.scrollIntoView({ block: 'nearest' }); }, [mentionOpen, mentionSelected]);
   const outbox = workspace.outbox;
   const running = !!view?.run && !view.run.end || !!selected && ['running', 'asking'].includes(activity[selected]?.status ?? '');
   const currentPlan = selected ? !!view?.snapshot.plan : newPlan;
@@ -425,6 +455,37 @@ function App() {
       { label: 'Stop without sending', icon: <X />, run: () => void attempt(() => stop(false)) },
     ]);
   }
+  function replaceComposerMention(mention: Mention, value: string, browse = false) {
+    const next = replaceMention(draft.text, mention, value, browse);
+    if (vimComposer.current) vimComposer.current.replace(mention.from, mention.to, next.text.slice(mention.from, next.cursor));
+    else {
+      updateDraft({ text: next.text });
+      requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(next.cursor, next.cursor); setMentionCursor(next.cursor); });
+    }
+  }
+  function pickMention(choice: MentionChoice) {
+    if (!activeMention) return;
+    if (choice.kind === 'local') {
+      fileMention.current = { key, mention: activeMention };
+      setDismissedMention(mentionKey);
+      fileInput.current?.click();
+    } else if (choice.value) replaceComposerMention(activeMention, choice.value, choice.browse);
+  }
+  function mentionKeydown(event: KeyboardEvent) {
+    if (!mentionOpen || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
+    if (event.key === 'Escape') {
+      setDismissedMention(mentionKey);
+      return !vimEnabled; // In Vim, let Escape switch to Normal mode as usual.
+    }
+    if (!mentionItems.length) return false;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      setMentionIndex((mentionSelected + delta + mentionItems.length) % mentionItems.length);
+      return true;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') { pickMention(mentionItems[mentionSelected]); return true; }
+    return false;
+  }
   function submitComposer(explicit: boolean) {
     if (!hasDraft) return;
     if (running && !explicit) document.getElementById('composer-send')?.click();
@@ -432,6 +493,7 @@ function App() {
   }
   function handleInput(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
+    if (mentionKeydown(event.nativeEvent)) { event.preventDefault(); return; }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       submitComposer(event.metaKey || event.ctrlKey);
@@ -563,13 +625,28 @@ function App() {
 
   const composer = <div className={`composer glass ${drag ? 'drop-active' : ''}`} onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); void addFiles(event.dataTransfer.files); }}>
     {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: draft.files.filter((_, n) => n !== i) })} />)}</div>}
-    {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} />
-      : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => updateDraft({ text: event.target.value })} onKeyDown={handleInput} onPaste={event => {
+    {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onPickerKey={mentionKeydown} picker={picker} />
+      : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => { updateDraft({ text: event.target.value }); setMentionCursor(event.target.selectionStart); }} onSelect={event => setMentionCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionStart : null)} onBlur={() => setMentionCursor(null)} aria-autocomplete="list" aria-controls={picker?.id} aria-activedescendant={picker?.selectedId} onKeyDown={handleInput} onPaste={event => {
         if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
       }} />}
     <div className="composer-bar">
-      <input type="file" hidden multiple ref={fileInput} onChange={event => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }} />
-      <IconButton label="Attach files" onClick={() => fileInput.current?.click()}><Plus /></IconButton>
+      <input type="file" hidden multiple ref={fileInput} onChange={event => {
+        const files = Array.from(event.target.files ?? []);
+        const picked = fileMention.current;
+        fileMention.current = null;
+        if (files.length && picked?.key === key && draft.text.slice(picked.mention.from, picked.mention.to) === picked.mention.raw) {
+          void readFiles(files, draft.files).then(attachments => {
+            if (connectionRef.current !== connection) return;
+            if (currentKey.current === key) {
+              const current = draftsRef.current[key] ?? emptyDraft;
+              if (current.text === draft.text) replaceComposerMention(picked.mention, '');
+            }
+            updateDraft({ files: attachments }, key);
+          }).catch(e => inform(messageOf(e), true));
+        } else if (files.length) void addFiles(files);
+        event.target.value = '';
+      }} />
+      <IconButton label="Attach files" onClick={() => { fileMention.current = null; fileInput.current?.click(); }}><Plus /></IconButton>
       <button className="model-button" onClick={() => setSheet({ type: 'model', title: 'Choose a model' })} title="Choose model"><span>{model || 'Model'}</span><SlidersHorizontal size={13} /></button>
       {currentPlan && <button className="mode-badge" onClick={() => void attempt(() => togglePlan(false))}>Plan mode</button>}
       {goals[key] && <button className="mode-badge" onClick={() => setGoal()} title={goals[key]}>Goal</button>}
@@ -577,7 +654,17 @@ function App() {
       {view?.run?.tokens && <small className="context-count" title="Context tokens">{new Intl.NumberFormat(undefined, { notation: 'compact' }).format(view.run.tokens)} tokens</small>}
       <button id="composer-send" className={`send ${running && !hasDraft ? 'stop' : ''}`} type="button" disabled={busy || (!running && !hasDraft)} aria-label={running ? hasDraft ? 'Follow-up actions' : 'Stop run' : 'Send message'} title={running ? hasDraft ? 'Queue, steer, or interrupt' : 'Stop run' : 'Send message'} onClick={event => send(event)}><QueueIcon sending={busy} running={running} hasDraft={hasDraft} /></button>
     </div>
-    {draft.text.startsWith('/') && !/\s/.test(draft.text) && draft.text.length <= 12 && <div className="slash-results frosted" aria-label="Slash commands">{baseCommands.filter(([name]) => name.startsWith(draft.text)).slice(0, 6).map(([name, desc]) => <button key={name} onClick={() => executeSlash(name, true)}><code>{name}</code><span>{desc}</span></button>)}</div>}
+    {mentionOpen && <div className="mention-picker frosted"><div className="mention-heading">Mention or attach <span>↑ ↓ · Enter</span></div>
+      <div id={picker?.id} role="listbox" aria-label="Mention suggestions" className="mention-list">
+        {mentionItems.map((item, index) => <button type="button" role="option" id={mentionOption(index)} aria-selected={index === mentionSelected} key={item.value ?? item.kind} tabIndex={-1}
+          onPointerDown={event => event.preventDefault()} onClick={() => pickMention(item)}>
+          {item.kind === 'local' ? <Plus /> : item.kind === 'thread' ? <MessageCircle /> : item.kind === 'skill' ? <Layers3 /> : <FileText />}
+          <span>{item.label}<small>{item.detail}</small></span><i>{item.kind === 'local' ? 'File' : item.kind}</i>
+        </button>)}
+      </div>
+      {(!known || !mentionItems.length || known.unavailable) && <div className="mention-heading" role="status">{!known ? 'Looking up host skills and shared files…' : !mentionItems.length ? 'No matching mentions' : 'Some host suggestions are unavailable'}</div>}
+    </div>}
+    {!mentionOpen && draft.text.startsWith('/') && !/\s/.test(draft.text) && draft.text.length <= 12 && <div className="slash-results frosted" aria-label="Slash commands">{baseCommands.filter(([name]) => name.startsWith(draft.text)).slice(0, 6).map(([name, desc]) => <button key={name} onClick={() => executeSlash(name, true)}><code>{name}</code><span>{desc}</span></button>)}</div>}
   </div>;
 
   return <div className={`workspace ${isMac ? 'mac' : 'native'} ${sidebar ? 'dock-open' : 'dock-closed'} ${overlay ? 'overlay-open' : ''} ${resizingRail ? 'resizing-rail' : ''}`} style={{ '--rail-width': `${railWidth}px` } as CSSProperties}>
@@ -680,6 +767,7 @@ function ShortcutGuide() {
     ['j / k', 'Move through the sidebar or scroll the transcript. Prefix with a count, e.g. 5j.'],
     ['gg / G', 'Go to the top or bottom.'], ['Ctrl+u / Ctrl+d', 'Move up or down half a page.'],
     ['Ctrl+n / Ctrl+p', 'Move through search, model, and command results without leaving the keyboard.'],
+    ['@', 'Attach local files or mention a host skill, conversation, or shared file.'],
     ['i', 'Focus the composer in Insert mode.'], ['Esc', 'Return to Normal mode; press again to leave the editor.'],
     ['w b e 0 $ f t', 'Move by word, to a line edge, or to a character in the editor.'],
     ['d c y p u .', 'Delete, change, yank, put, undo, or repeat an edit; v selects.'],

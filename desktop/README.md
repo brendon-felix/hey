@@ -64,6 +64,18 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
   client takes a message back. Hey Desktop can restore its own queued
   attachments within the same app session.
 
+### Mentions and attachments
+
+Type `@` in the composer (in Insert mode if Vim is enabled). Use the arrow
+keys and **Enter** or **Tab** to pick a suggestion, or click it. Choose
+**Attach a file…** to select a local file or image. Hey only reads files you
+explicitly choose; it does not search your local filesystem.
+
+Type `@skill:`, `@thread:`, or `@shared:` to browse or filter the host's skills,
+saved conversations, or shared files. The picker inserts the same references as
+the CLI, including quotes for shared paths with spaces. The host resolves these
+references when it handles the message; you can also type a full reference by hand.
+
 ### Rich replies
 
 Embedded raster images and image attachments appear in the transcript or tool

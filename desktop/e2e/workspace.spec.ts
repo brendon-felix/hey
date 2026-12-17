@@ -67,6 +67,8 @@ test.beforeEach(async ({ page }, testInfo) => {
         if (path === '/v1/threads') return Promise.resolve(threads);
         if (path === '/v1/models') return Promise.resolve({ models: [] });
         if (path === '/v1/projects') return Promise.resolve({});
+        if (path === '/v1/skills') return Promise.resolve({ skills: [{ name: 'review', description: 'Review changes' }] });
+        if (path === '/v1/shared') return Promise.resolve(['docs/Quick Start.md']);
         if (path.endsWith('/outbox') && method === 'GET') return Promise.resolve({ items: [...queue], paused });
         if (path.endsWith('/outbox/pause')) { paused = body; return Promise.resolve(null); }
         if (path.endsWith('/outbox') && method === 'POST') {
@@ -214,6 +216,40 @@ test('Insert mode uses a visible native caret in light and dark themes', async (
   }
   await page.keyboard.press('Escape');
   await expect(page.locator('.cm-scroller.cm-vimMode')).toHaveCount(1);
+});
+
+test('Vim Insert mode completes host mentions without sending the draft', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('Use @skill:rev');
+  await expect(page.getByRole('option', { name: /review/i })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(editor).toContainText('Use @skill:review');
+  await page.keyboard.type('and @thread:beta');
+  await expect(page.getByRole('option', { name: /Beta notes/ })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('with @shared:quick');
+  await page.getByRole('option', { name: /Quick Start/ }).click();
+  await expect(editor).toContainText('Use @skill:review and @thread:beta with @"shared:docs/Quick Start.md"');
+  await expect(editor).toBeFocused();
+  const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'POST' && r.path.endsWith('/run')));
+  expect(await requests()).toHaveLength(0);
+  await page.keyboard.press('Meta+Enter');
+  await expect.poll(requests).toEqual([expect.objectContaining({ body: expect.objectContaining({ prompt: 'Use @skill:review and @thread:beta with @"shared:docs/Quick Start.md"' }) })]);
+});
+
+test('standalone @ opens the local attachment picker and removes the trigger on selection', async ({ page }) => {
+  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  await composer.fill('Please read @');
+  const picker = page.waitForEvent('filechooser');
+  await composer.press('Enter');
+  await (await picker).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('local content') });
+  await expect(page.getByRole('button', { name: 'Remove notes.txt' })).toBeVisible();
+  await expect(composer).toHaveValue('Please read ');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).heyTestRequests.find((r: any) => r.method === 'POST' && r.path.endsWith('/run'))?.body.attachments)).toEqual([
+    { kind: 'file', path: 'notes.txt', text: 'local content' },
+  ]);
 });
 
 test('preserve drafts across views, rename from context, edit previous prompt, and send', async ({ page }) => {

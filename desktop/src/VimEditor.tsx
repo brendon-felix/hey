@@ -4,7 +4,7 @@ import { EditorView, drawSelection, keymap, placeholder as hint } from '@codemir
 import { defaultKeymap, history, historyKeymap, insertNewline } from '@codemirror/commands';
 import { getCM, vim, Vim } from '@replit/codemirror-vim';
 
-export interface VimHandle { focus: (insert?: boolean) => void }
+export interface VimHandle { focus: (insert?: boolean) => void; replace: (from: number, to: number, text: string) => void }
 interface Props {
   ref?: Ref<VimHandle>;
   value: string;
@@ -14,6 +14,9 @@ interface Props {
   onSend?: (explicit: boolean) => void;
   onFiles?: (files: File[]) => void;
   onLeave?: () => void;
+  onCursor?: (position: number | null) => void;
+  onPickerKey?: (event: KeyboardEvent) => boolean;
+  picker?: { id: string; selectedId?: string };
   autoFocus?: boolean;
 }
 
@@ -23,12 +26,22 @@ export function VimEditor(props: Props) {
   const parent = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const applying = useRef(false);
+  function report(editor: EditorView) {
+    const selection = editor.state.selection.main;
+    latest.current.onCursor?.(editor.hasFocus && selection.empty && getCM(editor)?.state.vim?.insertMode ? selection.head : null);
+  }
   useImperativeHandle(props.ref, () => ({ focus(insert = false) {
     const editor = view.current;
     if (!editor) return;
     editor.focus();
     const cm = getCM(editor);
     if (insert && cm?.state.vim && !cm.state.vim.insertMode) Vim.handleKey(cm, 'A', 'user');
+    report(editor);
+  }, replace(from, to, text) {
+    const editor = view.current;
+    if (!editor || to > editor.state.doc.length) return;
+    editor.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.complete' });
+    editor.focus();
   } }), []);
 
   useLayoutEffect(() => {
@@ -39,6 +52,7 @@ export function VimEditor(props: Props) {
         keydown(event, current) {
           if (event.isComposing || event.keyCode === 229) return false;
           const state = getCM(current)?.state.vim;
+          if (state?.insertMode && latest.current.onPickerKey?.(event)) return true;
           const input = state?.inputState;
           const pending = input?.operator || input?.keyBuffer?.length || input?.motionRepeat?.length || input?.prefixRepeat?.length;
           if (event.key === 'Escape' && latest.current.onLeave && !state?.insertMode && !state?.visualMode && !state?.exMode && !pending) {
@@ -68,9 +82,11 @@ export function VimEditor(props: Props) {
       hint(latest.current.placeholder ?? ''),
       EditorView.updateListener.of(update => {
         if (update.docChanged && !applying.current) latest.current.onChange(update.state.doc.toString());
+        if (update.docChanged || update.selectionSet || update.focusChanged) report(update.view);
       }),
     ] }) });
     view.current = editor;
+    getCM(editor)?.on('vim-mode-change', () => report(editor));
     if (latest.current.autoFocus) editor.focus();
     return () => { view.current = null; editor.destroy(); };
   }, []);
@@ -83,6 +99,14 @@ export function VimEditor(props: Props) {
       editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: props.value }, annotations: Transaction.addToHistory.of(false) });
     } finally { applying.current = false; }
   }, [props.value]);
+
+  useLayoutEffect(() => {
+    const content = view.current?.contentDOM;
+    if (!content) return;
+    for (const [attribute, value] of Object.entries({ 'aria-controls': props.picker?.id, 'aria-activedescendant': props.picker?.selectedId, 'aria-autocomplete': props.onPickerKey ? 'list' : undefined })) {
+      if (value) content.setAttribute(attribute, value); else content.removeAttribute(attribute);
+    }
+  }, [props.picker, props.onPickerKey]);
 
   return <div className="vim-editor" ref={parent} data-vim-autofocus={props.autoFocus || undefined} />;
 }

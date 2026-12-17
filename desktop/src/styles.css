@@ -246,6 +246,15 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .outbox-row svg { width:13px; height:13px; }
 .outbox .pill { font-size:11px; min-height:23px; padding-block:2px; }
 .slash-results { position:absolute; z-index:7; bottom:calc(100% + 7px); left:0; right:0; padding:5px; border-radius:12px; }
+.mention-picker { position:absolute; z-index:9; bottom:calc(100% + 7px); left:0; width:min(100%, 470px); border-radius:14px; padding:5px; }
+.mention-heading { display:flex; justify-content:space-between; color:var(--muted); font-size:11px; padding:4px 8px; }
+.mention-list { max-height:min(230px, 30vh); overflow:auto; scrollbar-width:thin; }
+.mention-list button { width:100%; min-height:35px; display:flex; align-items:center; gap:9px; padding:5px 8px; text-align:left; border-radius:8px; }
+.mention-list button:is(:hover,[aria-selected=true]) { background:var(--selected); }
+.mention-list button svg { width:16px; height:16px; color:var(--accent); }
+.mention-list button span { min-width:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mention-list small { display:block; font-size:11px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; }
+.mention-list i { font:10px var(--mono); color:var(--faint); text-transform:capitalize; }
 .slash-results:empty { display:none; }
 .slash-results button { display:flex; gap:10px; width:100%; text-align:left; border-radius:7px; padding:6px 8px; }
 .slash-results button:hover { background:var(--hover); }
