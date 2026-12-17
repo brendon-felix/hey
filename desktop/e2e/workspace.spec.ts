@@ -3,18 +3,23 @@ import { expect, test } from '@playwright/test';
 const run = '18446744073709551615';
 
 test.beforeEach(async ({ page }, testInfo) => {
-  await page.addInitScript(({ runId, vim }) => {
+  await page.addInitScript(({ runId, vim, failHistory }) => {
     type Listener = (data: { index: number; message: unknown }) => void;
     const pending = new Map<string, () => void>();
     const callbacks = new Map<number, Listener>();
     const requests: { method: string; path: string; body: any }[] = [];
+    const historyQueries: string[] = [];
     const threads = [
       { id: 'alpha', title: 'Alpha project', status: 'running' },
       { id: 'beta', title: 'Beta notes', status: 'idle' },
       { id: 'rich', title: 'Rich content', status: 'idle' },
+      { id: 'long', title: 'Long conversation', status: 'idle' },
     ];
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1cAAAAASUVORK5CYII=';
     const histories: Record<string, unknown[]> = {
+      long: Array.from({ length: 225 }, (_, index) => ({
+        role: index % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `Saved message ${index + 1}` }],
+      })),
       rich: [{ role: 'user', content: [{ type: 'text', text: 'Render this' }, { type: 'image', data: { type: 'base64', value: png }, media_type: 'png' }] },
         { role: 'assistant', content: [{ type: 'text', text: [
           String.raw`Dollars $x^2$ and brackets \(y^2\).`, '', String.raw`\[\frac{a}{b}\]`, '', '$$z^2$$', '',
@@ -32,11 +37,13 @@ test.beforeEach(async ({ page }, testInfo) => {
     const queue: { id: string; kind: string; prompt: string; state: string }[] = [];
     let paused = false;
     let alphaRunning = true;
+    let failPage = failHistory;
     let callback = 0;
     let endAlpha = () => {};
     Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
     localStorage.setItem('hey.vim', vim ? 'on' : 'off');
     Object.defineProperty(window, 'heyTestRequests', { value: requests });
+    Object.defineProperty(window, 'heyHistoryQueries', { value: historyQueries });
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       transformCallback(fn: Listener) { callbacks.set(++callback, fn); return callback; },
       unregisterCallback(id: number) { callbacks.delete(id); },
@@ -51,7 +58,18 @@ test.beforeEach(async ({ page }, testInfo) => {
           const url = new URL(args.path, remote.url);
           const id = url.pathname.split('/')[3];
           if (url.pathname === '/v1/activity') { emit({ alpha: { run: runId, status: 'running' } }); return keep(); }
-          emit({ messages: histories[id] ?? [], plan: false, running: id === 'alpha' && alphaRunning ? { prompt: 'Current run' } : null });
+          const history = histories[id] ?? [];
+          const before = url.searchParams.get('history_before');
+          const end = before === null ? history.length : Number(before);
+          const limit = Number(url.searchParams.get('history_limit') ?? history.length);
+          const start = Math.max(0, end - Math.min(100, limit));
+          const snapshot = { messages: history.slice(start, end), history_start: start, plan: false, running: id === 'alpha' && alphaRunning ? { prompt: 'Current run' } : null };
+          if (id === 'long') historyQueries.push(url.search);
+          if (before !== null) {
+            if (failPage) { failPage = false; return Promise.reject('History page unavailable'); }
+            return new Promise<void>(resolve => setTimeout(() => { emit(snapshot); resolve(); }, 100));
+          }
+          emit(snapshot);
           if (args.firstOnly || id !== 'alpha' || !alphaRunning) return Promise.resolve();
           emit({ event: 'began', at: 0, run: runId });
           emit({ event: 'tool_call', at: 1, name: 'shell', args: '{"command":"git status"}' });
@@ -86,7 +104,7 @@ test.beforeEach(async ({ page }, testInfo) => {
         return Promise.resolve(null);
       },
     } });
-  }, { runId: run, vim: /\bVim\b|Insert mode/.test(testInfo.title) });
+  }, { runId: run, vim: /\bVim\b|Insert mode/.test(testInfo.title), failHistory: testInfo.title.includes('failed history page') });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
 });
@@ -125,6 +143,52 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
   expect(actions.slice(-4).map((item: any) => [item.method, item.path.split('/').at(-1), item.body?.request?.prompt ?? item.body])).toEqual([
     ['PUT', 'pause', true], ['DELETE', 'run', null], ['POST', 'outbox', 'Replace the active run'], ['PUT', 'pause', false],
   ]);
+});
+
+test('loads older messages near the top without moving the reader', async ({ page }) => {
+  await page.getByRole('button', { name: 'Long conversation' }).click();
+  const transcript = page.getByLabel('Conversation transcript');
+  const message = (index: number) => transcript.getByText(`Saved message ${index}`, { exact: true });
+  const queries = () => page.evaluate(() => (window as any).heyHistoryQueries as string[]);
+  await expect(message(225)).toBeInViewport();
+  await expect(message(126)).toHaveCount(1);
+  await expect(message(125)).toHaveCount(0);
+  expect(await queries()).toEqual(['?history_limit=100']);
+  await expect(page.getByRole('button', { name: 'Load earlier messages' })).toHaveCount(0);
+
+  const anchor = await transcript.evaluateHandle(el => {
+    el.scrollTop = 450;
+    const y = el.getBoundingClientRect().top + 100;
+    const row = Array.from(el.querySelectorAll('article')).find(article => article.getBoundingClientRect().top >= y)!;
+    return { row, top: row.getBoundingClientRect().top };
+  });
+  await expect(message(86)).toHaveCount(1);
+  expect(await queries()).toEqual(['?history_limit=100', '?history_limit=40&history_before=125']);
+  expect(await anchor.evaluate(({ row, top }) => Math.abs(row.getBoundingClientRect().top - top))).toBeLessThan(2);
+  await expect(message(85)).toHaveCount(0);
+
+  for (const index of [46, 6, 1]) {
+    await transcript.evaluate(el => { el.scrollTop = 0; });
+    await expect(message(index)).toHaveCount(1);
+  }
+  expect(await queries()).toEqual([
+    '?history_limit=100', ...[125, 85, 45, 5].map(before => `?history_limit=40&history_before=${before}`),
+  ]);
+  await expect(transcript.locator('.older')).toHaveCount(0);
+});
+
+test('a failed history page can be retried without losing the loaded transcript', async ({ page }) => {
+  await page.getByRole('button', { name: 'Long conversation' }).click();
+  const transcript = page.getByLabel('Conversation transcript');
+  await expect(transcript.getByText('Saved message 225', { exact: true })).toBeInViewport();
+  await transcript.evaluate(el => { el.scrollTop = 0; });
+  const retry = transcript.getByRole('button', { name: 'Retry older messages' });
+  await expect(retry).toBeInViewport();
+  await expect(transcript.getByText('History page unavailable')).toBeVisible();
+  await expect(transcript.getByText('Saved message 126', { exact: true })).toHaveCount(1);
+  await retry.click();
+  await expect(transcript.getByText('Saved message 86', { exact: true })).toHaveCount(1);
+  await expect(retry).toHaveCount(0);
 });
 
 test('the Mac sidebar toggle stays level with the lights and travels with the rail', async ({ page }) => {

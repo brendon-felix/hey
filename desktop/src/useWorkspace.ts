@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, applyEvent, delay, first, messageOf, stream, threadPath } from './protocol';
 import type { Activity, Connection, Event, Model, Outbox, Project, Run, Snapshot, Thread } from './protocol';
 
+const latestHistory = '?history_limit=100';
+const olderPageSize = 40;
+
 export function useWorkspace(connection: Connection | null, selected: string | null) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activity, setActivity] = useState<Activity>({});
@@ -125,7 +128,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     };
     const read = async (rejoin: boolean) => {
       let initial = !rejoin;
-      const path = rejoin && run?.id ? threadPath(id, `/runs/${run.id}?after=${Math.max(0, run.cursor)}`) : threadPath(id, '?history_limit=40');
+      const path = rejoin && run?.id ? threadPath(id, `/runs/${run.id}?after=${Math.max(0, run.cursor)}`) : threadPath(id, latestHistory);
       const sub = stream<Snapshot | Event>(path, line => {
         if (dead) return;
         if (initial) {
@@ -145,7 +148,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
           if (!run?.end && run) { rejoin = !!run.id; await delay(900); continue; }
           if (run?.end) {
             const terminal = run.end;
-            const last = await first<Snapshot>(threadPath(id, '?history_limit=40'));
+            const last = await first<Snapshot>(threadPath(id, latestHistory));
             if (dead) return;
             if (last.running) { rejoin = false; continue; }
             showSnapshot(last);
@@ -170,15 +173,19 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     return () => { dead = true; cancel(); };
   }, [selected, connection, revision, reload, reloadQueue]);
 
-  const more = useCallback(async () => {
-    if (!selected || view?.id !== selected) return;
-    const before = view.snapshot.history_start ?? 0;
-    if (!before) return;
-    const page = await first<Snapshot>(threadPath(selected, `?history_limit=40&history_before=${before}`));
+  const more = useCallback(async (before: number, beforePrepend: () => boolean) => {
+    if (!selected || !connection || !before) return;
+    const page = await first<Snapshot>(threadPath(selected, `?history_limit=${olderPageSize}&history_before=${before}`));
+    if (current.current !== selected || currentConnection.current !== connection) return;
+    const start = page.history_start ?? 0;
+    if (start < 0 || start >= before || start + page.messages.length !== before) {
+      throw new Error('The server didn’t return the requested history page.');
+    }
+    if (!beforePrepend()) return;
     setView(current => current?.id === selected && current.snapshot.history_start === before ? {
-      ...current, snapshot: { ...current.snapshot, history_start: page.history_start ?? 0, messages: [...page.messages, ...current.snapshot.messages] },
+      ...current, snapshot: { ...current.snapshot, history_start: start, messages: [...page.messages, ...current.snapshot.messages] },
     } : current);
-  }, [selected, view]);
+  }, [selected, connection]);
 
   return { threads, activity, models, projects, online, loading, problem, view: view?.id === selected ? view : undefined,
     outbox: queue?.id === selected ? queue?.value : undefined, queueSupported, reload, more, reloadQueue,

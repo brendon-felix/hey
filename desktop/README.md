@@ -49,6 +49,8 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
 - **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+K** searches by title or
   project. **⌘/Ctrl+Shift+K** opens commands. **⌘/Ctrl+B** toggles the sidebar.
   Use the navigation arrows to switch between recently opened views.
+- Conversations open at the latest messages. Scroll up to load earlier history
+  automatically without losing your place.
 - Right-click a conversation or use its **…** button to rename, pin, assign a
   project, archive, restore, branch, or move it to Trash.
 - Use **Enter** to send, **Shift+Enter** for a newline. During a response the

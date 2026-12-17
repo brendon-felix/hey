@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
@@ -15,6 +15,7 @@ const isMac = /Mac/.test(navigator.platform);
 const mod = isMac ? '⌘' : 'Ctrl+';
 const newDraft = 'new';
 const defaultRailWidth = 267;
+const historyPrefetchDistance = 800;
 const clampRail = (width: number) => Math.round(Math.max(190, Math.min(310, width)));
 const store = (key: string, value: string) => localStorage.setItem(`hey.${key}`, value);
 const stored = (key: string, fallback = '') => localStorage.getItem(`hey.${key}`) ?? fallback;
@@ -133,6 +134,9 @@ function App() {
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [paging, setPaging] = useState(false);
+  const [pageError, setPageError] = useState<{ before: number; message: string }>();
+  const pageRequest = useRef<symbol | null>(null);
+  const historyBoundary = useRef<HTMLDivElement>(null);
   const [jump, setJump] = useState(false);
   const [drag, setDrag] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
@@ -144,7 +148,7 @@ function App() {
   const [dismissedMention, setDismissedMention] = useState('');
   const [catalog, setCatalog] = useState<{ connection: Connection; skills: Skill[]; shared: string[]; unavailable: boolean }>();
   const stick = useRef(true);
-  const pageAnchor = useRef<{ height: number; top: number } | null>(null);
+  const pageAnchor = useRef<{ before: number; element: Element | null; top: number; height: number; scrollTop: number } | null>(null);
   const scrollKey = useRef<string | null>(null);
   const scrollPositions = useRef<Record<string, number>>({});
   const currentKey = useRef('');
@@ -181,7 +185,10 @@ function App() {
   const running = !!view?.run && !view.run.end || !!selected && ['running', 'asking'].includes(activity[selected]?.status ?? '');
   const currentPlan = selected ? !!view?.snapshot.plan : newPlan;
   const signedIn = !!connection;
-  const rows = useMemo(() => historyRows(view?.snapshot.messages ?? [], view?.snapshot.history_start), [view?.snapshot.messages, view?.snapshot.history_start]);
+  const historyStart = view?.snapshot.history_start ?? 0;
+  const historyError = pageError?.before === historyStart ? pageError.message : undefined;
+  const { more: moreHistory } = workspace;
+  const rows = useMemo(() => historyRows(view?.snapshot.messages ?? [], historyStart), [view?.snapshot.messages, historyStart]);
   const latestPrompt = rows.findLast(row => row.role === 'user');
 
   function inform(text: string, error = false) { setToast({ text, error }); }
@@ -252,6 +259,12 @@ function App() {
     stick.current = true; setJump(false);
   }
   useLayoutEffect(() => {
+    pageRequest.current = null;
+    pageAnchor.current = null;
+    setPaging(false);
+    setPageError(undefined);
+  }, [selected, connection]);
+  useLayoutEffect(() => {
     const el = scroll.current;
     if (!el || !view || !selected) return;
     if (scrollKey.current !== selected) {
@@ -262,23 +275,57 @@ function App() {
       return;
     }
     const anchor = pageAnchor.current;
-    if (anchor) { el.scrollTop = el.scrollHeight - anchor.height + anchor.top; pageAnchor.current = null; }
-    else if (stick.current) jumpToBottom();
-  }, [selected, view]);
+    if (anchor && historyStart < anchor.before) {
+      pageAnchor.current = null;
+      if (anchor.element && el.contains(anchor.element)) {
+        el.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
+      } else {
+        el.scrollTop = anchor.scrollTop + el.scrollHeight - anchor.height;
+      }
+    } else if (stick.current) jumpToBottom();
+  }, [selected, view, historyStart]);
   useLayoutEffect(() => {
     const area = textarea.current;
     if (!area) return;
     area.style.height = '0px';
     area.style.height = `${Math.min(168, Math.max(49, area.scrollHeight))}px`;
   }, [draft.text, selected, signedIn, vimEnabled]);
-  async function loadMore() {
-    if (!scroll.current || paging) return;
+  const loadMore = useCallback(async () => {
+    if (!historyStart || !scroll.current || pageRequest.current) return;
+    const request = Symbol();
+    pageRequest.current = request;
     setPaging(true);
-    pageAnchor.current = { height: scroll.current.scrollHeight, top: scroll.current.scrollTop };
-    stick.current = false;
-    try { await workspace.more(); } catch (e) { pageAnchor.current = null; inform(messageOf(e), true); }
-    finally { setPaging(false); }
-  }
+    setPageError(undefined);
+    try {
+      await moreHistory(historyStart, () => {
+        const el = scroll.current;
+        const marker = historyBoundary.current;
+        if (!el || marker?.dataset.before !== String(historyStart) || pageRequest.current !== request) return false;
+        // Sample at arrival: the reader may have scrolled or received live output meanwhile.
+        const first = marker.nextElementSibling;
+        // The first saved row can merge with the last reply of the prepended page.
+        const element = first?.nextElementSibling ?? first;
+        pageAnchor.current = stick.current ? null : {
+          before: historyStart, element, top: element?.getBoundingClientRect().top ?? 0, height: el.scrollHeight, scrollTop: el.scrollTop,
+        };
+        return true;
+      });
+    } catch (e) {
+      if (pageRequest.current === request) setPageError({ before: historyStart, message: messageOf(e) });
+    } finally {
+      if (pageRequest.current === request) { pageRequest.current = null; setPaging(false); }
+    }
+  }, [historyStart, moreHistory]);
+  useEffect(() => {
+    const root = scroll.current;
+    const marker = historyBoundary.current;
+    if (!root || !marker || !historyStart || paging || historyError) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting && marker.isConnected) { observer.disconnect(); void loadMore(); }
+    }, { root, rootMargin: `${historyPrefetchDistance}px 0px 0px` });
+    observer.observe(marker);
+    return () => observer.disconnect();
+  }, [historyStart, paging, historyError, loadMore]);
   async function attempt(action: () => Promise<void>) {
     if (saving.current) return;
     saving.current = true; setBusy(true);
@@ -722,7 +769,10 @@ function App() {
         <div className="transcript">
           {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} <button className="pill" onClick={workspace.refresh}>Retry</button></div>}
           {workspace.loading && !view && <div className="loading"><LoaderCircle className="spin" size={19} /> Opening conversation…</div>}
-          {!!view?.snapshot.history_start && <div className="older"><button className="pill" type="button" disabled={paging} onClick={() => void loadMore()}>{paging ? 'Loading…' : 'Load earlier messages'}</button></div>}
+          {!!historyStart && <div key={selected} className="older" ref={historyBoundary} data-before={historyStart}>
+            {paging && <span className="loading" role="status"><LoaderCircle className="spin" size={16} /> Loading older messages…</span>}
+            {historyError && <div className="error inline-error" role="status">{historyError}<button className="pill" onClick={() => void loadMore()}>Retry older messages</button></div>}
+          </div>}
           {view && !rows.length && !view.run && !workspace.loading && <div className="loading">No messages in this conversation yet.</div>}
           {rows.map(row => <Message key={row.key} row={row} inspect={inspect} onEdit={row.role === 'user' ? () => editMessage(row) : undefined} onFork={row.role === 'assistant' ? () => void attempt(() => fork(selected, row.index)) : undefined} />)}
           {view?.run && <><Message row={{ key: 'live-user', role: 'user', index: -1, text: view.run.prompt }} inspect={inspect} onEdit={() => void attempt(() => editLatest())} />

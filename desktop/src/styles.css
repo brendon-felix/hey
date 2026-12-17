@@ -195,7 +195,9 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .action-row svg { width:13px; height:13px; }
 .notice,.live-status,.loading { color:var(--muted); font-size:12px; margin:9px 0; }
 .live-status,.loading { display:flex; align-items:center; gap:7px; }
-.loading,.older { justify-content:center; text-align:center; margin:14px 0 20px; }
+.loading { justify-content:center; text-align:center; margin:14px 0 20px; }
+.older { min-height:20px; }
+.older .loading { margin:0; }
 .notice summary { cursor:pointer; }
 .composer-dock { flex:none; z-index:4; padding:0 22px 15px; position:relative; }
 .composer-dock::before { content:''; position:absolute; height:26px; inset:-25px 0 auto; pointer-events:none; background:linear-gradient(transparent,var(--paper)); }
