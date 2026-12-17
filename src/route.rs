@@ -190,7 +190,7 @@ async fn call(
     let call = Call {
         machine,
         tool: tool.to_owned(),
-        args: args.to_string(),
+        args: client_arguments(tool, args).to_string(),
         agent: tag.as_ref().map(|tag| tag.label.clone()),
     };
     let content = run
@@ -201,6 +201,17 @@ async fn call(
         true => Ok(ToolOutput::text("")),
         false => ToolOutput::content(content),
     }
+}
+
+fn client_arguments(tool: &str, mut args: Value) -> Value {
+    // Old clients reject the unknown mode rather than silently upserting when
+    // a caller omitted it. Never fall back to their unguarded write semantics.
+    if tool == "write"
+        && let Some(object) = args.as_object_mut()
+    {
+        object.entry("mode").or_insert_with(|| json!("create"));
+    }
+    args
 }
 
 /// Where a call runs.
@@ -425,6 +436,19 @@ mod tests {
 
     fn routes() -> Routes {
         routes_with(&["read", "mcp__nu__run", "mcp__x__y"])
+    }
+
+    #[test]
+    fn writes_sent_to_clients_cannot_fall_back_to_legacy_upsert() {
+        let create = client_arguments("write", json!({"path":"a", "content":"new"}));
+        assert_eq!(create["mode"], "create");
+        assert!(serde_json::from_value::<rig_tools::WriteArgs>(create.clone()).is_err());
+        assert!(serde_json::from_value::<crate::file_tools::WriteArgs>(create).is_ok());
+        let overwrite = json!({"path":"a", "content":"new", "mode":"overwrite"});
+        assert_eq!(client_arguments("write", overwrite.clone()), overwrite);
+        assert!(serde_json::from_value::<rig_tools::WriteArgs>(overwrite).is_err());
+        let edit = json!({"path":"a", "old_text":"a", "new_text":"b"});
+        assert_eq!(client_arguments("edit", edit.clone()), edit);
     }
 
     #[test]

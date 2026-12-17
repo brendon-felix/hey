@@ -3,20 +3,23 @@
 /* -------------------------------------------------------------------------- */
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use rig_core::tool::ContentHash;
+use rig_core::tool::{ContentHash, content_hash};
+use rig_tools::MAX_FILE_BYTES;
 use rig_tools::process::{Launcher, Process, Spawn};
 use rig_tools::workspace::{Contents, Excerpt, Listing, Local, Stat, Workspace};
 
 /// This machine's files, but for those in `excluded` directories, which
 /// every operation refuses and no listing shows. A command started
 /// elsewhere may still reach them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Fenced {
     excluded: Vec<PathBuf>,
     admitted: Option<Vec<PathBuf>>,
+    edit_version: Option<(PathBuf, ContentHash)>,
 }
 
 impl Fenced {
@@ -24,7 +27,96 @@ impl Fenced {
         Self {
             excluded,
             admitted: None,
+            edit_version: None,
         }
+    }
+
+    pub(crate) fn guarded_edit(&self, path: PathBuf, expected: ContentHash) -> Self {
+        let mut workspace = self.clone();
+        workspace.edit_version = Some((path, expected));
+        workspace
+    }
+
+    pub(crate) fn create_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.check_write_path(path)?;
+        let parent = parent_of(path)?;
+        std::fs::create_dir_all(parent)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".hey-write-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o666));
+        }
+        let mut temporary = builder.tempfile_in(parent)?;
+        temporary.write_all(bytes)?;
+        temporary.as_file().sync_all()?;
+        self.check_write_path(path)?;
+        temporary
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    pub(crate) fn overwrite_file(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: &ContentHash,
+    ) -> io::Result<()> {
+        self.check_write_path(path)?;
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Err(crate::file_tools::stale()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(crate::file_tools::stale());
+            }
+            Err(error) => return Err(error),
+        };
+        if metadata.permissions().readonly() {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "the file is read-only",
+            ));
+        }
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".hey-write-")
+            .tempfile_in(parent_of(path)?)?;
+        temporary.write_all(bytes)?;
+        temporary
+            .as_file()
+            .set_permissions(metadata.permissions())?;
+        temporary.as_file().sync_all()?;
+
+        // Serialize the final check/publish among hey editors in this process.
+        // Rechecking just before the atomic rename narrows, but cannot eliminate,
+        // races with external processes that don't participate in this lock.
+        static PUBLISH: Mutex<()> = Mutex::new(());
+        let _guard = PUBLISH.lock().unwrap_or_else(PoisonError::into_inner);
+        self.check_write_path(path)?;
+        let now = match Local.read(path, MAX_FILE_BYTES) {
+            Ok(now) => now,
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+                return Err(crate::file_tools::stale());
+            }
+            Err(error) => return Err(error),
+        };
+        if now.size > MAX_FILE_BYTES || content_hash(&now.bytes) != *expected {
+            return Err(crate::file_tools::stale());
+        }
+        temporary.persist(path).map_err(|error| error.error)?;
+        Ok(())
+    }
+
+    fn check_write_path(&self, path: &Path) -> io::Result<()> {
+        self.check(path)?;
+        if Local.canonical(path) != path {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "the resolved write path changed",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn with_admitted(mut self, admitted: Vec<PathBuf>) -> Self {
@@ -97,6 +189,11 @@ impl Fenced {
     }
 }
 
+fn parent_of(path: &Path) -> io::Result<&Path> {
+    path.parent()
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "the path has no parent directory"))
+}
+
 impl Workspace for Fenced {
     fn stat(&self, path: &Path) -> io::Result<Stat> {
         self.check(path)?;
@@ -104,6 +201,13 @@ impl Workspace for Fenced {
     }
 
     fn read(&self, path: &Path, limit: u64) -> io::Result<Contents> {
+        if self
+            .edit_version
+            .as_ref()
+            .is_some_and(|(target, _)| target != path)
+        {
+            return Err(crate::file_tools::stale());
+        }
         self.check(path)?;
         Local.read(path, limit)
     }
@@ -132,6 +236,12 @@ impl Workspace for Fenced {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if let Some((target, hash)) = &self.edit_version {
+            if target != path {
+                return Err(crate::file_tools::stale());
+            }
+            return self.overwrite_file(path, bytes, hash);
+        }
         self.check(path)?;
         Local.write(path, bytes)
     }
@@ -147,6 +257,14 @@ impl Workspace for Fenced {
         bytes: &[u8],
         held: &ContentHash,
     ) -> io::Result<Option<Contents>> {
+        if let Some((_, expected)) = &self.edit_version {
+            // Return an error, not newer text the edit engine could rebase onto.
+            if expected != held {
+                return Err(crate::file_tools::stale());
+            }
+            self.write(path, bytes)?;
+            return Ok(None);
+        }
         self.check(path)?;
         Local.write_if(path, bytes, held)
     }
@@ -206,6 +324,52 @@ impl Workspace for Fenced {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_edit_checks_the_version_again_at_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("file");
+        let expected = content_hash(b"original");
+        let guarded = Fenced::new(Vec::new()).guarded_edit(path.clone(), expected.clone());
+        std::fs::write(&path, "external").unwrap();
+        assert!(guarded.write_if(&path, b"updated", &expected).is_err());
+        assert!(guarded.write(&path, b"updated").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        std::fs::remove_file(&path).unwrap();
+        assert!(guarded.write(&path, b"updated").is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn concurrent_creates_publish_only_one_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("file");
+        let workspace = Fenced::new(Vec::new());
+        let start = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let (start, workspace, path) = (&start, &workspace, &path);
+            [b"first", b"other"]
+                .map(|bytes| {
+                    scope.spawn(move || {
+                        start.wait();
+                        workspace.create_file(path, bytes)
+                    })
+                })
+                .map(|thread| thread.join().unwrap())
+        });
+        let lost = results.iter().position(Result::is_err).unwrap();
+        assert_eq!(
+            results[lost].as_ref().unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert!(results[1 - lost].is_ok());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [b"first", b"other"][1 - lost]
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn excluded_directories_are_refused_and_left_out_of_listings() {

@@ -20,6 +20,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Extract bounded, page-labeled text from local PDFs with `read_pdf` and Poppler on the machine that has the file.
 - Accept ordinary JSON objects for gateway arguments on Copilot Responses, with a legacy string fallback elsewhere.
 - Move up to 32 files with `move_many`, which checks the whole batch, refuses overwrites, and rolls back earlier moves on failure. It uses the `move` permission and supports host undo.
+- `write` defaults to non-clobbering `create`; use `mode: overwrite` to replace an existing text file. `edit` and `overwrite` refuse stale content on the machine executing the tool and explain how to reread and retry. Client-side writes from updated hosts require an updated client.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

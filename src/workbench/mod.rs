@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::Result;
 use rig_core::tool::{Tool, ToolOutput};
 use rig_tools::workspace::{Local, Workspace};
-use rig_tools::{Delete, Edit, List, Live, Move, Read, Search, Seen, Shell, Write};
+use rig_tools::{Delete, List, Live, Move, Read, Search, Seen, Shell};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::agent;
 use crate::client::Client;
 use crate::config::Config;
+use crate::file_tools::{Edit, Write};
 use crate::permissions::{Origin, Permission, Permissions, Reporter};
 use crate::protocol::{Ask, Call, CallId, CallResult, Decision, Event, FollowerId, Lent};
 use crate::sessions::SessionId;
@@ -153,7 +154,7 @@ impl Workbench {
             self.admit(&lending, dir.clone(), reporter).await?;
         }
         let workspace = Fenced::new(self.access.excluded());
-        let workspace = if batch {
+        let workspace = if batch || matches!(call.tool.as_str(), Write::NAME | Edit::NAME) {
             workspace.with_admitted(dirs)
         } else {
             workspace
@@ -577,6 +578,64 @@ mod tests {
         let workbench = Workbench::new(&config).unwrap();
         let error = skill_call(&workbench, json!({})).await.unwrap_err();
         assert!(error.contains("does not allow `skill`"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn lent_file_tools_keep_write_modes_stale_recovery_and_directory_exclusions() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("project/a.txt");
+        let excluded = root.path().join("private");
+        std::fs::create_dir(&excluded).unwrap();
+        let mut config = Config::default();
+        let directories = config.machines.entry(machine_name()).or_default();
+        directories.allow = vec![root.path().display().to_string()];
+        directories.exclude = vec![excluded.display().to_string()];
+        for tool in ["read", "write", "edit"] {
+            config
+                .tools
+                .permissions
+                .insert(tool.into(), Permission::Allow);
+        }
+        let workbench = Workbench::new(&config).unwrap();
+        let thread = SessionId::new();
+        let call = |tool: &str, args: Value| {
+            let call = Call {
+                machine: workbench.machine().to_owned(),
+                tool: tool.to_owned(),
+                args: args.to_string(),
+                agent: None,
+            };
+            let (workbench, thread) = (&workbench, &thread);
+            async move { workbench.run(thread, &call, &NoQuestions).await }
+        };
+        call("write", json!({"file_path": file, "content": "original"}))
+            .await
+            .unwrap();
+        assert!(
+            call("write", json!({"path": file, "content": "undesired"}))
+                .await
+                .is_err()
+        );
+        std::fs::write(&file, "original plus external text").unwrap();
+        let edit = json!({"path": file, "old_text": "original", "new_text": "updated"});
+        let error = call("edit", edit.clone()).await.unwrap_err();
+        assert!(error.contains("changed since"), "{error}");
+        call("read", json!({"path": file})).await.unwrap();
+        call("edit", edit).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "updated plus external text"
+        );
+        let blocked = excluded.join("never-created.txt");
+        assert!(
+            call(
+                "write",
+                json!({"path": blocked, "content": "new", "mode": "create"})
+            )
+            .await
+            .is_err()
+        );
+        assert!(!blocked.exists());
     }
 
     #[tokio::test]

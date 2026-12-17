@@ -17,11 +17,12 @@ use rig_core::message::ToolName;
 use rig_core::serve::adapters::ToolAdapter;
 use rig_core::tool::{DynamicTool, Tool, ToolErrorKind, ToolExecutionError};
 use rig_tools::process::Launcher;
-use rig_tools::{Delete, Edit, List, Live, Move, Read, Search, Seen, Shell, Write};
+use rig_tools::{Delete, List, Live, Move, Read, Search, Seen, Shell};
 use tokio::sync::watch;
 
 use crate::agent;
 use crate::config::{self, Config};
+use crate::file_tools::{Edit, Write};
 use crate::lenient;
 use crate::mcp::{self, deferred, deferred::Deferred};
 use crate::move_many::MoveMany;
@@ -529,7 +530,7 @@ fn briefly(tool: &str, error: ToolExecutionError) -> ToolExecutionError {
             " `edits` must be a JSON array of {\"old_text\", \"new_text\"} objects (a \
              string holding that JSON works only if it is valid JSON); or send `path`, \
              `old_text` and `new_text` as top-level fields for one change. For a large \
-             change, make several smaller edits, or use `write`."
+             partial change, make several smaller edits."
         }
         _ => " Send the arguments as one JSON object that matches the tool's schema.",
     };
@@ -664,6 +665,111 @@ mod tests {
         assert!(!servers[0].pending);
         assert!(servers[0].tools.is_err());
         assert!(toolbox.definitions().iter().any(|tool| tool.name == "read"));
+    }
+
+    #[tokio::test]
+    async fn write_defaults_to_create_without_clobbering() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let toolbox = Toolbox::new(&Config::default()).unwrap();
+        let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
+        let write = tools.iter().find(|tool| tool.name() == "write").unwrap();
+        let result = write
+            .run(serde_json::json!({"path": file, "content": "new"}))
+            .await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn overwrite_requires_an_existing_current_file_and_reports_the_diff() {
+        use rig_core::tool::{ChangeKind, FilesChanged, ToolContext};
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("nested/a.txt");
+        let toolbox = Toolbox::new(&Config::default()).unwrap();
+        let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
+        let write = tools.iter().find(|tool| tool.name() == "write").unwrap();
+        let read = tools.iter().find(|tool| tool.name() == "read").unwrap();
+        assert_eq!(
+            write.definition().parameters["properties"]["mode"]["enum"],
+            json!(["create", "overwrite"])
+        );
+        let overwrite = json!({"path": file, "mode": "overwrite", "content": "new"});
+        assert!(write.run(overwrite.clone()).await.is_err());
+        assert!(!file.parent().unwrap().exists());
+        assert!(
+            write
+                .run(json!({"path": file, "mode": "upsert", "content": "old"}))
+                .await
+                .is_err()
+        );
+        assert!(!file.exists());
+
+        let mut context = ToolContext::new();
+        write
+            .run_with(
+                &mut context,
+                json!({"path": file, "mode": "create", "content": "old"}),
+            )
+            .await
+            .unwrap();
+        let created = context.result::<FilesChanged>().unwrap().unwrap();
+        assert_eq!(created.0[0].kind, ChangeKind::Created);
+        std::fs::write(&file, "external").unwrap();
+        let error = write.run(overwrite.clone()).await.unwrap_err();
+        assert!(error.message().contains("changed since"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "external");
+
+        read.run(json!({"path": file})).await.unwrap();
+        let mut context = ToolContext::new();
+        write.run_with(&mut context, overwrite).await.unwrap();
+        let changes = context.result::<FilesChanged>().unwrap().unwrap();
+        assert_eq!(changes.0[0].kind, ChangeKind::Modified);
+        assert_eq!(changes.0[0].before_text.as_deref(), Some("external"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_edit_refuses_even_a_unique_anchor_and_recovers_after_a_read() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("a.txt");
+        std::fs::write(&file, "target\noriginal\n").unwrap();
+        let toolbox = Toolbox::new(&Config::default()).unwrap();
+        let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
+        let read = tools.iter().find(|tool| tool.name() == "read").unwrap();
+        let edit = tools.iter().find(|tool| tool.name() == "edit").unwrap();
+        let read_args = serde_json::json!({"path": file, "offset": 1, "limit": 2});
+        let edit_args =
+            serde_json::json!({"path": file, "old_text": "target", "new_text": "updated"});
+        read.run(read_args.clone()).await.unwrap();
+        let external = "target\nchanged by another writer\n";
+        std::fs::write(&file, external).unwrap();
+        for _ in 0..2 {
+            let result = edit.run(edit_args.clone()).await;
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+            let error = result.unwrap_err();
+            assert!(error.message().contains("changed since"), "{error}");
+            assert!(error.message().contains("`read`"), "{error}");
+        }
+        read.run(read_args).await.unwrap();
+        let bad_batch = serde_json::json!({"path": file, "edits": [
+            {"old_text": "target", "new_text": "updated"},
+            {"old_text": "original", "new_text": "other"}
+        ]});
+        assert!(edit.run(bad_batch).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+        edit.run(edit_args).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "updated\nchanged by another writer\n"
+        );
     }
 
     #[test]

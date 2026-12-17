@@ -17,7 +17,9 @@
 - [x] Add bounded `read_many` using the single-file read policy and checking all requested directories.
 - [x] Advertise object gateway arguments on Copilot Responses while keeping the legacy executor compatible. Verify the outgoing schema in tests; no live provider smoke yet.
 - [x] Add bounded transactional `move_many`: validate all pairs before mutation, use atomic no-replace renames, and roll back in reverse order. Verified collisions, rollback interference, client directory scope and permissions, old-client routing, and host undo. Not crash-atomic; requires existing destination directories on the same filesystem.
-- [ ] Add explicit write modes and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
+- [x] Add explicit `write` modes and stale-edit recovery. Verified no-clobber creation (including concurrent requests), overwrite refusal for missing targets, stale refusal and reread/retry, client directory exclusions, legacy write rejection, and host undo. The final version check and rename are not a filesystem-wide compare-and-swap.
+- [ ] Activate typed deferred tools; dispatch and gate on the actual tool.
+- [ ] Add structured outcome codes and continuations for large outputs.
 - [x] Keep activated skill identities (owner, source, directory, and SKILL.md digest) across saved compactions. Resolve bundles on their owner without bypassing file approvals. Large catalogs use a prompt-ranked shortlist with paginated full discovery. Regressions cover repeated compaction, client exclusions, wrong-owner and stale-version rejection, and the full fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
 - [x] Scope recall to the host user's personal memory, the current Git project's explicit decisions, and the task's user excerpts/decisions. Use source-labeled, bounded history that survives compaction without searching raw logs; invalidate it when the source is edited, rewound, or removed.

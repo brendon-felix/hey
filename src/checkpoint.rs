@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn undo_keeps_files_edited_with_an_argument_alias() {
+    async fn undo_restores_overwrites_with_an_argument_alias_and_removes_creations() {
         let base = scratch("undo-alias");
         let (root, data) = (base.join("work"), base.join("data"));
         fs::create_dir_all(&root).unwrap();
@@ -520,8 +520,8 @@ mod tests {
         let checkpoints = Checkpoints::new(&data, root.clone());
         let id = SessionId::new();
         let tool = files(
-            crate::toolbox::dynamic(rig_tools::Write {
-                workspace: Arc::new(Local),
+            crate::toolbox::dynamic(crate::file_tools::Write {
+                workspace: Arc::new(crate::workbench::Fenced::new(Vec::new())),
                 base: Some(root.clone()),
                 confine: false,
                 seen: Default::default(),
@@ -529,13 +529,19 @@ mod tests {
             checkpoints.turn(&id),
             Some(root),
         );
-        tool.run(serde_json::json!({"file_path": "a.txt", "content": "new"}))
+        tool.run(serde_json::json!({"file_path": "a.txt", "content": "new", "mode": "overwrite"}))
+            .await
+            .unwrap();
+        let created = file.with_file_name("b.txt");
+        tool.run(serde_json::json!({"path": "b.txt", "content": "added", "mode": "create"}))
             .await
             .unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(fs::read_to_string(&created).unwrap(), "added");
         drop(tool);
         assert!(checkpoints.undo(&id).unwrap().is_some());
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+        assert!(!created.exists());
         fs::remove_dir_all(&base).ok();
     }
 

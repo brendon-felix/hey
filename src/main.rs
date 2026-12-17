@@ -16,6 +16,7 @@ mod config;
 mod control;
 mod copilot;
 mod desktop_notification;
+mod file_tools;
 mod fsio;
 mod gate;
 mod goal;

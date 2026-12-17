@@ -3,8 +3,10 @@
 /* -------------------------------------------------------------------------- */
 
 use rig_core::message::ToolResult;
-use rig_tools::{EditArgs, WriteArgs, split_status};
+use rig_tools::{EditArgs, split_status};
 use yansi::Paint;
+
+use crate::file_tools::WriteArgs;
 
 use super::{link::one_line, palette, tool_args};
 
@@ -323,5 +325,7 @@ mod tests {
             changes("write", args),
             Some(vec![(Mark::Added, "hi".to_owned())])
         );
+        let explicit = r#"{"path":"a.md","content":"hi\n","mode":"overwrite","machine":"turing"}"#;
+        assert_eq!(changes("write", explicit), changes("write", args));
     }
 }
