@@ -77,6 +77,15 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
   client takes a message back. Hey Desktop can restore its own queued
   attachments within the same app session.
 
+### Desktop notifications
+
+Turn on **Settings → Desktop notifications** to get native alerts when a
+conversation needs your attention or a run finishes with an unseen result.
+Alerts are off by default and only appear while Hey is running, connected, and
+not focused. They contain no conversation titles or content. Hey does not
+replay missed alerts on reconnect or deliver push notifications while the app
+is closed. Your OS notification settings can suppress delivery.
+
 ### Mentions and attachments
 
 Type `@` in the composer (in Insert mode if Vim is enabled). Use the arrow

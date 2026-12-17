@@ -64,6 +64,7 @@ internal data class HeyState(
     val attachmentErrors: Map<String, String> = emptyMap(),
     val attaching: Set<String> = emptySet(),
     val liveAttachments: LiveAttachments? = null,
+    val notificationsEnabled: Boolean = false,
 )
 
 private fun HeyState.outbox(thread: String) = outboxes[thread] ?: Outbox()
@@ -73,11 +74,14 @@ private fun HeyState.withOutbox(thread: String, next: Outbox): HeyState =
 
 internal class HeyModel(application: Application) : AndroidViewModel(application) {
     private val store = ConnectionStore(application)
-    private val mutable = MutableStateFlow(HeyState())
+    private val preferences = application.getSharedPreferences("activity_alerts", Application.MODE_PRIVATE)
+    private val notifications = ActivityNotifications(application)
+    private val mutable = MutableStateFlow(HeyState(notificationsEnabled = preferences.getBoolean("enabled", false)))
     val state = mutable.asStateFlow()
     private var api: HeyApi? = null
     private var foreground = false
     private var activityJob: Job? = null
+    private var backgroundActivityTimeout: Job? = null
     private var detailJob: Job? = null
     private var outboxJob: Job? = null
     private var historyJob: Job? = null
@@ -112,13 +116,16 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
 
     private fun attach(connection: Connection) {
         api = HeyApi(connection)
-        mutable.value = HeyState(host = connection.url.toString(), loadingConnection = false)
+        mutable.value = HeyState(host = connection.url.toString(), loadingConnection = false,
+            notificationsEnabled = mutable.value.notificationsEnabled)
         if (foreground) refreshThreads()
     }
 
     fun disconnect() {
         richReplyCache.clear()
+        backgroundActivityTimeout?.cancel()
         activityJob?.cancel()
+        setNotificationsEnabled(false)
         detailJob?.cancel()
         outboxJob?.cancel()
         approvalJob?.cancel()
@@ -133,15 +140,31 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun notificationsAllowedBySystem() = notifications.systemEnabled()
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("enabled", enabled).apply()
+        mutable.update { it.copy(notificationsEnabled = enabled) }
+        if (!enabled) notifications.clear()
+    }
+
     fun setForeground(active: Boolean) {
         foreground = active
+        backgroundActivityTimeout?.cancel()
         if (active) {
             mutable.update { it.copy(resumeEpoch = it.resumeEpoch + 1) }
             refreshThreads()
             followSelected()
             watchOutbox()
         } else {
-            activityJob?.cancel()
+            if (mutable.value.notificationsEnabled && notifications.systemEnabled()) {
+                // Best effort only: keep the existing status stream briefly, without
+                // a foreground service, push registration, or new transcript reads.
+                backgroundActivityTimeout = viewModelScope.launch {
+                    delay(5 * 60_000L)
+                    activityJob?.cancel()
+                }
+            } else activityJob?.cancel()
             detailJob?.cancel()
             outboxJob?.cancel()
             mutable.update { it.copy(following = false) }
@@ -219,13 +242,16 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                         val old = mutable.value.activities
                         val selected = mutable.value.selected?.id
                         mutable.update { it.copy(activities = next, listError = null) }
+                        if (!foreground && !first && mutable.value.notificationsEnabled) {
+                            for ((id, activity) in next) activityAlert(old[id], activity)?.let { notifications.post(id, it) }
+                        }
                         if (first || selected?.let { old[it]?.run != next[it]?.run } == true) {
                             activityRevision.update { it + 1 }
                         }
-                        if (first || old.keys != next.keys || next.any { (id, value) ->
+                        if (foreground && (first || old.keys != next.keys || next.any { (id, value) ->
                                 old[id]?.archived != value.archived || old[id]?.run != value.run ||
                                     (old[id]?.status in setOf("running", "asking") && value.status in setOf("idle", "unseen"))
-                            }
+                            })
                         ) {
                             val rows = client.threads()
                             mutable.update { it.copy(threads = rows) }

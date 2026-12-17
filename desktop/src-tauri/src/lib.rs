@@ -5,6 +5,7 @@ use reqwest::{Client, Method, RequestBuilder, Response, Url, header};
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::{Manager, State, ipc::Channel};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{Mutex, oneshot};
 
@@ -445,6 +446,37 @@ fn open_link(app: tauri::AppHandle, url: String) -> Reply<()> {
         .map_err(error)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DesktopNotification {
+    Action,
+    Completion,
+}
+
+// Keep notification content out of the webview's control. No plugin IPC permissions
+// are needed: the typed command only exposes these two fixed messages.
+#[tauri::command]
+async fn show_desktop_notification(
+    window: tauri::WebviewWindow,
+    kind: DesktopNotification,
+) -> Reply<()> {
+    if window.label() != "main" || window.is_focused().map_err(error)? {
+        return Ok(());
+    }
+    let body = match kind {
+        DesktopNotification::Action => "A conversation needs your attention.",
+        DesktopNotification::Completion => "A conversation run ended.",
+    };
+    window
+        .app_handle()
+        .notification()
+        .builder()
+        .title("Hey")
+        .body(body)
+        .show()
+        .map_err(error)
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .manage(Workspace::default())
@@ -455,6 +487,7 @@ pub fn run() {
         .on_menu_event(window_actions::menu_event);
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -488,6 +521,7 @@ pub fn run() {
             api_stream,
             cancel_stream,
             open_link,
+            show_desktop_notification,
             window_actions::desktop_shortcuts_ready,
             window_actions::desktop_window_action
         ])

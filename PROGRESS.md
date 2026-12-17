@@ -6,6 +6,8 @@
 
 **Verify:** `cd desktop && npm test && npm run build && npx playwright test && cargo test --locked --manifest-path src-tauri/Cargo.toml`. Native packaging: `nu desktop/install.nu`. The browser tests use mocked IPC; the app can connect to fermi using the turing CLI profile. Windows executes the NSIS installer in the Desktop Actions job.
 
+**Conversation notifications:** Desktop has default-off OS alerts for live attention and unseen results while connected and unfocused. Frontend and Rust checks and Chromium Playwright tests passed. Actual OS banner delivery has not been verified. This is not closed-app push.
+
 **Next:** Verify the Windows install job and collect hands-on feedback. Terminal-only facilities and persistence of GUI-entered credentials remain outside this milestone.
 
 # Android client
@@ -27,5 +29,7 @@
 **New chat verified in 0.3.9:** The signed emulator build opened directly to the new-chat composer with the drawer closed. Typing a draft, opening an existing conversation, and choosing New chat restored the draft without creating a server thread. Sending created a new thread on live fermi, saved one user prompt, and displayed the reply. Choosing New chat again opened a blank composer.
 
 **Action review:** Android now presents shell output in a terminal panel, shows syntax-highlighted write/edit previews with diff markers, and opens individual tool calls from live or saved activity summaries. Android debug build, unit tests, and lint passed; visual verification is pending.
+
+**Conversation notifications:** Android has default-off OS alerts for live attention and completion while backgrounded for up to five minutes. Debug and release builds, Android unit tests, and lint passed. No background service or push integration in the app; closed-app alerts still use host ntfy. Device delivery has not been verified.
 
 **Next:** Durable drafts and queues, and notification deep links are separate milestones.

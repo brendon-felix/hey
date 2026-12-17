@@ -105,6 +105,8 @@ function App() {
   const [sidebar, setSidebar] = useState(stored('sidebar', 'open') === 'open');
   const [vimEnabled, setVimEnabled] = useState(stored('vim', 'on') === 'on');
   useEffect(() => { store('vim', vimEnabled ? 'on' : 'off'); }, [vimEnabled]);
+  const [desktopNotifications, setDesktopNotifications] = useState(() => stored('desktop-notifications') === 'on');
+  useEffect(() => { store('desktop-notifications', desktopNotifications ? 'on' : 'off'); }, [desktopNotifications]);
   const vi = useRef(new ViNavigation());
   const sidebarView = useRef<HTMLElement>(null);
   const mainPane = useRef<HTMLElement>(null);
@@ -168,7 +170,7 @@ function App() {
   const saving = useRef(false);
   const queuedFiles = useRef(new Map<string, Draft['files']>());
   const connectingRef = useRef(false);
-  const workspace = useWorkspace(connection, selected);
+  const workspace = useWorkspace(connection, selected, desktopNotifications);
   const { view, activity, threads } = workspace;
   const hasTranscript = !!view;
   const thread = threads.find(item => item.id === selected);
@@ -785,6 +787,8 @@ function App() {
       <p className="muted">Appearance and defaults for this desktop window.</p>
       <label className="check-setting"><input type="checkbox" checked={vimEnabled} onChange={event => setVimEnabled(event.target.checked)} /> Vim editing and navigation</label>
       <button className="pill" onClick={() => setSheet({ type: 'keys', title: 'Keyboard shortcuts' })}>Keyboard shortcuts</button>
+      <label className="check-setting"><input type="checkbox" checked={desktopNotifications} aria-describedby="desktop-notifications-help" onChange={event => setDesktopNotifications(event.target.checked)} /> Desktop notifications</label>
+      <p className="muted" id="desktop-notifications-help">Get alerts when a conversation needs your attention or a run ends, while Hey is open, connected, and not focused.</p>
       <label>Appearance<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label>Reasoning effort<select value={thinking ?? ''} onChange={event => setThinking(event.target.value || null)}>
         {[['', 'Model default'], ['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']].map(([value, name]) => <option value={value} key={value}>{name}</option>)}

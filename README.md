@@ -182,6 +182,10 @@ to set its machine's clipboard (OSC 52), which most modern terminals do.
 
 ### Notifications
 
+The [Desktop](desktop/README.md#desktop-notifications) and [Android](android/README.md#notifications)
+apps have opt-in OS alerts for live conversation activity. These are separate from the tools below
+and do not deliver push notifications when the app is closed.
+
 Use the `desktop_notify` built-in to ask hey to alert you only when something needs attention.
 For example: “Check the registry and notify me only if it went stale or recovered. Keep details in
 this thread.” The tool takes a short `title` and `message`. It submits a native desktop alert, not

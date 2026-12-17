@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { activityNotification } from './notifications';
 import { api, applyEvent, delay, first, messageOf, stream, threadPath } from './protocol';
 import type { Activity, Connection, Event, Model, Outbox, Project, Run, Snapshot, Thread } from './protocol';
 
 const latestHistory = '?history_limit=100';
 const olderPageSize = 40;
 
-export function useWorkspace(connection: Connection | null, selected: string | null) {
+export function useWorkspace(connection: Connection | null, selected: string | null, desktopNotifications: boolean) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activity, setActivity] = useState<Activity>({});
   const [models, setModels] = useState<Model[]>([]);
@@ -22,6 +24,8 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   current.current = selected;
   const currentConnection = useRef(connection);
   currentConnection.current = connection;
+  const notificationsEnabled = useRef(desktopNotifications);
+  notificationsEnabled.current = desktopNotifications;
   const threadRequest = useRef(0);
 
   const reload = useCallback(async () => {
@@ -53,8 +57,12 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     void (async () => {
       while (!dead) {
         void reload().catch(() => {});
+        let previous: Activity | undefined;
         const subscription = stream<Activity>('/v1/activity', line => {
-          if (dead) return;
+          if (dead || currentConnection.current !== connection) return;
+          const kind = notificationsEnabled.current ? activityNotification(previous, line) : undefined;
+          previous = line;
+          if (kind) void invoke('show_desktop_notification', { kind }).catch(() => { /* OS delivery is best-effort. */ });
           setOnline(true);
           setActivity(line);
           const next = JSON.stringify(line);

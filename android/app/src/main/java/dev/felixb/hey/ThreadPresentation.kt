@@ -2,6 +2,13 @@
 
 package dev.felixb.hey
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +30,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
@@ -39,8 +47,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -158,7 +168,14 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
 }
 
 @Composable
-internal fun ServerDetails(address: String, model: HeyModel, dismiss: () -> Unit, forget: () -> Unit) {
+internal fun ServerDetails(address: String, model: HeyModel, notificationsEnabled: Boolean,
+    dismiss: () -> Unit, forget: () -> Unit) {
+    val context = LocalContext.current
+    var permissionDenied by rememberSaveable { mutableStateOf(false) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionDenied = !granted
+        if (granted) model.setNotificationsEnabled(true)
+    }
     val default by produceState("Checking…", address, model) {
         val configured = model.defaultModel()
         value = when {
@@ -179,6 +196,23 @@ internal fun ServerDetails(address: String, model: HeyModel, dismiss: () -> Unit
                 Column {
                     Text("Network address", style = MaterialTheme.typography.labelLarge)
                     SelectionContainer { Text(address, style = MaterialTheme.typography.bodyMedium) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Conversation notifications", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Switch(checked = notificationsEnabled, onCheckedChange = { enabled ->
+                        if (enabled && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else model.setNotificationsEnabled(enabled)
+                    }, modifier = Modifier.semantics { contentDescription = "Conversation notifications" })
+                }
+                Text("Best-effort alerts for up to five minutes after you leave hey. This is not push.",
+                    style = MaterialTheme.typography.bodySmall)
+                if ((permissionDenied || notificationsEnabled) && !model.notificationsAllowedBySystem()) {
+                    TextButton(onClick = {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }) { Text("Open Android notification settings") }
                 }
             }
         },

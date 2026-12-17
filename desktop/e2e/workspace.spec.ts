@@ -6,6 +6,17 @@ test.beforeEach(async ({ page }, testInfo) => {
   await page.addInitScript(({ runId, vim, failHistory, platform }) => {
     type Listener = (data: { index: number; message: unknown } | { event: string; id: number; payload: string }) => void;
     const windowActions: string[] = [];
+    const notifications: string[] = [];
+    let activity = { alpha: { run: runId, status: 'running' } };
+    let emitActivity = (_message: typeof activity) => {};
+    let disconnectActivity = () => {};
+    let activitySubscriptions = 0;
+    Object.defineProperty(window, 'heyActivitySubscriptions', { get: () => activitySubscriptions });
+    Object.defineProperty(window, 'heyNotifications', { value: notifications });
+    Object.defineProperty(window, 'heyActivity', { value: (status: string, reconnect = false) => {
+      activity = { alpha: { run: runId, status } };
+      if (reconnect) disconnectActivity(); else emitActivity(activity);
+    } });
     const desktopEvent = 'hey-desktop-action';
     let desktopListener: number | undefined;
     const pending = new Map<string, () => void>();
@@ -61,6 +72,7 @@ test.beforeEach(async ({ page }, testInfo) => {
         if (command === 'plugin:event|listen' && args.event === desktopEvent) { desktopListener = args.handler; return Promise.resolve(args.handler); }
         if (command === 'desktop_shortcuts_ready') return Promise.resolve();
         if (command === 'desktop_window_action') { windowActions.push(args.action); return Promise.resolve(); }
+        if (command === 'show_desktop_notification') { notifications.push(args.kind); return Promise.resolve(); }
         if (command === 'connect_saved' || command === 'connect_cli' || command === 'forget_saved_connection') {
           requests.push({ method: 'IPC', path: command, body: args });
           if (command === 'connect_saved') return Promise.resolve(sessionStorage.getItem('mock-saved-connection') ? remote : null);
@@ -76,7 +88,13 @@ test.beforeEach(async ({ page }, testInfo) => {
           const keep = () => new Promise<void>(resolve => pending.set(args.id, resolve));
           const url = new URL(args.path, remote.url);
           const id = url.pathname.split('/')[3];
-          if (url.pathname === '/v1/activity') { emit({ alpha: { run: runId, status: 'running' } }); return keep(); }
+          if (url.pathname === '/v1/activity') {
+            activitySubscriptions++;
+            emitActivity = emit;
+            disconnectActivity = () => pending.get(args.id)?.();
+            emit(activity);
+            return keep();
+          }
           const history = histories[id] ?? [];
           const before = url.searchParams.get('history_before');
           const end = before === null ? history.length : Number(before);
@@ -130,6 +148,32 @@ test.beforeEach(async ({ page }, testInfo) => {
   });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+});
+
+test('desktop notifications are opt-in, persistent, and sent only for live changes', async ({ page }) => {
+  const notify = () => page.evaluate(() => (window as any).heyNotifications);
+  const activity = (status: string, reconnect = false) => page.evaluate(({ status, reconnect }) => (window as any).heyActivity(status, reconnect), { status, reconnect });
+  const openSettings = () => page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const setting = page.getByRole('checkbox', { name: 'Desktop notifications' });
+  await expect(page.getByRole('button', { name: /Alpha project/ })).toBeVisible();
+  await openSettings();
+  await expect(setting).not.toBeChecked();
+  await activity('asking');
+  expect(await notify()).toEqual([]);
+  await setting.check();
+  await activity('asking'); // Heartbeat still describes the same request.
+  expect(await notify()).toEqual([]);
+  await activity('unseen');
+  await expect.poll(notify).toEqual(['completion']);
+  await activity('asking', true); // The first snapshot on reconnect is a baseline.
+  await expect.poll(() => page.evaluate(() => (window as any).heyActivitySubscriptions)).toBe(2);
+  expect(await notify()).toEqual(['completion']);
+  await activity('running');
+  await activity('asking');
+  await expect.poll(notify).toEqual(['completion', 'action']);
+  await page.reload();
+  await openSettings();
+  await expect(setting).toBeChecked();
 });
 
 test('imports a connection explicitly, restores it before the CLI, and can forget it', async ({ page }) => {

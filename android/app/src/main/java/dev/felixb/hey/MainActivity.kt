@@ -277,7 +277,7 @@ private fun HeyApp(model: HeyModel) {
         key(row.id, action) { ConversationActionDialog(row, action, model) { conversationAction = null } }
     }
     if (settings) {
-        ServerDetails(state.host.orEmpty(), model, dismiss = { settings = false }, forget = {
+        ServerDetails(state.host.orEmpty(), model, state.notificationsEnabled, dismiss = { settings = false }, forget = {
             settings = false
             model.disconnect()
         })
