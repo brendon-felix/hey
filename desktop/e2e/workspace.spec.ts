@@ -142,6 +142,47 @@ test('the Mac sidebar toggle stays level with the lights and travels with the ra
   await expect(page.locator('.top-edge')).toHaveCSS('height', '64px');
 });
 
+for (const mode of ['docked', 'overlay'] as const) {
+  test(`the ${mode} sidebar slides at full width in both directions`, async ({ page }) => {
+    if (mode === 'overlay') await page.setViewportSize({ width: 720, height: 720 });
+    const toggle = page.locator('.sidebar-toggle');
+    const rail = page.locator('#hey-sidebar');
+    await expect(toggle).toHaveAttribute('aria-expanded', mode === 'docked' ? 'true' : 'false');
+    await expect(toggle).toHaveCSS('left', mode === 'docked' ? '227px' : '86px');
+    const width = await rail.evaluate(el => el.getBoundingClientRect().width);
+    expect(width).toBeGreaterThan(0);
+
+    for (const expanded of [mode === 'overlay', mode === 'docked']) {
+      const frame = await toggle.evaluate(async button => {
+        button.click();
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const sidebar = document.querySelector<HTMLElement>('#hey-sidebar')!;
+        const main = document.querySelector<HTMLElement>('main')!;
+        const animations = button.closest('.workspace')!.getAnimations({ subtree: true })
+          .filter(animation => animation instanceof CSSTransition);
+        for (const animation of animations) {
+          animation.pause();
+          animation.currentTime = Number(animation.effect!.getComputedTiming().duration) / 2;
+        }
+        const { left, right, width } = sidebar.getBoundingClientRect();
+        const { opacity, visibility } = getComputedStyle(sidebar);
+        const mainLeft = main.getBoundingClientRect().left;
+        for (const animation of animations) animation.finish();
+        return { left, right, width, opacity, visibility, mainLeft };
+      });
+      expect(frame.width).toBeCloseTo(width);
+      expect(frame.left).toBeLessThan(8);
+      expect(frame.right).toBeGreaterThan(0);
+      expect(frame.visibility).toBe('visible');
+      expect(frame.opacity).toBe('1');
+      if (mode === 'docked') expect(frame.right).toBeCloseTo(frame.mainLeft);
+      else expect(frame.mainLeft).toBe(0);
+      await expect(toggle).toHaveAttribute('aria-expanded', String(expanded));
+      expect(await rail.evaluate(el => el.inert)).toBe(!expanded);
+    }
+  });
+}
+
 test('Vim edits and undo stay inside the draft; pane motions do not type or send', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   await expect(editor).toBeFocused();

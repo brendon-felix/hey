@@ -53,8 +53,10 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 .wide { width:100%; }
 .workspace { position:relative; isolation:isolate; display:flex; width:100%; height:100%; background:var(--paper); }
 .window-drag { position:absolute; z-index:4; inset:0 0 auto; height:49px; }
-.sidebar { position:relative; align-self:stretch; flex:0 0 calc(var(--rail-width) - 8px); width:calc(var(--rail-width) - 8px); margin:8px 0 8px 8px; z-index:6; display:flex; flex-direction:column; min-height:0; overflow:hidden; border:1px solid var(--line); border-radius:19px; background:var(--rail-solid); box-shadow:0 1px 2px var(--shadow); user-select:none; transition:margin .22s var(--ease), flex-basis .22s var(--ease), opacity .14s; }
-.dock-closed .sidebar { margin-left:0; flex-basis:0; opacity:0; border-width:0; pointer-events:none; visibility:hidden; }
+/* Slide a full-width panel through the dock's clipping edge, without reflowing its contents. */
+.sidebar-dock { position:relative; z-index:6; flex:none; width:var(--rail-width); overflow:hidden; transition:width .22s var(--ease); }
+.dock-closed .sidebar-dock { width:0; }
+.sidebar { position:absolute; inset:8px 0 8px auto; width:calc(var(--rail-width) - 8px); display:flex; flex-direction:column; min-height:0; overflow:hidden; border:1px solid var(--line); border-radius:19px; background:var(--rail-solid); box-shadow:0 1px 2px var(--shadow); user-select:none; }
 .sidebar-top { height:36px; flex:none; }
 /* Same single sliding control as Writeback; center aligns with macOS lights. */
 .sidebar-toggle { position:absolute; z-index:8; top:12px; left:calc(var(--rail-width) - 40px); transition:left .22s var(--ease),background-color .12s; }
@@ -64,7 +66,7 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 .rail-grip span { width:3px; height:42px; border-radius:2px; }
 .rail-grip:is(:hover,:focus-visible) span,.resizing-rail .rail-grip span { background:var(--faint); }
 .resizing-rail,.resizing-rail * { cursor:col-resize !important; user-select:none !important; }
-.resizing-rail :is(.sidebar,.sidebar-toggle) { transition:none; }
+.resizing-rail :is(.sidebar-dock,.sidebar-toggle) { transition:none; }
 .sidebar-content { display:flex; flex-direction:column; flex:1; min-height:0; padding:3px 8px 0; }
 .sidebar-action { width:100%; min-height:35px; display:flex; gap:9px; align-items:center; text-align:left; padding:0 9px; border-radius:9px; color:var(--ink); white-space:nowrap; }
 .sidebar-action svg { color:var(--muted); }
@@ -293,8 +295,9 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .inline-error { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; }
 .toast { display:flex; gap:12px; align-items:center; position:fixed; z-index:22; right:14px; top:61px; border-radius:12px; max-width:min(420px,calc(100vw - 35px)); padding:7px 7px 7px 12px; overflow-wrap:anywhere; }
 @media (max-width:760px) {
-  .workspace .sidebar { display:none; }
-  .workspace.overlay-open .sidebar { display:flex; visibility:visible; opacity:1; pointer-events:auto; position:absolute; inset:8px auto 8px 8px; width:min(calc(var(--rail-width) - 8px),calc(100vw - 30px)); margin:0; border-width:1px; background:var(--rail-solid); }
+  .workspace .sidebar-dock { position:absolute; inset:0 auto 0 0; width:min(var(--rail-width),calc(100vw - 22px)); pointer-events:none; transition:none; }
+  .workspace .sidebar { width:calc(100% - 8px); transform:translateX(calc(-100% - 8px)); transition:transform .22s var(--ease); }
+  .workspace.overlay-open .sidebar { transform:none; pointer-events:auto; }
   .overlay-open .sidebar-scrim { display:block; position:absolute; z-index:5; inset:0; background:#0003; }
   .workspace .toolbar { padding-left:53px; }
   .workspace.mac .toolbar { padding-left:128px; }

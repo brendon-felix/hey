@@ -673,22 +673,24 @@ function App() {
     <button className={`icon-button sidebar-toggle ${docked ? '' : 'glass'}`} type="button" aria-controls="hey-sidebar" aria-expanded={docked || overlay} aria-label={docked || overlay ? 'Hide sidebar' : 'Show sidebar'} title={`${docked || overlay ? 'Hide' : 'Show'} sidebar (${mod}B)`} onClick={toggleSidebar}>
       {docked || overlay ? <PanelLeftClose /> : <PanelLeftOpen />}
     </button>
-    <aside ref={sidebarView} id="hey-sidebar" className="sidebar" aria-label="Conversations" inert={!docked && !overlay}>
-      <div className="sidebar-top" data-tauri-drag-region />
-      <div className="sidebar-content">
-        <button className={`sidebar-action ${!selected && !archive ? 'selected' : ''}`} onClick={() => { setArchive(false); select(null, true); }}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
-        <button className="sidebar-action" onClick={() => setSheet({ type: 'search', title: 'Find conversation' })}><Search size={17} /> Search <kbd>{mod}K</kbd></button>
-        <button className={`sidebar-action secondary ${projectFilter ? 'selected' : ''}`} onClick={() => setSheet({ type: 'project', title: 'Host projects' })}><Folder size={17} /><span>{projectFilter || 'Projects'}</span></button>
-        <div className="rail-separator" />
-        <div className="thread-scroll">
-          {!!visible.some(t => t.pinned) && <section><h2>Pinned</h2>{visible.filter(t => t.pinned).map(renderThread)}</section>}
-          <section><h2>{archive ? 'Archived' : 'Recent'}</h2>{visible.filter(t => !t.pinned).map(renderThread)}{!visible.length && <p className="empty-rail">{!connection ? 'Connect to see your conversations.' : archive ? 'No archived conversations.' : 'No conversations yet.'}</p>}</section>
+    <div className="sidebar-dock">
+      <aside ref={sidebarView} id="hey-sidebar" className="sidebar" aria-label="Conversations" inert={!docked && !overlay}>
+        <div className="sidebar-top" data-tauri-drag-region />
+        <div className="sidebar-content">
+          <button className={`sidebar-action ${!selected && !archive ? 'selected' : ''}`} onClick={() => { setArchive(false); select(null, true); }}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
+          <button className="sidebar-action" onClick={() => setSheet({ type: 'search', title: 'Find conversation' })}><Search size={17} /> Search <kbd>{mod}K</kbd></button>
+          <button className={`sidebar-action secondary ${projectFilter ? 'selected' : ''}`} onClick={() => setSheet({ type: 'project', title: 'Host projects' })}><Folder size={17} /><span>{projectFilter || 'Projects'}</span></button>
+          <div className="rail-separator" />
+          <div className="thread-scroll">
+            {!!visible.some(t => t.pinned) && <section><h2>Pinned</h2>{visible.filter(t => t.pinned).map(renderThread)}</section>}
+            <section><h2>{archive ? 'Archived' : 'Recent'}</h2>{visible.filter(t => !t.pinned).map(renderThread)}{!visible.length && <p className="empty-rail">{!connection ? 'Connect to see your conversations.' : archive ? 'No archived conversations.' : 'No conversations yet.'}</p>}</section>
+          </div>
         </div>
-      </div>
-      <footer className="sidebar-footer"><button className={`sidebar-action ${archive ? 'selected' : ''}`} onClick={() => { setArchive(!archive); setProjectFilter(''); }}><Archive size={16} />{archive ? 'Back to recent' : 'Archived'}</button>
-        <button className="sidebar-action status-button" onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connection settings' }); }}><i className={workspace.online ? 'online' : connection ? 'reconnecting' : ''} /> <span>{connection ? new URL(connection.url).hostname : 'Disconnected'}</span></button>
-        <IconButton label="Settings" onClick={() => setSheet({ type: 'settings', title: 'Hey settings' })}><Settings /></IconButton></footer>
-    </aside>
+        <footer className="sidebar-footer"><button className={`sidebar-action ${archive ? 'selected' : ''}`} onClick={() => { setArchive(!archive); setProjectFilter(''); }}><Archive size={16} />{archive ? 'Back to recent' : 'Archived'}</button>
+          <button className="sidebar-action status-button" onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connection settings' }); }}><i className={workspace.online ? 'online' : connection ? 'reconnecting' : ''} /> <span>{connection ? new URL(connection.url).hostname : 'Disconnected'}</span></button>
+          <IconButton label="Settings" onClick={() => setSheet({ type: 'settings', title: 'Hey settings' })}><Settings /></IconButton></footer>
+      </aside>
+    </div>
     {docked && <div className="rail-grip" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin={190} aria-valuemax={310} aria-valuenow={railWidth} tabIndex={0}
       onPointerDown={event => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); setResizingRail(true); }}
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) setRailWidth(clampRail(event.clientX)); }}
