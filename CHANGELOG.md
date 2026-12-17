@@ -7,6 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 - Start subagents when a model supplies a blank optional agent ID instead of omitting it.
 - Apply file-tool argument aliases before checking client directory grants and capturing undo state.
+- Keep project tool rules and approvals scoped to their workspace, and refresh workspace instructions when a conversation resumes.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

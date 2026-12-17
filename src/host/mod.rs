@@ -858,12 +858,12 @@ impl Host {
         }
         // Whoever speaks in the conversation now has taken over from the note.
         self.wakes.forget(&id);
-        if thread.instructions.is_none() && conf.instructions.enabled {
-            thread.instructions = Some(Instructions::find(
-                &agent::working_directory(),
-                conf.instructions.max_bytes,
-            ));
-        }
+        // A resumed thread can now be running in another workspace, and
+        // instructions can have changed even in the same one.
+        thread.instructions = conf
+            .instructions
+            .enabled
+            .then(|| Instructions::find(&agent::working_directory(), conf.instructions.max_bytes));
         let basis = self.sessions.basis(&id).map_err(ThreadError::Other)?;
         let last_message_at = basis.last_message_at;
         // A saved thread without a starter predates this metadata. Even if
@@ -1390,13 +1390,6 @@ impl Host {
             turn: self.turn(id),
         };
         let kit_turn = kit.turn.clone();
-        let (mut tools, routes) = kit.tools(
-            skills,
-            &thread.seen,
-            Some(live),
-            None,
-            thread.permissions.clone(),
-        );
         let remote_client = request
             .client
             .as_ref()
@@ -1412,11 +1405,15 @@ impl Host {
         } else {
             None
         };
-        if let Some((name, _)) = &current
-            && let Some(project) = self.projects.get(name)
-        {
-            thread.permissions.overlay(&project.tools);
-        }
+        let permissions = current
+            .as_ref()
+            .and_then(|(name, _)| Some((name, self.projects.get(name)?)))
+            .map_or_else(
+                || thread.permissions.clone(),
+                |(name, project)| Arc::new(thread.permissions.for_project(name, project.tools)),
+            );
+        let (mut tools, routes) =
+            kit.tools(skills, &thread.seen, Some(live), None, permissions.clone());
         let notes = &thread.notes;
         use crate::toolbox::dynamic;
         let context = Arc::new(control::Context {
@@ -1503,7 +1500,13 @@ impl Host {
             }));
         }
         if conf.subagents {
-            tools.push(dynamic(self.spawn(&self.crew, id, thread, request, kit)));
+            tools.push(dynamic(self.spawn(
+                id,
+                thread,
+                request,
+                kit,
+                permissions.clone(),
+            )));
         }
         if let Some(memory) = &conf.memory {
             tools.push(dynamic(memory::Recall {
@@ -1512,20 +1515,13 @@ impl Host {
         }
         let routed_skills = routes.routable(skills::TOOL);
         let routed_read = routes.routable("read");
-        let tools = crate::stock::tools(tools, thread.permissions.clone(), routes.clone());
+        let tools = crate::stock::tools(tools, permissions.clone(), routes.clone());
         let hooks = ToolHooks::new(self.scope(id), run.clone());
-        let builder = agent::builder(
-            model,
-            tools,
-            routes,
-            thread.permissions.clone(),
-            run.clone(),
-            Some(hooks),
-        )
-        .name("hey")
-        .preamble(system_prompt)
-        .append_preamble(crate::stock::GUIDANCE)
-        .append_preamble(&setting.render());
+        let builder = agent::builder(model, tools, routes, permissions, run.clone(), Some(hooks))
+            .name("hey")
+            .preamble(system_prompt)
+            .append_preamble(crate::stock::GUIDANCE)
+            .append_preamble(&setting.render());
         let builder = match &current {
             Some((name, machine)) => match self.projects.note(name, &self.name, machine) {
                 Some(note) => builder.append_preamble(&note),
@@ -1614,20 +1610,20 @@ impl Host {
     }
 
     /// The tool that starts subagents with the run's tools, sharing the
-    /// thread's tool permissions, on the model the config gives them or the
-    /// run's.
+    /// active workspace's permissions, on the configured model or the run's.
     fn spawn(
         &self,
-        crew: &Arc<Crew>,
         id: &SessionId,
         thread: &Thread,
         request: &RunRequest,
         kit: Kit,
+        permissions: Arc<Permissions>,
     ) -> Spawn {
         Spawn {
-            crew: crew.clone(),
-            team: crew.team(id, thread.permissions.clone()),
+            crew: self.crew.clone(),
+            team: self.crew.team(id),
             kit,
+            permissions,
             model: self
                 .conf()
                 .subagent_model

@@ -94,8 +94,6 @@ impl Settings {
 
 /// A conversation's subagents.
 pub struct Team {
-    /// The conversation's own, so "always allow" holds for all its agents.
-    permissions: Arc<Permissions>,
     /// Their conversations, for follow-ups.
     store: MemoryStore,
     seen: Mutex<HashMap<AgentId, Seen>>,
@@ -124,6 +122,8 @@ pub struct Turn<'a> {
     pub agent: &'a AgentId,
     pub label: &'a str,
     pub message: &'a str,
+    /// Use the parent run's permissions, not those of an earlier workspace.
+    pub permissions: &'a Arc<Permissions>,
     pub model: &'a str,
     pub thinking: Option<Thinking>,
     /// The kind of agent, whose prompt, tools, model and thinking it has.
@@ -157,12 +157,12 @@ impl Crew {
             .clone()
     }
 
-    /// The subagents of conversation `thread`, sharing its `permissions`.
-    pub fn team(&self, thread: &SessionId, permissions: Arc<Permissions>) -> Arc<Team> {
+    /// The subagents of conversation `thread`.
+    pub fn team(&self, thread: &SessionId) -> Arc<Team> {
         let mut teams = lock(&self.teams);
         let team = teams
             .entry(thread.clone())
-            .or_insert_with(|| Arc::new(Team::new(permissions)));
+            .or_insert_with(|| Arc::new(Team::new()));
         team.clone()
     }
 
@@ -229,7 +229,7 @@ impl Crew {
             &team.seen(turn.agent),
             None,
             Some(tag),
-            team.permissions.clone(),
+            turn.permissions.clone(),
         );
         if let Some(kind) = turn.kind {
             tools.retain(|tool| kind.allows(tool.name()));
@@ -247,9 +247,9 @@ impl Crew {
         let prompt = turn.kind.map_or(PROMPT, |kind| kind.prompt.as_str());
         let builder = agent::builder(
             model,
-            crate::stock::tools(tools, team.permissions.clone(), routes.clone()),
+            crate::stock::tools(tools, turn.permissions.clone(), routes.clone()),
             routes,
-            team.permissions.clone(),
+            turn.permissions.clone(),
             Arc::new(reporter),
             hooks,
         )
@@ -323,9 +323,8 @@ impl Crew {
 }
 
 impl Team {
-    fn new(permissions: Arc<Permissions>) -> Self {
+    fn new() -> Self {
         Self {
-            permissions,
             store: MemoryStore::default(),
             seen: Mutex::default(),
             kinds: Mutex::default(),

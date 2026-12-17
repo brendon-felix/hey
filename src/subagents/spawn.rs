@@ -13,7 +13,7 @@ use super::{Crew, Kind, Kinds, TOOL, Team, Turn};
 use crate::config::Thinking;
 use crate::hooks::{HookEvent, MAX_STOP_BLOCKS, Scope};
 use crate::host::Run;
-use crate::permissions::Reporter;
+use crate::permissions::{Permissions, Reporter};
 use crate::protocol::{AgentId, Ask, Decision, Event};
 use crate::route::Kit;
 
@@ -44,6 +44,7 @@ pub struct Spawn {
     pub crew: Arc<Crew>,
     pub team: Arc<Team>,
     pub kit: Kit,
+    pub permissions: Arc<Permissions>,
     pub model: String,
     pub thinking: Option<Thinking>,
     /// What the agent chose for its subagents, which wins over the above and
@@ -219,6 +220,7 @@ impl Spawn {
                 agent,
                 label,
                 message: &message,
+                permissions: &self.permissions,
                 model: &model,
                 thinking,
                 kind,

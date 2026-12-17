@@ -2,7 +2,7 @@
 /*                               permissions.rs                               */
 /* -------------------------------------------------------------------------- */
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -141,12 +141,22 @@ impl std::fmt::Debug for Source {
 /// calls it. Each thread has its own, as "always allow" applies to one thread.
 #[derive(Debug, Default)]
 pub struct Permissions {
-    rules: Mutex<BTreeMap<String, Permission>>,
+    rules: Arc<Mutex<BTreeMap<String, Permission>>>,
     /// Rules for tools that came after these were resolved; the
     /// conversation's own rules win.
     later: Source,
     /// Plan mode: only tools that change nothing run.
-    planning: AtomicBool,
+    planning: Arc<AtomicBool>,
+    /// A snapshot of the active project's rules for this run.
+    project: Option<ProjectRules>,
+    /// "Always allow" decisions made in a project stay in that project.
+    project_grants: Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>,
+}
+
+#[derive(Debug)]
+struct ProjectRules {
+    name: String,
+    rules: BTreeMap<String, Permission>,
 }
 
 impl Permissions {
@@ -188,13 +198,29 @@ impl Permissions {
 
     fn from_rules(rules: BTreeMap<String, Permission>, later: Source) -> Self {
         Self {
-            rules: Mutex::new(rules),
+            rules: Arc::new(Mutex::new(rules)),
             later,
-            planning: AtomicBool::new(false),
+            ..Self::default()
         }
     }
 
     pub fn get(&self, tool: &str) -> Permission {
+        if let Some(project) = &self.project {
+            let rule = project.rules.get(tool).copied();
+            if rule == Some(Permission::Deny) {
+                return Permission::Deny;
+            }
+            if self
+                .grants()
+                .get(&project.name)
+                .is_some_and(|tools| tools.contains(tool))
+            {
+                return Permission::Allow;
+            }
+            if let Some(rule) = rule {
+                return rule;
+            }
+        }
         let own = self.lock().get(tool).copied();
         own.or_else(|| self.later.0.as_ref()?.rule(tool))
             .unwrap_or(Permission::Confirm)
@@ -208,6 +234,16 @@ impl Permissions {
             .map(|later| later.rules())
             .unwrap_or_default();
         rules.extend(self.lock().clone());
+        if let Some(project) = &self.project {
+            rules.extend(project.rules.clone());
+            if let Some(grants) = self.grants().get(&project.name) {
+                for tool in grants {
+                    if project.rules.get(tool) != Some(&Permission::Deny) {
+                        rules.insert(tool.clone(), Permission::Allow);
+                    }
+                }
+            }
+        }
         rules
     }
 
@@ -223,28 +259,36 @@ impl Permissions {
         self.planning.store(on, Ordering::Relaxed);
     }
 
-    /// Applies a project's rules over the ones this conversation has, for
-    /// the tools it already has a rule for.
-    pub fn overlay(&self, rules: &BTreeMap<String, Permission>) {
-        let mut mine = self.lock();
-        for (tool, permission) in rules {
-            match mine.get_mut(tool) {
-                Some(slot) => *slot = *permission,
-                None if self
-                    .later
-                    .0
-                    .as_ref()
-                    .is_some_and(|later| later.rule(tool).is_some()) =>
-                {
-                    mine.insert(tool.clone(), *permission);
-                }
-                None => {}
-            }
+    /// Take the rules of the current project without changing the thread's
+    /// base rules. Share plan mode and approvals with this run's subagents.
+    pub fn for_project(&self, name: &str, rules: BTreeMap<String, Permission>) -> Self {
+        Self {
+            rules: self.rules.clone(),
+            later: self.later.clone(),
+            planning: self.planning.clone(),
+            project: Some(ProjectRules {
+                name: name.into(),
+                rules,
+            }),
+            project_grants: self.project_grants.clone(),
         }
     }
 
     pub fn allow(&self, tool: &str) {
-        self.lock().insert(tool.to_owned(), Permission::Allow);
+        if let Some(project) = &self.project {
+            self.grants()
+                .entry(project.name.clone())
+                .or_default()
+                .insert(tool.to_owned());
+        } else {
+            self.lock().insert(tool.to_owned(), Permission::Allow);
+        }
+    }
+
+    fn grants(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, BTreeSet<String>>> {
+        self.project_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Permission>> {
@@ -436,6 +480,35 @@ impl<R: Reporter> Approval<R> {
 mod tests {
     use super::*;
     use crate::config::Tools;
+
+    #[test]
+    fn project_rules_and_approvals_do_not_escape_to_other_workspaces() {
+        let thread = Permissions::default();
+        let one = thread.for_project(
+            "one",
+            BTreeMap::from([
+                ("shell".into(), Permission::Allow),
+                ("write".into(), Permission::Confirm),
+            ]),
+        );
+        assert_eq!(one.get("shell"), Permission::Allow);
+        assert_eq!(one.get("write"), Permission::Confirm);
+        one.allow("write");
+        assert_eq!(one.snapshot()["write"], Permission::Allow);
+        let two = thread.for_project("two", BTreeMap::new());
+        assert_eq!(two.get("shell"), Permission::Confirm);
+        assert_eq!(two.get("write"), Permission::Confirm);
+        assert_eq!(thread.get("shell"), Permission::Confirm);
+        assert_eq!(thread.get("write"), Permission::Confirm);
+        let one_again = thread.for_project("one", BTreeMap::new());
+        assert_eq!(one_again.get("write"), Permission::Allow);
+        let denied =
+            thread.for_project("one", BTreeMap::from([("write".into(), Permission::Deny)]));
+        assert_eq!(denied.get("write"), Permission::Deny);
+        assert_eq!(denied.snapshot()["write"], Permission::Deny);
+        thread.set_planning(true);
+        assert!(one.planning() && two.planning());
+    }
 
     fn resolve(config: &str) -> Permissions {
         let config: Tools = toml::from_str(config).unwrap();
