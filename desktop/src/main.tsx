@@ -18,6 +18,10 @@ const mod = isMac ? '⌘' : 'Ctrl+';
 const newDraft = 'new';
 const defaultRailWidth = 267;
 const historyPrefetchDistance = 800;
+// scrollTop can be fractional, while scrollHeight and clientHeight are rounded.
+const scrollSlack = 2;
+const scrollEnd = (el: HTMLElement) => Math.max(0, el.scrollHeight - el.clientHeight);
+const isRebounding = (top: number, end: number) => top < -scrollSlack || top > end + scrollSlack;
 const clampRail = (width: number) => Math.round(Math.max(190, Math.min(310, width)));
 const store = (key: string, value: string) => localStorage.setItem(`hey.${key}`, value);
 const stored = (key: string, fallback = '') => localStorage.getItem(`hey.${key}`) ?? fallback;
@@ -145,6 +149,9 @@ function App() {
   const [jump, setJump] = useState(false);
   const [drag, setDrag] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const previousScrollEnd = useRef(0);
+  const rebounding = useRef(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileMention = useRef<{ key: string; mention: Mention } | null>(null);
@@ -162,6 +169,7 @@ function App() {
   const connectingRef = useRef(false);
   const workspace = useWorkspace(connection, selected);
   const { view, activity, threads } = workspace;
+  const hasTranscript = !!view;
   const thread = threads.find(item => item.id === selected);
   const key = selected ?? newDraft;
   currentKey.current = key;
@@ -228,10 +236,16 @@ function App() {
   }
   useEffect(() => { void connect('connect_cli', undefined, true); }, []);
   useEffect(() => { if (signedIn) focusComposer(); }, [signedIn]);
+  function rememberScroll() {
+    const el = scroll.current;
+    if (!selected || !el) return;
+    if (stick.current) delete scrollPositions.current[selected];
+    else scrollPositions.current[selected] = Math.max(0, Math.min(scrollEnd(el), el.scrollTop));
+  }
   function select(id: string | null, focus = false) {
     setSheet(null); setMenu(null); setOverlay(false);
     if (id !== selected) {
-      if (scroll.current && selected) scrollPositions.current[selected] = scroll.current.scrollTop;
+      rememberScroll();
       setNavigation(old => ({ list: [...old.list.slice(0, old.index + 1), id], index: old.index + 1 }));
       setSelected(id);
     }
@@ -240,7 +254,7 @@ function App() {
   function navigate(delta: number) {
     const i = navigation.index + delta;
     if (i < 0 || i >= navigation.list.length) return;
-    if (scroll.current && selected) scrollPositions.current[selected] = scroll.current.scrollTop;
+    rememberScroll();
     setSheet(null); setMenu(null); setSelected(navigation.list[i]); setNavigation({ ...navigation, index: i });
   }
   function focusComposer(insert = true) { setTimeout(() => { if (vimComposer.current) vimComposer.current.focus(insert); else textarea.current?.focus({ preventScroll: true }); }, 0); }
@@ -259,9 +273,39 @@ function App() {
   function consumeDraft(previous: Draft, id: string) {
     setDrafts(old => old[id] === previous ? { ...old, [id]: emptyDraft } : old);
   }
+  const setFollowing = useCallback((following: boolean) => {
+    stick.current = following;
+    setJump(!following);
+  }, []);
   function jumpToBottom() {
-    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-    stick.current = true; setJump(false);
+    rebounding.current = false;
+    const el = scroll.current;
+    if (el) {
+      previousScrollEnd.current = scrollEnd(el);
+      el.scrollTop = previousScrollEnd.current;
+    }
+    setFollowing(true);
+  }
+  const followResize = useCallback((el: HTMLElement) => {
+    const end = scrollEnd(el);
+    const previousEnd = previousScrollEnd.current;
+    if (end === previousEnd) return;
+    const top = el.scrollTop;
+    // New content can move the lower boundary while Safari is still rubber-banding.
+    if (rebounding.current || isRebounding(top, end)) return;
+    previousScrollEnd.current = end;
+    if (!stick.current) return;
+    // A user scroll can reach the DOM before its scroll event is delivered.
+    if (top < Math.min(previousEnd, end) - scrollSlack) { setFollowing(false); return; }
+    if (end - top > scrollSlack) el.scrollTop = end;
+  }, [setFollowing]);
+  function updateScroll(el: HTMLElement) {
+    const end = scrollEnd(el);
+    rebounding.current = isRebounding(el.scrollTop, end);
+    if (rebounding.current) return;
+    // Geometry can change before ResizeObserver runs, or while a bounce is settling.
+    followResize(el);
+    setFollowing(end - el.scrollTop <= scrollSlack);
   }
   useLayoutEffect(() => {
     pageRequest.current = null;
@@ -271,12 +315,17 @@ function App() {
   }, [selected, connection]);
   useLayoutEffect(() => {
     const el = scroll.current;
-    if (!el || !view || !selected) return;
+    if (!el || !hasTranscript || !selected) { scrollKey.current = null; return; }
     if (scrollKey.current !== selected) {
       scrollKey.current = selected;
+      rebounding.current = false;
       const prior = scrollPositions.current[selected];
       if (prior === undefined) jumpToBottom();
-      else { el.scrollTop = prior; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72; setJump(!stick.current); }
+      else {
+        previousScrollEnd.current = scrollEnd(el);
+        el.scrollTop = prior;
+        setFollowing(previousScrollEnd.current - el.scrollTop <= scrollSlack);
+      }
       return;
     }
     const anchor = pageAnchor.current;
@@ -287,8 +336,18 @@ function App() {
       } else {
         el.scrollTop = anchor.scrollTop + el.scrollHeight - anchor.height;
       }
-    } else if (stick.current) jumpToBottom();
-  }, [selected, view, historyStart]);
+    }
+  }, [selected, hasTranscript, historyStart]);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    const content = transcript.current;
+    if (!el || !content || !hasTranscript) return;
+    // Follow rendered height (including late images and composer resizing), not stream events.
+    const observer = new ResizeObserver(() => followResize(el));
+    observer.observe(el);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [selected, hasTranscript, followResize]);
   useLayoutEffect(() => {
     const area = textarea.current;
     if (!area) return;
@@ -354,7 +413,7 @@ function App() {
       setNewPlan(false);
       if (goals[key]) setGoals(g => ({ ...g, [id]: g[key], [key]: '' }));
       select(id, true);
-    } else if (currentKey.current === id) { stick.current = true; workspace.refresh(); }
+    } else if (currentKey.current === id) { jumpToBottom(); workspace.refresh(); }
     void workspace.reload().catch(() => {});
   }
   async function pushQueue(kind: 'follow_up' | 'steer', prompt: string, pending = draft) {
@@ -824,8 +883,8 @@ function App() {
       </header>
       {!signedIn ? <div className="welcome disconnected"><img src="/hey.svg" alt="" /><div className="eyebrow">A SUBROUTINE APP</div><h1>Your space to work.</h1><p>Pick up a conversation from any hey client, or start with a new idea.</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connect to hey' }); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
       : !selected ? <div className="welcome"><img src="/hey.svg" alt="" /><div className="eyebrow">NEW CONVERSATION</div><h1>What are we working on?</h1><p>Ask a question, plan a project, or hand something off to hey.</p><div className="welcome-composer">{composer}<div className="welcome-hint"><button onClick={() => setSheet({ type: 'commands', title: 'Commands' })}><kbd>/</kbd> Commands</button><span>Runs on {new URL(connection.url).hostname}</span></div></div></div>
-      : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72; setJump(!stick.current); }}>
-        <div className="transcript">
+      : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => updateScroll(event.currentTarget)}>
+        <div className="transcript" ref={transcript}>
           {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} <button className="pill" onClick={workspace.refresh}>Retry</button></div>}
           {workspace.loading && !view && <div className="loading"><LoaderCircle className="spin" size={19} /> Opening conversation…</div>}
           {!!historyStart && <div key={selected} className="older" ref={historyBoundary} data-before={historyStart}>

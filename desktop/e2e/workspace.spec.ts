@@ -43,6 +43,8 @@ test.beforeEach(async ({ page }, testInfo) => {
     let failPage = failHistory;
     let callback = 0;
     let endAlpha = () => {};
+    let alphaEvent = (_event: object) => {};
+    Object.defineProperty(window, 'heyAlphaEvent', { value: (event: object) => alphaEvent(event) });
     Object.defineProperty(navigator, 'platform', { value: platform });
     Object.defineProperty(window, 'heyWindowActions', { value: windowActions });
     Object.defineProperty(window, 'heyDesktopEvent', { value: (payload: string) => {
@@ -87,6 +89,7 @@ test.beforeEach(async ({ page }, testInfo) => {
           emit({ event: 'output', at: 2, text: 'working tree clean' });
           emit({ event: 'tool_result', at: 3, result: { content: [{ type: 'text', text: 'Done' }] } });
           emit({ event: 'text', at: 4, text: 'I checked the repository.' });
+          alphaEvent = event => emit({ at: index - 1, ...event });
           endAlpha = () => { emit({ event: 'end', at: 5, saved: 1, ending: { outcome: 'interrupted' } }); pending.get(args.id)?.(); };
           return keep();
         }
@@ -157,6 +160,70 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
   expect(actions.slice(-4).map((item: any) => [item.method, item.path.split('/').at(-1), item.body?.request?.prompt ?? item.body])).toEqual([
     ['PUT', 'pause', true], ['DELETE', 'run', null], ['POST', 'outbox', 'Replace the active run'], ['PUT', 'pause', false],
   ]);
+});
+
+test('a small upward scroll near the bottom pauses live follow until returning to latest', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  const send = (text: string) => page.evaluate(text => (window as any).heyAlphaEvent({ event: 'text', text }), text);
+  const transcript = page.getByLabel('Conversation transcript');
+  const gap = () => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await send('\n\n' + Array.from({ length: 60 }, (_, i) => `Streaming paragraph ${i + 1}.`).join('\n\n'));
+  await expect(page.getByText('Streaming paragraph 60.', { exact: true })).toBeInViewport();
+  await expect.poll(gap).toBeLessThan(2);
+
+  await transcript.hover();
+  await page.mouse.wheel(0, -28);
+  await expect.poll(gap).toBeGreaterThan(10);
+  expect(await gap()).toBeLessThan(72);
+  const readingTop = await transcript.evaluate(el => el.scrollTop);
+  await send('\n\nA new paragraph after the reader scrolled up.');
+  await expect(page.getByText('A new paragraph after the reader scrolled up.')).toHaveCount(1);
+  expect(Math.abs(await transcript.evaluate(el => el.scrollTop) - readingTop)).toBeLessThan(2);
+
+  await page.getByRole('button', { name: 'Jump to latest' }).click();
+  await send('\n\nFollowing the next paragraph again.');
+  await expect(page.getByText('Following the next paragraph again.')).toBeInViewport();
+  await expect.poll(gap).toBeLessThan(2);
+  // Changes to the viewport should follow the bottom even without another stream event.
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: viewport.height - 100 });
+  await expect.poll(gap).toBeLessThan(2);
+});
+
+test('live updates leave an elastic scroll alone until the rebound settles', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  await page.evaluate(() => (window as any).heyAlphaEvent({ event: 'text', text: '\n\nExample output.\n\n'.repeat(60) }));
+  const transcript = page.getByLabel('Conversation transcript');
+  await expect.poll(() => transcript.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  const rebound = await transcript.evaluateHandle(el => {
+    const writes: number[] = [];
+    const end = el.scrollHeight - el.clientHeight;
+    const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      // WebKit can report an out-of-range scrollTop during a trackpad rebound.
+      get: () => end + 20,
+      set: top => { writes.push(top); scrollTop.set!.call(el, top); },
+    });
+    el.dispatchEvent(new Event('scroll'));
+    (window as any).heyAlphaEvent({ event: 'context', tokens: 123 });
+    return { el, end, writes };
+  });
+  await expect(page.getByText('123 tokens')).toBeVisible();
+  expect(await rebound.evaluate(({ writes }) => writes)).toEqual([]);
+  await page.evaluate(() => (window as any).heyAlphaEvent({ event: 'text', text: '\n\nMore text after the bottom edge.\n\nAnother line.' }));
+  await expect(page.getByText('Another line.', { exact: true })).toHaveCount(1);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(await rebound.evaluate(({ writes }) => writes)).toEqual([]);
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0);
+  await rebound.evaluate(({ el, end }) => {
+    Reflect.deleteProperty(el, 'scrollTop');
+    el.scrollTop = end;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect.poll(() => transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
 });
 
 test('loads older messages near the top without moving the reader', async ({ page }) => {
