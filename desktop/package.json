@@ -15,11 +15,20 @@
     "@codemirror/view": "^6.44.2",
     "@replit/codemirror-vim": "^6.4.0",
     "@tauri-apps/api": "^2.9.0",
+    "dompurify": "^3.5.1",
+    "highlight.js": "^11.12.0",
+    "katex": "^0.19.1",
     "lucide-react": "^0.468.0",
+    "mermaid": "12.4.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-markdown": "^10.0.0",
-    "remark-gfm": "^4.0.0"
+    "rehype-katex": "^7.0.1",
+    "remark-gfm": "^4.0.0",
+    "remark-math": "^6.0.0"
+  },
+  "overrides": {
+    "katex": "$katex"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0-beta-1796839929000",

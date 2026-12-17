@@ -74,6 +74,7 @@ export async function readFiles(files: FileList | File[], existing: Attachment[]
 export type Part =
   | { kind: 'text' | 'thought' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
   | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string }
+  | { kind: 'image'; src: string; alt: string }
   | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string };
 export type Row = { key: string; index: number; role: 'user' | 'assistant' | 'summary'; text?: string; parts?: Part[]; images?: string[] };
 export interface Run { id?: string; cursor: number; prompt: string; parts: Part[]; approvals: Record<number, Ask>; status: string; end?: Event['ending']; tokens?: number }
@@ -118,7 +119,10 @@ export function applyEvent(run: Run, e: Event): Run {
     case 'approval': if (e.id != null && e.ask) next.approvals = { ...run.approvals, [e.id]: e.ask }; break;
     case 'decided': if (e.id != null) { next.approvals = { ...run.approvals }; delete next.approvals[e.id]; } break;
     case 'context': next.tokens = e.tokens; break;
-    case 'end': next.end = e.ending ?? { outcome: 'answered' }; next.approvals = {}; break;
+    case 'end':
+      next.end = e.ending ?? { outcome: 'answered' }; next.approvals = {};
+      if (last?.kind === 'text' && !last.closed) next.parts = [...run.parts.slice(0, -1), { ...last, closed: true }];
+      break;
   }
   return next;
 }
@@ -144,6 +148,7 @@ export function historyRows(messages: SavedMessage[], start = 0): Row[] {
       if (!parts.length) replyStart = i;
       for (const b of blocks) {
         if (b.type === 'text' && b.text) parts.push({ kind: 'text', text: b.text, closed: true });
+        if (b.type === 'image') { const src = imageUrl(b); if (src) parts.push({ kind: 'image', src, alt: 'Response image' }); }
         if (b.type === 'reasoning') parts.push({ kind: 'thought', text: 'Thought through the request' });
         if (b.type === 'toolcall' && b.function) parts.push({ kind: 'tool', name: b.function.name, id: stringify(b.id), args: b.function.arguments });
       }
@@ -164,10 +169,14 @@ export function historyRows(messages: SavedMessage[], start = 0): Row[] {
 }
 
 function imageUrl(block: Block): string | undefined {
-  const source = typeof block.data === 'string' ? block.data : (block.data as { data?: string } | null)?.data;
-  if (!source || !/^[A-Za-z0-9+/=\s]+$/.test(source)) return undefined;
-  const type = (block.media_type ?? 'png').replace(/^image\//, '');
-  if (!['png', 'jpeg', 'gif', 'webp'].includes(type)) return undefined;
+  const payload = block.data as { type?: string; value?: unknown; data?: unknown } | null;
+  if (payload?.type === 'url' && typeof payload.value === 'string') return payload.value;
+  const bytes = typeof block.data === 'string' ? block.data : payload?.value ?? payload?.data;
+  if (typeof bytes !== 'string' || bytes.length > 12_000_000) return undefined;
+  const source = bytes.replace(/\s/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(source)) return undefined;
+  const type = (block.media_type ?? 'png').toLowerCase().replace(/^image\//, '').replace(/^jpg$/, 'jpeg');
+  if (!['png', 'jpeg', 'gif', 'webp', 'avif'].includes(type)) return undefined;
   return `data:image/${type};base64,${source}`;
 }
 
@@ -179,7 +188,15 @@ export function pretty(value: unknown): string {
 export function toolResult(result: unknown): string {
   const blocks = (result as Block | undefined)?.content;
   if (!Array.isArray(blocks)) return pretty(result);
-  return blocks.map(block => typeof block?.text === 'string' ? block.text : pretty(block)).join('\n');
+  return blocks.filter(block => block?.type !== 'image').map(block => typeof block?.text === 'string' ? block.text : pretty(block)).join('\n');
+}
+
+export function resultImages(result: unknown): string[] {
+  const blocks = (result as Block | undefined)?.content;
+  return Array.isArray(blocks) ? blocks.flatMap(block => {
+    const src = block?.type === 'image' ? imageUrl(block) : undefined;
+    return src ? [src] : [];
+  }) : [];
 }
 
 export function toolLabel(part: Extract<Part, { kind: 'tool' }>): string {

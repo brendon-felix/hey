@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test';
 
 const run = '18446744073709551615';
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(runId => {
+test.beforeEach(async ({ page }, testInfo) => {
+  await page.addInitScript(({ runId, vim }) => {
     type Listener = (data: { index: number; message: unknown }) => void;
     const pending = new Map<string, () => void>();
     const callbacks = new Map<number, Listener>();
@@ -11,8 +11,19 @@ test.beforeEach(async ({ page }) => {
     const threads = [
       { id: 'alpha', title: 'Alpha project', status: 'running' },
       { id: 'beta', title: 'Beta notes', status: 'idle' },
+      { id: 'rich', title: 'Rich content', status: 'idle' },
     ];
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1cAAAAASUVORK5CYII=';
     const histories: Record<string, unknown[]> = {
+      rich: [{ role: 'user', content: [{ type: 'text', text: 'Render this' }, { type: 'image', data: { type: 'base64', value: png }, media_type: 'png' }] },
+        { role: 'assistant', content: [{ type: 'text', text: [
+          String.raw`Dollars $x^2$ and brackets \(y^2\).`, '', String.raw`\[\frac{a}{b}\]`, '', '$$z^2$$', '',
+          '```rust', 'fn main() { println!("hello"); }', '```', '', '```made-up', '<script>bad()</script>', '```', '',
+          '```mermaid', 'flowchart TD', '    A[Start] --> B[Finish]', '```', '',
+          '```mermaid', '%%{init: {}}%%', 'flowchart TD', '    A --> B', '```', '',
+          `![Inline image](data:image/png;base64,${png})`, '', '![Remote example](https://images.example/example.png)', '',
+          '![Unsafe image](data:image/svg+xml;base64,PHN2Zy8+)',
+        ].join('\n') }] }],
       alpha: [{ role: 'user', content: [{ type: 'text', text: 'Previous alpha prompt' }] }],
       beta: [{ role: 'user', content: [{ type: 'text', text: 'Beta prompt' }] },
         { role: 'assistant', content: [{ type: 'text', text: 'A **formatted** response.' }] }],
@@ -24,7 +35,7 @@ test.beforeEach(async ({ page }) => {
     let callback = 0;
     let endAlpha = () => {};
     Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
-    if (!location.search.includes('vim')) localStorage.setItem('hey.vim', 'off');
+    localStorage.setItem('hey.vim', vim ? 'on' : 'off');
     Object.defineProperty(window, 'heyTestRequests', { value: requests });
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       transformCallback(fn: Listener) { callbacks.set(++callback, fn); return callback; },
@@ -73,7 +84,7 @@ test.beforeEach(async ({ page }) => {
         return Promise.resolve(null);
       },
     } });
-  }, run);
+  }, { runId: run, vim: /\bVim\b|Insert mode/.test(testInfo.title) });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
 });
@@ -130,9 +141,6 @@ test('the Mac sidebar toggle stays level with the lights and travels with the ra
 });
 
 test('Vim edits and undo stay inside the draft; pane motions do not type or send', async ({ page }) => {
-  await page.goto('/?vim');
-  await page.evaluate(() => localStorage.removeItem('hey.vim'));
-  await page.reload();
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   await expect(editor).toBeFocused();
   await page.keyboard.type('alpha beta gamma');
@@ -170,6 +178,42 @@ test('Vim edits and undo stay inside the draft; pane motions do not type or send
   await expect(search).toHaveValue('Beta');
   await page.keyboard.press('Control+n');
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Beta notes' })).toBeFocused();
+});
+
+test('render rich content, fall back to source, and only request remote images on click', async ({ page }) => {
+  let requests = 0;
+  await page.route('https://images.example/example.png', route => {
+    requests++;
+    return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1cAAAAASUVORK5CYII=', 'base64') });
+  });
+  await page.getByRole('button', { name: 'Rich content', exact: true }).click();
+  await expect(page.locator('.katex')).toHaveCount(4);
+  await expect(page.locator('.katex-display')).toHaveCount(2);
+  await expect(page.locator('.hljs-keyword').first()).toHaveText('fn');
+  await expect(page.getByText('<script>bad()</script>', { exact: true })).toBeVisible();
+  await page.getByRole('img', { name: 'Sent attachment' }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole('img', { name: 'Sent attachment' })).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.getByRole('img', { name: 'Mermaid diagram' })).toHaveJSProperty('complete', true);
+  await expect(page.getByRole('img', { name: 'Mermaid diagram' })).not.toHaveJSProperty('naturalWidth', 0);
+  await expect(page.getByText('Couldn’t render this diagram.', { exact: false })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Inline image' })).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.getByText('Unsafe image · Image unavailable')).toBeVisible();
+  expect(requests).toBe(0);
+  await page.getByRole('button', { name: 'Load image · Remote example' }).click();
+  await expect(page.getByRole('img', { name: 'Remote example' })).toHaveJSProperty('naturalWidth', 1);
+  expect(requests).toBe(1);
+});
+
+test('Insert mode uses a visible native caret in light and dark themes', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  await expect(editor).toBeFocused();
+  for (const [theme, rgb] of [['dark', 'rgb(231, 226, 228)'], ['light', 'rgb(53, 46, 53)']]) {
+    await page.evaluate(mode => { document.documentElement.dataset.theme = mode; }, theme);
+    await expect(editor).toHaveCSS('caret-color', rgb);
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.cm-scroller.cm-vimMode')).toHaveCount(1);
 });
 
 test('preserve drafts across views, rename from context, edit previous prompt, and send', async ({ page }) => {

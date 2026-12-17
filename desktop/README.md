@@ -64,6 +64,18 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
   client takes a message back. Hey Desktop can restore its own queued
   attachments within the same app session.
 
+### Rich replies
+
+Embedded raster images and image attachments appear in the transcript or tool
+inspector. A remote HTTPS image shows a **Load image** button so opening a
+conversation doesn’t contact its image host. A local path in Markdown is not an
+attachment; attach the file to make its contents available across clients.
+
+KaTeX renders `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, and `math` fences locally.
+Finished `mermaid` fences render as non-interactive diagrams, with the original
+source available to copy. Invalid diagrams and unknown code languages retain
+readable source. Recognized code fences highlight locally in light and dark mode.
+
 ### Vim and keyboard navigation
 
 Vim is on by default. Turn it off under **Settings → Vim editing and navigation**
@@ -94,6 +106,8 @@ npm run tauri -- dev
 npm test
 npx playwright install firefox
 npx playwright test
+npx playwright install webkit
+HEY_TEST_BROWSER=webkit npx playwright test
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
