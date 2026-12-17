@@ -232,6 +232,43 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
   ]);
 });
 
+test('overlapping attachment reads merge without restoring removed files', async ({ page }) => {
+  const input = page.locator('input[type="file"]');
+  await input.setInputFiles({ name: 'remove.txt', mimeType: 'text/plain', buffer: Buffer.from('remove') });
+  const remove = page.getByRole('button', { name: 'Remove remove.txt' });
+  await expect(remove).toBeVisible();
+  await page.evaluate(() => {
+    const slow = new File(['slow'], 'slow.txt', { type: 'text/plain' });
+    const original = slow.arrayBuffer.bind(slow);
+    slow.arrayBuffer = () => new Promise(resolve => {
+      (window as any).heyFinishFile = () => original().then(resolve);
+    });
+    const files = new DataTransfer();
+    files.items.add(slow);
+    document.querySelector('.composer')!.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: files }));
+  });
+  await remove.click();
+  await input.setInputFiles({ name: 'fast.txt', mimeType: 'text/plain', buffer: Buffer.from('fast') });
+  await expect(page.getByRole('button', { name: 'Remove fast.txt' })).toBeVisible();
+  await page.evaluate(() => (window as any).heyFinishFile());
+  await expect(page.getByRole('button', { name: 'Remove slow.txt' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove fast.txt' })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+});
+
+test('an image draft can be queued but cannot steer or lose its attachment', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  await page.locator('input[type="file"]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50]) });
+  await expect(page.getByRole('button', { name: 'Remove photo.png' })).toBeVisible();
+  await page.getByRole('button', { name: 'Follow-up actions' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Steering unavailable with images' })).toBeDisabled();
+  await page.getByRole('menuitem', { name: 'Queue after this reply' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).heyTestRequests.find((r: any) => r.method === 'POST' && r.body?.kind === 'follow_up')?.body.request.attachments)).toEqual([
+    { kind: 'image', path: 'photo.png', media_type: 'png', data: 'iVA=' },
+  ]);
+});
+
 test('a small upward scroll near the bottom pauses live follow until returning to latest', async ({ page }) => {
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
@@ -373,6 +410,34 @@ test('Mac shortcuts open, navigate, move focus, and control the single window', 
   await press('Control+Meta+f');
   await press('Meta+w');
   expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['minimize', 'fullscreen', 'close']);
+});
+
+test('native quit skips confirmation for an unchanged edit', async ({ page }) => {
+  await page.getByRole('button', { name: 'Actions for Beta notes' }).click();
+  await page.getByRole('menuitem', { name: 'Rename…' }).click();
+  const edit = page.getByRole('textbox', { name: 'Rename conversation' });
+  await expect(edit).toHaveValue('Beta notes');
+  await edit.fill('Temporary title');
+  await page.evaluate(() => (window as any).heyDesktopEvent('quit'));
+  const quit = page.getByRole('dialog', { name: 'Quit Hey?' });
+  await quit.getByRole('button', { name: 'Cancel' }).click();
+  await expect(edit).toHaveValue('Temporary title');
+  await edit.fill('Beta notes');
+  await page.evaluate(() => (window as any).heyDesktopEvent('quit'));
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['show', 'quit']);
+});
+
+test('native quit skips confirmation with host-queued messages and a running reply', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  await composer.fill('Saved on the host');
+  await page.getByRole('button', { name: 'Follow-up actions' }).click();
+  await page.getByRole('menuitem', { name: 'Queue after this reply' }).click();
+  await expect(page.getByText('Saved on the host', { exact: true })).toBeVisible();
+  await expect(composer).toHaveValue('');
+  await page.evaluate(() => (window as any).heyDesktopEvent('quit'));
+  expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['quit']);
 });
 
 test('native quit checks drafts outside the visible conversation and honors cancel', async ({ page }) => {

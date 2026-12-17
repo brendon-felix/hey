@@ -10,7 +10,8 @@
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
-- [ ] Add multi-image comparison via artifact handles. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
+- [x] Fix desktop attachment draft races and prevent lossy image steering; unit, build, and Chromium regression tests passed.
+- [ ] Add multi-image comparison via artifact handles, page-addressable PDF artifacts, and capability-aware media presentation.
 - [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.

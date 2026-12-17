@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
-import { api, defaultUrl, emptyDraft, historyRows, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
+import { api, canSteer, defaultUrl, emptyDraft, historyRows, mergeAttachments, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
 import type { Connection, Draft, Part, Request, Row, Snapshot, Thread } from './protocol';
 import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
@@ -128,7 +128,6 @@ function App() {
   const [projectFilter, setProjectFilter] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const draftsRef = useRef(drafts);
-  draftsRef.current = drafts;
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<string | null>(null);
   const [goals, setGoals] = useState<Record<string, string>>({});
@@ -234,10 +233,11 @@ function App() {
         }
       } else config = await invoke<Connection>(command, args);
       if (connection && connection.url !== config.url) {
-        setDrafts({}); setGoals({}); scrollPositions.current = {}; queuedFiles.current.clear();
+        saveDrafts({}); setGoals({}); scrollPositions.current = {}; queuedFiles.current.clear();
         setSelected(null); setNavigation({ list: [null], index: 0 }); setNewPlan(false); setProjectFilter('');
       }
       store('origin', config.url);
+      connectionRef.current = config;
       setConnection(config); setModel(config.defaults.model); setThinking(config.defaults.thinking);
       setSheet(null);
       if (connection) focusComposer();
@@ -290,11 +290,17 @@ function App() {
       row?.focus();
     }, 0);
   }
+  function saveDrafts(next: Record<string, Draft>) {
+    // Publish immediately for another file-read callback in the same frame.
+    draftsRef.current = next;
+    setDrafts(next);
+  }
   function updateDraft(patch: Partial<Draft>, id = key) {
-    setDrafts(old => ({ ...old, [id]: { ...(old[id] ?? emptyDraft), ...patch } }));
+    const old = draftsRef.current;
+    saveDrafts({ ...old, [id]: { ...(old[id] ?? emptyDraft), ...patch } });
   }
   function consumeDraft(previous: Draft, id: string) {
-    setDrafts(old => old[id] === previous ? { ...old, [id]: emptyDraft } : old);
+    if (draftsRef.current[id] === previous) updateDraft(emptyDraft, id);
   }
   const setFollowing = useCallback((following: boolean) => {
     stick.current = following;
@@ -419,9 +425,17 @@ function App() {
     try { await action(); } catch (e) { inform(messageOf(e), true); }
     finally { saving.current = false; setBusy(false); }
   }
-  async function addFiles(files: FileList | File[]) {
+  async function addFiles(files: FileList | File[], mention?: Mention) {
     if (!files.length) return;
-    try { updateDraft({ files: await readFiles(files, draft.files) }, key); } catch (e) { inform(messageOf(e), true); }
+    try {
+      const added = await readFiles(files);
+      if (connectionRef.current !== connection) return;
+      const current = draftsRef.current[key] ?? emptyDraft;
+      updateDraft({ files: mergeAttachments(current.files, added) }, key);
+      if (mention && currentKey.current === key && current.text === draft.text) replaceComposerMention(mention, '');
+    } catch (e) {
+      if (connectionRef.current === connection) inform(messageOf(e), true);
+    }
   }
   function request(prompt: string, files = draft.files, task: Request['task'] = 'answer'): Request {
     return { prompt, attachments: files, model, thinking, system_prompt: systemPrompt.trim() || null, goal: goals[key] || null, task, surface: 'json' };
@@ -444,6 +458,7 @@ function App() {
     const id = selected;
     const itemId = queueId();
     if (kind === 'steer') {
+      if (!canSteer(pending.files)) throw new Error('Images can’t steer a running reply. Queue or send the draft as a follow-up instead.');
       const run = view?.run?.id;
       if (!run) throw new Error('Wait for the connection to catch up with the current run.');
       const message = { prompt, attachments: pending.files };
@@ -584,7 +599,7 @@ function App() {
     if (shortcut) { void attempt(() => pushQueue(workspace.queueSupported === true ? 'follow_up' : 'steer', prompt)); return; }
     if (event) showMenu(event, [
       { label: 'Queue after this reply', icon: <Layers3 />, disabled: workspace.queueSupported !== true, run: () => void attempt(() => pushQueue('follow_up', prompt)) },
-      { label: 'Steer this reply', icon: <ArrowUpRight />, disabled: !view?.run?.id, run: () => void attempt(() => pushQueue('steer', prompt)) },
+      { label: canSteer(draft.files) ? 'Steer this reply' : 'Steering unavailable with images', icon: <ArrowUpRight />, disabled: !view?.run?.id || !canSteer(draft.files), run: () => void attempt(() => pushQueue('steer', prompt)) },
       { label: 'Interrupt and send', icon: <CornerDownLeft />, disabled: !!outbox?.items.length || !!outbox?.paused, run: () => void attempt(() => stop(true)) },
       { label: 'Stop without sending', icon: <X />, run: () => void attempt(() => stop(false)) },
     ]);
@@ -813,7 +828,7 @@ function App() {
   }
 
   const composer = <div className={`composer glass ${drag ? 'drop-active' : ''}`} onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); void addFiles(event.dataTransfer.files); }}>
-    {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: draft.files.filter((_, n) => n !== i) })} />)}</div>}
+    {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: (draftsRef.current[key]?.files ?? []).filter(attachment => attachment !== file) })} />)}</div>}
     {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onModeChange={setComposerMode} onPickerKey={mentionKeydown} picker={picker} />
       : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => { updateDraft({ text: event.target.value }); setMentionCursor(event.target.selectionStart); }} onSelect={event => setMentionCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionStart : null)} onBlur={() => setMentionCursor(null)} aria-autocomplete="list" aria-controls={picker?.id} aria-activedescendant={picker?.selectedId} onKeyDown={handleInput} onPaste={event => {
         if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
@@ -824,14 +839,7 @@ function App() {
         const picked = fileMention.current;
         fileMention.current = null;
         if (files.length && picked?.key === key && draft.text.slice(picked.mention.from, picked.mention.to) === picked.mention.raw) {
-          void readFiles(files, draft.files).then(attachments => {
-            if (connectionRef.current !== connection) return;
-            if (currentKey.current === key) {
-              const current = draftsRef.current[key] ?? emptyDraft;
-              if (current.text === draft.text) replaceComposerMention(picked.mention, '');
-            }
-            updateDraft({ files: attachments }, key);
-          }).catch(e => inform(messageOf(e), true));
+          void addFiles(files, picked.mention);
         } else if (files.length) void addFiles(files);
         event.target.value = '';
       }} />

@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
 - Learn personal memories only from user-authored text and keep learning from a bounded recent view when embeddings fail.
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
+- Merge asynchronous desktop attachment picks into the latest draft and keep image drafts out of steering, where images cannot be delivered.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

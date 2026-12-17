@@ -48,8 +48,16 @@ export function newThreadId(now = new Date(), random = crypto.randomUUID()) {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}${pad(now.getMilliseconds(), 3)}_${random.replaceAll('-', '').slice(0, 16)}`;
 }
 
-export async function readFiles(files: FileList | File[], existing: Attachment[]): Promise<Attachment[]> {
-  const attachments = [...existing];
+export function mergeAttachments(current: Attachment[], added: Attachment[]): Attachment[] {
+  const attachments = [...current, ...added];
+  if (new TextEncoder().encode(JSON.stringify(attachments)).length > 1_500_000) throw new Error('These attachments are too large to send together.');
+  return attachments;
+}
+
+export const canSteer = (attachments: Attachment[]) => attachments.every(file => file.kind !== 'image');
+
+export async function readFiles(files: FileList | File[]): Promise<Attachment[]> {
+  const attachments: Attachment[] = [];
   const mime: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' };
   for (const file of Array.from(files)) {
     if (file.size > 512 * 1024) throw new Error(`${file.name}: choose a file smaller than 512 KB.`);
@@ -67,8 +75,7 @@ export async function readFiles(files: FileList | File[], existing: Attachment[]
       attachments.push({ kind: 'file', path, text });
     }
   }
-  if (new TextEncoder().encode(JSON.stringify(attachments)).length > 1_500_000) throw new Error('These attachments are too large to send together.');
-  return attachments;
+  return mergeAttachments([], attachments);
 }
 
 export type Part =

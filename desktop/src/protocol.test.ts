@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { applyEvent, historyRows, newThreadId, readFiles, replyText, toolResult } from './protocol';
+import { applyEvent, canSteer, historyRows, mergeAttachments, newThreadId, readFiles, replyText, toolResult } from './protocol';
 import type { Run } from './protocol';
 
 test('timeline keeps a full-width run ID, skips replayed events, and matches tool results', () => {
@@ -37,9 +37,18 @@ test('saved tool results stay with the assistant and edit targets use absolute h
 });
 
 test('attachments reject binary data and preserve valid UTF-8 and supported image media types', async () => {
-  const files = await readFiles([new File(['hello'], 'notes.txt'), new File([new Uint8Array([0x89, 0x50])], 'photo.png', { type: 'image/png' })], []);
+  const files = await readFiles([new File(['hello'], 'notes.txt'), new File([new Uint8Array([0x89, 0x50])], 'photo.png', { type: 'image/png' })]);
   assert.deepEqual(files, [{ kind: 'file', path: 'notes.txt', text: 'hello' }, { kind: 'image', path: 'photo.png', media_type: 'png', data: 'iVA=' }]);
-  await assert.rejects(readFiles([new File([new Uint8Array([0, 0xff])], 'data.bin')], []), /UTF-8/);
+  await assert.rejects(readFiles([new File([new Uint8Array([0, 0xff])], 'data.bin')]), /UTF-8/);
+  assert.equal(canSteer(files), false);
+  assert.equal(canSteer(files.slice(0, 1)), true);
+});
+
+test('the total attachment budget is checked across independent picks', () => {
+  const first = { kind: 'file', path: 'a', text: 'x'.repeat(800_000) } as const;
+  const second = { kind: 'file', path: 'b', text: 'y'.repeat(800_000) } as const;
+  assert.equal(mergeAttachments([], [first]).length, 1);
+  assert.throws(() => mergeAttachments([first], [second]), /too large/);
 });
 
 test('new IDs use the server’s file-safe timestamp and random suffix format', () => {
