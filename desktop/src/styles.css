@@ -189,6 +189,23 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .composer.drop-active { outline:2px solid var(--ring); }
 .composer textarea { display:block; background:none; border:none; width:100%; padding:7px 8px 3px; resize:none; outline:none; font-size:14px; line-height:1.45; color:var(--ink); min-height:49px; }
 .composer textarea::placeholder { color:var(--faint); }
+.vim-editor { min-width:0; color:var(--ink); font-size:14px; }
+.vim-editor .cm-editor.cm-focused { outline:none; }
+.vim-editor .cm-scroller { min-height:49px; max-height:168px; font:inherit; line-height:1.45; }
+.vim-editor .cm-content { padding:7px 4px 3px; caret-color:var(--ink); }
+.vim-editor .cm-placeholder { color:var(--faint); }
+.vim-editor .cm-editor .cm-panels { color:var(--muted); background:transparent; border:none; }
+.vim-editor .cm-editor .cm-vim-panel { color:var(--muted); font:10px/1.5 var(--mono); padding:0 6px; }
+.vim-editor .cm-editor .cm-vim-panel input { color:var(--ink); }
+.vim-editor .cm-editor .cm-fat-cursor { background:var(--accent); color:var(--accent-ink); }
+.dialog-body .vim-editor { background:var(--inset); border:1px solid var(--rim); border-radius:8px; overflow:hidden; }
+.dialog-body .vim-editor .cm-scroller { min-height:112px; }
+.form label.check-setting { display:flex; flex-direction:row; align-items:center; gap:7px; color:var(--ink); }
+.form .check-setting input { min-height:initial; accent-color:var(--accent); }
+.shortcut-guide { margin:0; }
+.shortcut-guide > div { display:grid; grid-template-columns:125px 1fr; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+.shortcut-guide dd { margin:0; }
+.transcript-scroll:focus-visible { outline:1px solid var(--ring); outline-offset:-2px; }
 .composer-bar { display:flex; gap:6px; align-items:center; }
 .composer-spacer { flex:1; }
 .model-button,.mode-badge { border-radius:999px; padding:5px 8px; color:var(--muted); display:flex; align-items:center; gap:6px; min-width:0; white-space:nowrap; }

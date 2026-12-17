@@ -10,6 +10,10 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@replit/codemirror-vim": "^6.4.0",
     "@tauri-apps/api": "^2.9.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

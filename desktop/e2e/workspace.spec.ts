@@ -24,6 +24,7 @@ test.beforeEach(async ({ page }) => {
     let callback = 0;
     let endAlpha = () => {};
     Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    if (!location.search.includes('vim')) localStorage.setItem('hey.vim', 'off');
     Object.defineProperty(window, 'heyTestRequests', { value: requests });
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       transformCallback(fn: Listener) { callbacks.set(++callback, fn); return callback; },
@@ -126,6 +127,49 @@ test('the Mac sidebar toggle stays level with the lights and travels with the ra
   await expect(open).toHaveCSS('left', '86px');
   await expect(open).toHaveCSS('top', '12px');
   await expect(page.locator('.top-edge')).toHaveCSS('height', '64px');
+});
+
+test('Vim edits and undo stay inside the draft; pane motions do not type or send', async ({ page }) => {
+  await page.goto('/?vim');
+  await page.evaluate(() => localStorage.removeItem('hey.vim'));
+  await page.reload();
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('alpha beta gamma');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('0');
+  await page.keyboard.type('dw');
+  await expect(editor).toHaveText('beta gamma');
+  await page.keyboard.press('u');
+  await expect(editor).toHaveText('alpha beta gamma');
+  await page.keyboard.press('d');
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(editor).not.toBeFocused();
+  await page.keyboard.press('h');
+  await expect(page.getByRole('button', { name: 'Alpha project', exact: true })).toBeFocused();
+  await page.keyboard.press('j');
+  await expect(page.getByRole('button', { name: 'Beta notes', exact: true })).toBeFocused();
+  await page.keyboard.press('l');
+  await expect(page.getByLabel('Conversation transcript')).toBeFocused();
+  await page.keyboard.press('i');
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('beta draft');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.type('second line');
+  await expect(editor.locator('.cm-line')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Meta+Enter');
+  await expect(page.getByRole('article', { name: 'Your message' }).last()).toContainText('second line');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Meta+k');
+  const search = page.getByRole('textbox', { name: 'Search conversations' });
+  await search.focus();
+  await page.keyboard.type('Beta');
+  await expect(search).toHaveValue('Beta');
+  await page.keyboard.press('Control+n');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Beta notes' })).toBeFocused();
 });
 
 test('preserve drafts across views, rename from context, edit previous prompt, and send', async ({ page }) => {

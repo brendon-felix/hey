@@ -64,6 +64,23 @@ app can use any compatible trusted HTTPS origin (or HTTP on loopback).
   client takes a message back. Hey Desktop can restore its own queued
   attachments within the same app session.
 
+### Vim and keyboard navigation
+
+Vim is on by default. Turn it off under **Settings → Vim editing and navigation**
+to use the standard text editor. The composer and multiline prompt edits use
+Writeback's CodeMirror Vim engine: Normal, Insert, and Visual modes, counts,
+operators and text objects (`ciw`, `di"`), undo, registers, and `.` repeat.
+The composer initially takes focus in Insert mode. Press **Esc** for Normal
+mode, then **Esc** again to return to the transcript without losing the draft.
+In Insert mode **Enter** sends and **Shift+Enter** adds a newline;
+**⌘/Ctrl+Enter** sends or queues from any mode.
+
+Outside the editor, **h/l** move between sidebar, transcript, and composer;
+**j/k**, **gg/G**, and **Ctrl+u/d** navigate or scroll the focused pane.
+**l**, **o**, or **Enter** opens the focused sidebar conversation.
+Menus also support **j/k**; search and command pickers support **Ctrl+n/p**.
+Press **i** to get back to typing, or **?** outside an editor for the shortcut guide.
+
 Desktop supports the remote conversation workflows; it does not yet replace
 terminal-only facilities such as client-lent shell/MCP tools, native Git sync,
 terminal pane controls, headless scheduling, or agent hooks configuration.

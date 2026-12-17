@@ -6,6 +6,8 @@ import { api, defaultUrl, emptyDraft, historyRows, messageOf, newThreadId, queue
 import type { Connection, Draft, Part, Request, Row, Snapshot, Thread } from './protocol';
 import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
+import { VimEditor, type VimHandle } from './VimEditor';
+import { ViNavigation } from './viNavigation';
 import './styles.css';
 
 const isMac = /Mac/.test(navigator.platform);
@@ -22,17 +24,17 @@ type Sheet = { title: string; type: 'text'; initial?: string; help?: string; pla
   | { title: string; type: 'confirm'; help: string; label: string; danger?: boolean; apply: () => Promise<void> | void }
   | { title: string; type: 'tool'; tool: Extract<Part, { kind: 'tool' }> }
   | { title: string; type: 'data'; data: unknown }
-  | { title: string; type: 'search' | 'connection' | 'model' | 'project' | 'settings' | 'commands' };
+  | { title: string; type: 'search' | 'connection' | 'model' | 'project' | 'settings' | 'commands' | 'keys' };
 
 const baseCommands = [
   ['/new', 'Start a new conversation'], ['/resume', 'Search conversations'], ['/model', 'Choose a model'], ['/think', 'Choose reasoning effort'],
   ['/plan', 'Toggle plan mode'], ['/goal', 'Set or clear a goal'], ['/compact', 'Compact the conversation'], ['/fork', 'Branch this conversation'],
   ['/edit', 'Edit the most recent prompt'], ['/copy', 'Copy the latest response'], ['/copy-all', 'Copy the visible transcript'], ['/undo', 'Undo the last file-changing response'],
   ['/agents', 'Inspect subagents'], ['/tools', 'Inspect tools and permissions'], ['/projects', 'Browse host projects'], ['/skills', 'Browse host skills'],
-  ['/prompts', 'Browse MCP prompt templates'], ['/memories', 'View host memories'], ['/shared', 'List shared files'], ['/settings', 'Open settings'],
+  ['/prompts', 'Browse MCP prompt templates'], ['/memories', 'View host memories'], ['/shared', 'List shared files'], ['/settings', 'Open settings'], ['/keys', 'Show Vim and keyboard shortcuts'],
 ];
 
-function Menu({ popup, close }: { popup: Popup; close: () => void }) {
+function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; vimEnabled: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -50,11 +52,12 @@ function Menu({ popup, close }: { popup: Popup; close: () => void }) {
   }, [popup]);
   return <div ref={ref} className="menu frosted" role="menu" onKeyDown={e => {
     if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); close(); return; }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const key = vimEnabled && e.key === 'j' ? 'ArrowDown' : vimEnabled && e.key === 'k' ? 'ArrowUp' : e.key;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
     e.preventDefault();
     const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
     const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const index = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+    const index = key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : (i + (key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     buttons[index]?.focus();
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
@@ -89,6 +92,12 @@ function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [navigation, setNavigation] = useState<{ list: (string | null)[]; index: number }>({ list: [null], index: 0 });
   const [sidebar, setSidebar] = useState(stored('sidebar', 'open') === 'open');
+  const [vimEnabled, setVimEnabled] = useState(stored('vim', 'on') === 'on');
+  useEffect(() => { store('vim', vimEnabled ? 'on' : 'off'); }, [vimEnabled]);
+  const vi = useRef(new ViNavigation());
+  const sidebarView = useRef<HTMLElement>(null);
+  const mainPane = useRef<HTMLElement>(null);
+  const vimComposer = useRef<VimHandle>(null);
   const [railWidth, setRailWidth] = useState(() => clampRail(Number(stored('rail-width')) || defaultRailWidth));
   const [resizingRail, setResizingRail] = useState(false);
   useEffect(() => { store('rail-width', String(railWidth)); }, [railWidth]);
@@ -170,11 +179,13 @@ function App() {
       }
       store('origin', config.url);
       setConnection(config); setModel(config.defaults.model); setThinking(config.defaults.thinking);
-      setSheet(null); focusComposer();
+      setSheet(null);
+      if (connection) focusComposer();
     } catch (e) { if (!silent) setConnectError(messageOf(e)); }
     finally { setConnecting(false); connectingRef.current = false; }
   }
   useEffect(() => { void connect('connect_cli', undefined, true); }, []);
+  useEffect(() => { if (signedIn) focusComposer(); }, [signedIn]);
   function select(id: string | null, focus = false) {
     setSheet(null); setMenu(null); setOverlay(false);
     if (id !== selected) {
@@ -190,7 +201,16 @@ function App() {
     if (scroll.current && selected) scrollPositions.current[selected] = scroll.current.scrollTop;
     setSheet(null); setMenu(null); setSelected(navigation.list[i]); setNavigation({ ...navigation, index: i });
   }
-  function focusComposer() { setTimeout(() => textarea.current?.focus({ preventScroll: true }), 0); }
+  function focusComposer(insert = true) { setTimeout(() => { if (vimComposer.current) vimComposer.current.focus(insert); else textarea.current?.focus({ preventScroll: true }); }, 0); }
+  function focusReading() { setTimeout(() => (scroll.current ?? mainPane.current)?.focus({ preventScroll: true }), 0); }
+  function focusSidebar() {
+    if (narrow) setOverlay(true); else setSidebar(true);
+    setTimeout(() => {
+      const rail = sidebarView.current;
+      const row = rail?.querySelector<HTMLElement>('.thread-link[aria-current]') ?? rail?.querySelector<HTMLElement>('.thread-link') ?? rail?.querySelector<HTMLElement>('.sidebar-action');
+      row?.focus();
+    }, 0);
+  }
   function updateDraft(patch: Partial<Draft>, id = key) {
     setDrafts(old => ({ ...old, [id]: { ...(old[id] ?? emptyDraft), ...patch } }));
   }
@@ -220,7 +240,7 @@ function App() {
     if (!area) return;
     area.style.height = '0px';
     area.style.height = `${Math.min(168, Math.max(49, area.scrollHeight))}px`;
-  }, [draft.text, selected, signedIn]);
+  }, [draft.text, selected, signedIn, vimEnabled]);
   async function loadMore() {
     if (!scroll.current || paging) return;
     setPaging(true);
@@ -383,6 +403,7 @@ function App() {
       case 'projects': setSheet({ type: 'project', title: 'Host projects' }); break;
       case 'skills': case 'prompts': case 'memories': case 'shared': openData(`Host ${name}`, `/v1/${name}`); break;
       case 'settings': setSheet({ type: 'settings', title: 'Hey settings' }); break;
+      case 'keys': setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); break;
     }
     return true;
   }
@@ -404,18 +425,21 @@ function App() {
       { label: 'Stop without sending', icon: <X />, run: () => void attempt(() => stop(false)) },
     ]);
   }
+  function submitComposer(explicit: boolean) {
+    if (!hasDraft) return;
+    if (running && !explicit) document.getElementById('composer-send')?.click();
+    else send(undefined, true);
+  }
   function handleInput(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      if (running && hasDraft && !event.metaKey && !event.ctrlKey) {
-        document.getElementById('composer-send')?.click();
-      } else if (hasDraft) send(undefined, true);
+      submitComposer(event.metaKey || event.ctrlKey);
     }
   }
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
-      if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey || event.isComposing) return;
+      if (event.defaultPrevented || !(isMac ? event.metaKey : event.ctrlKey) || event.altKey || event.isComposing) return;
       const k = event.key.toLowerCase();
       if (!['n', 'k', 'b', ',', '[', ']'].includes(k)) return;
       event.preventDefault();
@@ -425,8 +449,46 @@ function App() {
       if (k === ',') setSheet({ type: 'settings', title: 'Hey settings' });
       if (k === '[' || k === ']') navigate(k === '[' ? -1 : 1);
     }
+    function navigateVi(event: KeyboardEvent) {
+      if (!vimEnabled || sheet || menu || event.defaultPrevented || event.isComposing || event.altKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],.vim-editor')) return;
+      const rail = sidebarView.current;
+      const active = document.activeElement;
+      const inRail = !!active && !!rail?.contains(active);
+      if (event.key === '?' && !event.ctrlKey) { event.preventDefault(); setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); return; }
+      if (overlay && event.key === 'Escape') { setOverlay(false); focusReading(); return; }
+      const motion = vi.current.key(event.key, event.ctrlKey, inRail ? 'sidebar' : 'main');
+      if (motion === 'pending') { event.preventDefault(); return; }
+      const activate = !event.ctrlKey && event.key === 'o' && inRail;
+      if (motion || activate) {
+        if (inRail) {
+          const entries = Array.from(rail?.querySelectorAll<HTMLButtonElement>('.thread-link') ?? []);
+          const index = entries.indexOf(active as HTMLButtonElement);
+          if (motion?.kind === 'right' || activate) {
+            if (index >= 0) entries[index].click();
+            setOverlay(false); focusReading();
+          } else if (motion?.kind === 'left') { setOverlay(false); focusReading(); }
+          else if (motion) {
+            const next = motion.kind === 'first' ? 0 : motion.kind === 'last' ? entries.length - 1 : 'delta' in motion ? index + motion.delta * (motion.kind === 'half-page' ? 8 : 1) : index;
+            entries[Math.min(entries.length - 1, Math.max(0, next))]?.focus();
+          }
+        } else if (motion?.kind === 'left') focusSidebar();
+        else if (motion?.kind === 'right') focusComposer(false);
+        else if (scroll.current && motion) {
+          if (motion.kind === 'last') jumpToBottom();
+          else if (motion.kind === 'first') scroll.current.scrollTo({ top: 0 });
+          else if ('delta' in motion) scroll.current.scrollBy({ top: motion.delta * (motion.kind === 'half-page' ? scroll.current.clientHeight / 2 : 65) });
+        }
+        event.preventDefault(); return;
+      }
+      if (!event.ctrlKey && !event.shiftKey && event.key === 'i') { event.preventDefault(); focusComposer(); }
+      if (!event.ctrlKey && event.key === '/' && !inRail) {
+        event.preventDefault(); if (!draft.text) updateDraft({ text: '/' }); focusComposer();
+      }
+    }
     window.addEventListener('keydown', shortcuts);
-    return () => window.removeEventListener('keydown', shortcuts);
+    window.addEventListener('keydown', navigateVi);
+    return () => { window.removeEventListener('keydown', shortcuts); window.removeEventListener('keydown', navigateVi); };
   });
   function toggleSidebar() { if (narrow) setOverlay(!overlay); else { setOverlay(false); setSidebar(!sidebar); } }
 
@@ -435,10 +497,26 @@ function App() {
   const commandResults = baseCommands.filter(([cmd, description]) => `${cmd} ${description}`.toLowerCase().includes(quickText.toLowerCase()));
   const filteredThreads = threads.filter(t => `${t.title} ${t.id} ${t.project ?? ''}`.toLowerCase().includes(quickText.toLowerCase())).slice(0, 40);
 
+  function pickerKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.metaKey || event.altKey) return;
+    const editing = event.target instanceof HTMLInputElement;
+    const key = event.key;
+    const down = key === 'ArrowDown' || vimEnabled && (event.ctrlKey && key === 'n' || !editing && !event.ctrlKey && key === 'j');
+    const up = key === 'ArrowUp' || vimEnabled && (event.ctrlKey && key === 'p' || !editing && !event.ctrlKey && key === 'k');
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.picker button'));
+    if (!buttons.length) return;
+    if (editing && key === 'Enter' && !event.ctrlKey) { event.preventDefault(); buttons[0].click(); return; }
+    if (!down && !up) return;
+    event.preventDefault();
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (index === 0 && up) event.currentTarget.querySelector('input')?.focus();
+    else buttons[Math.min(buttons.length - 1, Math.max(0, index + (down ? 1 : -1)))]?.focus();
+  }
   function renderThread(t: Thread) {
     const state = activity[t.id]?.status ?? t.status;
     return <div className={`thread-item ${selected === t.id ? 'selected' : ''}`} key={t.id} onContextMenu={event => showMenu(event, threadMenu(t), true)}>
       <button className="thread-link" title={t.title} aria-current={selected === t.id ? 'page' : undefined} onClick={() => select(t.id)} onKeyDown={event => {
+        if (vimEnabled && event.key === 'Enter') { event.preventDefault(); select(t.id); focusReading(); }
         if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); const el = event.currentTarget.getBoundingClientRect(); setMenu({ x: el.left + 20, y: el.bottom, items: threadMenu(t) }); }
       }}>
         <span className={`thread-status ${state}`} title={state}>{state === 'running' ? <LoaderCircle className="spin" /> : state === 'asking' ? <CircleAlert /> : state === 'unseen' ? <i /> : t.pinned ? <Pin /> : <MessageCircle />}</span><span className="thread-title">{t.title || t.id}</span></button>
@@ -450,13 +528,16 @@ function App() {
     if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli')} working={connecting} error={connectError} />;
     if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
-    if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} submit={(text) => void attempt(async () => {
+    if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} submit={(text) => void attempt(async () => {
       setSheet(null);
       try { if (sh.type === 'text') await sh.apply(text); else await sh.apply(); }
       catch (e) { setSheet(existing => existing ?? sh); throw e; }
     })} close={() => setSheet(null)} />;
+    if (sh.type === 'keys') return <ShortcutGuide />;
     if (sh.type === 'settings') return <div className="form">
       <p className="muted">Appearance and defaults for this desktop window.</p>
+      <label className="check-setting"><input type="checkbox" checked={vimEnabled} onChange={event => setVimEnabled(event.target.checked)} /> Vim editing and navigation</label>
+      <button className="pill" onClick={() => setSheet({ type: 'keys', title: 'Keyboard shortcuts' })}>Keyboard shortcuts</button>
       <label>Appearance<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       <label>Reasoning effort<select value={thinking ?? ''} onChange={event => setThinking(event.target.value || null)}>
         {[['', 'Model default'], ['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']].map(([value, name]) => <option value={value} key={value}>{name}</option>)}
@@ -468,23 +549,24 @@ function App() {
     if (sh.type === 'project') return <div className="picker"><button onClick={() => { setProjectFilter(''); setSheet(null); }}>All projects</button>{projectNames.map(name => <button key={name} onClick={() => { setProjectFilter(name); setArchive(false); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760); }}><Folder size={16} />{name}</button>)}{!projectNames.length && <p className="muted">No projects are registered on this server.</p>}</div>;
     if (sh.type === 'model') {
       const choices = workspace.models.filter(candidate => `${candidate.reference} ${candidate.name ?? ''}`.toLowerCase().includes(quickText.toLowerCase()));
-      return <div className="form"><input autoFocus aria-label="Filter models or enter model reference" placeholder="Search or enter a model reference" value={quickText} onChange={event => setQuickText(event.target.value)} />
+      return <div className="form" onKeyDown={pickerKeys}><input autoFocus aria-label="Filter models or enter model reference" placeholder="Search or enter a model reference" value={quickText} onChange={event => setQuickText(event.target.value)} />
         <div className="picker">{choices.slice(0, 70).map(candidate => <button className={candidate.reference === model ? 'selected' : ''} key={candidate.reference} onClick={() => { setModel(candidate.reference); setSheet(null); focusComposer(); }}><span>{candidate.name ?? candidate.reference}</span><small>{candidate.reference}</small></button>)}</div>
         {quickText.includes('/') && !choices.some(choice => choice.reference === quickText) && <button className="pill" onClick={() => void attempt(async () => { const validated = await api<{ reference: string }>('GET', `/v1/model?reference=${encodeURIComponent(quickText.trim())}`); setModel(validated.reference); setSheet(null); focusComposer(); })}>Use {quickText}</button>}
         {!choices.length && !quickText && <p className="muted">Using {model || 'the host default'}. Enter a provider/model reference to change it.</p>}
       </div>;
     }
-    if (sh.type === 'commands') return <div className="form"><input aria-label="Filter commands" autoFocus placeholder="Find a command…" value={quickText} onChange={event => setQuickText(event.target.value)} />
+    if (sh.type === 'commands') return <div className="form" onKeyDown={pickerKeys}><input aria-label="Filter commands" autoFocus placeholder="Find a command…" value={quickText} onChange={event => setQuickText(event.target.value)} />
       <div className="picker">{commandResults.map(([cmd, about]) => <button key={cmd} onClick={() => { setSheet(null); executeSlash(cmd); }}><code>{cmd}</code><span>{about}</span></button>)}</div></div>;
-    return <div className="form"><input aria-label="Search conversations" autoFocus value={quickText} placeholder="Search by title or project…" onChange={event => setQuickText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && filteredThreads[0]) select(filteredThreads[0].id); }} />
+    return <div className="form" onKeyDown={pickerKeys}><input aria-label="Search conversations" autoFocus value={quickText} placeholder="Search by title or project…" onChange={event => setQuickText(event.target.value)} />
       <div className="picker">{filteredThreads.map(t => <button key={t.id} onClick={() => select(t.id)}><MessageCircle size={16} /><span>{t.title}</span><small>{t.archived ? 'Archived' : t.project ?? ''}</small></button>)}{!filteredThreads.length && <p className="muted">No conversations found.</p>}</div></div>;
   }
 
   const composer = <div className={`composer glass ${drag ? 'drop-active' : ''}`} onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); void addFiles(event.dataTransfer.files); }}>
     {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: draft.files.filter((_, n) => n !== i) })} />)}</div>}
-    <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => updateDraft({ text: event.target.value })} onKeyDown={handleInput} onPaste={event => {
-      if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
-    }} />
+    {vimEnabled ? <VimEditor key={key} ref={vimComposer} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} />
+      : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => updateDraft({ text: event.target.value })} onKeyDown={handleInput} onPaste={event => {
+        if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
+      }} />}
     <div className="composer-bar">
       <input type="file" hidden multiple ref={fileInput} onChange={event => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }} />
       <IconButton label="Attach files" onClick={() => fileInput.current?.click()}><Plus /></IconButton>
@@ -504,7 +586,7 @@ function App() {
     <button className={`icon-button sidebar-toggle ${docked ? '' : 'glass'}`} type="button" aria-controls="hey-sidebar" aria-expanded={docked || overlay} aria-label={docked || overlay ? 'Hide sidebar' : 'Show sidebar'} title={`${docked || overlay ? 'Hide' : 'Show'} sidebar (${mod}B)`} onClick={toggleSidebar}>
       {docked || overlay ? <PanelLeftClose /> : <PanelLeftOpen />}
     </button>
-    <aside id="hey-sidebar" className="sidebar" aria-label="Conversations" inert={!docked && !overlay}>
+    <aside ref={sidebarView} id="hey-sidebar" className="sidebar" aria-label="Conversations" inert={!docked && !overlay}>
       <div className="sidebar-top" data-tauri-drag-region />
       <div className="sidebar-content">
         <button className={`sidebar-action ${!selected && !archive ? 'selected' : ''}`} onClick={() => { setArchive(false); select(null, true); }}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
@@ -530,7 +612,7 @@ function App() {
         event.preventDefault();
         setRailWidth(clampRail(event.key === 'Home' ? 190 : event.key === 'End' ? 310 : railWidth + (event.key === 'ArrowLeft' ? -10 : 10)));
       }}><span /></div>}
-    <main className="main-pane">
+    <main className="main-pane" ref={mainPane} tabIndex={-1}>
       <div className="top-edge" aria-hidden="true" />
       <header className="toolbar" data-tauri-drag-region>
         <div className="history-arrows glass"><IconButton label="Back" disabled={navigation.index === 0} onClick={() => navigate(-1)}><ArrowLeft /></IconButton><IconButton label="Forward" disabled={navigation.index >= navigation.list.length - 1} onClick={() => navigate(1)}><ArrowRight /></IconButton></div>
@@ -547,7 +629,7 @@ function App() {
       </header>
       {!signedIn ? <div className="welcome disconnected"><img src="/hey.svg" alt="" /><div className="eyebrow">A SUBROUTINE APP</div><h1>Your space to work.</h1><p>Pick up a conversation from any hey client, or start with a new idea.</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connect to hey' }); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
       : !selected ? <div className="welcome"><img src="/hey.svg" alt="" /><div className="eyebrow">NEW CONVERSATION</div><h1>What are we working on?</h1><p>Ask a question, plan a project, or hand something off to hey.</p><div className="welcome-composer">{composer}<div className="welcome-hint"><button onClick={() => setSheet({ type: 'commands', title: 'Commands' })}><kbd>/</kbd> Commands</button><span>Runs on {new URL(connection.url).hostname}</span></div></div></div>
-      : <><div className="transcript-scroll" ref={scroll} onScroll={event => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72; setJump(!stick.current); }}>
+      : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72; setJump(!stick.current); }}>
         <div className="transcript">
           {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} <button className="pill" onClick={workspace.refresh}>Retry</button></div>}
           {workspace.loading && !view && <div className="loading"><LoaderCircle className="spin" size={19} /> Opening conversation…</div>}
@@ -576,20 +658,34 @@ function App() {
         {composer}
       </div></div></>}
     </main>
-    {menu && <Menu popup={menu} close={() => setMenu(null)} />}
+    {menu && <Menu popup={menu} close={() => setMenu(null)} vimEnabled={vimEnabled} />}
     {sheet && <Dialog title={sheet.title} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
     {toast && <div className={`toast frosted ${toast.error ? 'danger' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.text}<IconButton label="Dismiss notification" onClick={() => setToast(null)}><X /></IconButton></div>}
   </div>;
 }
 
-function EditSheet({ sheet, busy, submit, close }: { sheet: Extract<Sheet, { type: 'text' | 'confirm' }>; busy: boolean; submit: (value: string) => void; close: () => void }) {
+function EditSheet({ sheet, busy, submit, close, vimEnabled }: { sheet: Extract<Sheet, { type: 'text' | 'confirm' }>; busy: boolean; submit: (value: string) => void; close: () => void; vimEnabled: boolean }) {
   const [value, setValue] = useState(sheet.type === 'text' ? sheet.initial ?? '' : '');
   const onSubmit = (event: FormEvent) => { event.preventDefault(); submit(value); };
   return <form className="form" onSubmit={onSubmit}>
     {sheet.help && <p className="muted">{sheet.help}</p>}
-    {sheet.type === 'text' && (sheet.multiline ? <textarea autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} /> : <input autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
+    {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} /> : <textarea autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
     <div className="dialog-buttons"><button type="button" className="pill" onClick={close}>Cancel</button><button type="submit" className={`pill ${sheet.type === 'confirm' && sheet.danger ? 'destructive' : 'primary'}`} disabled={busy}>{sheet.type === 'confirm' ? sheet.label : 'Save'}</button></div>
   </form>;
+}
+
+function ShortcutGuide() {
+  const keys = [
+    ['h / l', 'Move between the sidebar, transcript, and composer; l opens the focused conversation.'],
+    ['j / k', 'Move through the sidebar or scroll the transcript. Prefix with a count, e.g. 5j.'],
+    ['gg / G', 'Go to the top or bottom.'], ['Ctrl+u / Ctrl+d', 'Move up or down half a page.'],
+    ['Ctrl+n / Ctrl+p', 'Move through search, model, and command results without leaving the keyboard.'],
+    ['i', 'Focus the composer in Insert mode.'], ['Esc', 'Return to Normal mode; press again to leave the editor.'],
+    ['w b e 0 $ f t', 'Move by word, to a line edge, or to a character in the editor.'],
+    ['d c y p u .', 'Delete, change, yank, put, undo, or repeat an edit; v selects.'],
+    ['Enter / Shift+Enter', 'Send in Insert mode / insert a newline.'], [`${mod}Enter`, 'Send or queue from any editor mode.'],
+  ];
+  return <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
