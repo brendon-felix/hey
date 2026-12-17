@@ -1,3 +1,18 @@
+# Agent harness audit follow-through
+
+**Goal:** Make delegation, workspace routing, tools, artifacts, and continuity easier for models to use. Check each change against a recorded failure shape or a regression test. Keep approvals and undo intact; don't change the live host merely by changing the checkout.
+
+- [x] Accept missing, null, empty, and whitespace-only subagent IDs as launches; preserve real follow-up IDs. Regression reproduced before the fix and passed afterward.
+- [ ] Fix canonical argument handling before routing, directory grants, and undo; isolate project permissions and refresh workspace instructions; preserve lossless MCP permission identities and reject impossible routes. Check wake admission and native-sync delta failure cases from the audit.
+- [ ] Separate subagent launch and resume, pass scoped workspace/artifact context, and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
+- [ ] Prevent repeated no-progress calls and make multi-image inspection work without rereads. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
+- [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
+- [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.
+- [ ] Preserve memory provenance and handle embedding outages; scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.
+- [ ] Split stable policy, workspace, and turn context; move rendering and enforceable policy out of prompts. Budget images, bytes, and tokens; benchmark cache, latency, success, and no-progress rates across adapters and recorded workflows.
+
+**Verify:** `cargo fmt --check`, `cargo build --locked`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and client-specific checks when changing client behavior.
+
 # Desktop client
 
 **Goal:** A Tauri desktop workspace for the existing remote hey host, with the Subthread/Writeback window shell and the same conversation and outbox behavior as the other clients.

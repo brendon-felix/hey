@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Start subagents when a model supplies a blank optional agent ID instead of omitting it.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

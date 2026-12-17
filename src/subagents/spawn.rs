@@ -74,13 +74,21 @@ pub struct TaskArgs {
     #[serde(alias = "prompt")]
     pub message: String,
     /// The id of an agent from an earlier call, to continue its conversation; leave it out
-    /// to start a new agent.
-    #[serde(default)]
+    /// to start a new agent. Null or blank also starts a new agent.
+    #[serde(default, deserialize_with = "nonblank_agent")]
+    #[schemars(with = "Option<String>")]
     pub agent: Option<String>,
     /// The kind of agent to start, one of those the tool's description lists; leave it out
     /// for a general one. A follow-up keeps its agent's kind.
     #[serde(default, rename = "type", alias = "subagent_type")]
     pub kind: Option<String>,
+}
+
+/// Some model tool adapters fill unused optional strings with an empty value.
+fn nonblank_agent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|id| !id.trim().is_empty()))
 }
 
 /// How one agent's task went, as the model gets it.
@@ -332,6 +340,21 @@ impl Reporter for Tagged {
 mod tests {
     use super::*;
     use crate::skills::{Name, Source};
+
+    #[test]
+    fn empty_agent_ids_start_new_agents() {
+        let args: SpawnArgs = serde_json::from_value(serde_json::json!({"agents": [
+            {"label": "omitted", "message": "review"},
+            {"label": "null", "message": "review", "agent": null},
+            {"label": "empty", "message": "review", "agent": "", "type": "reviewer"},
+            {"label": "blank", "message": "review", "agent": "  "},
+            {"label": "follow-up", "message": "review", "agent": "agent-1"}
+        ]}))
+        .unwrap();
+        assert!(args.agents[..4].iter().all(|task| task.agent.is_none()));
+        assert_eq!(args.agents[2].kind.as_deref(), Some("reviewer"));
+        assert_eq!(args.agents[4].agent.as_deref(), Some("agent-1"));
+    }
 
     #[test]
     fn the_description_lists_the_kinds_escaped() {
