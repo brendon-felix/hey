@@ -221,7 +221,7 @@ fn incremental_exchange_preserves_worktrees_and_reports_overlap() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        import(&f.client, TASK, TRACK, &outbound).unwrap(),
+        import(&f.client, TASK, TRACK, &outbound, Some(&base)).unwrap(),
         task_commit
     );
     assert!(
@@ -252,6 +252,41 @@ fn incremental_exchange_preserves_worktrees_and_reports_overlap() {
 }
 
 #[test]
+fn first_task_repack_excludes_the_verified_local_base_without_a_tracking_ref() {
+    let f = Fixture::new();
+    f.seed();
+    let server = f.server();
+    let (task, _) = server.start_task(&f.name, "laptop", "feature").unwrap();
+    let next = commit(&task, "small task");
+    let outbound = server
+        .send(&f.name, "laptop", "feature", Some(&f.seeded))
+        .unwrap()
+        .unwrap();
+    let incoming = Incoming::verify(
+        Some(&f.client),
+        TASK,
+        &outbound,
+        None,
+        None,
+        false,
+        Some(&f.seeded),
+    )
+    .unwrap();
+    let bytes = fs::read(incoming.clean_bundle.as_ref().unwrap()).unwrap();
+    let mut header = bytes
+        .split(|byte| *byte == b'\n')
+        .take_while(|line| !line.is_empty());
+    let prerequisite = format!("-{} ", f.seeded);
+    assert!(header.any(|line| line.starts_with(prerequisite.as_bytes())));
+    assert!(tip(&f.client, TRACK).unwrap().is_none());
+    incoming.publish(&f.client, TRACK, None).unwrap();
+    assert_eq!(
+        tip(&f.client, TRACK).unwrap().as_deref(),
+        Some(next.as_str())
+    );
+}
+
+#[test]
 fn rewritten_branches_do_not_replace_tracking_refs() {
     let f = Fixture::new();
     let host = f.seed();
@@ -267,7 +302,7 @@ fn rewritten_branches_do_not_replace_tracking_refs() {
         .send(&f.name, "laptop", "feature", Some(&f.seeded))
         .unwrap()
         .unwrap();
-    import(&f.client, TASK, TRACK, &bytes).unwrap();
+    import(&f.client, TASK, TRACK, &bytes, Some(&f.seeded)).unwrap();
 
     run(&task, &["reset", "--hard", &f.seeded]);
     commit(&task, "rewritten task");
@@ -293,7 +328,7 @@ fn rewritten_branches_do_not_replace_tracking_refs() {
         .unwrap()
         .unwrap();
     assert!(
-        import(&f.client, TASK, TRACK, &bytes)
+        import(&f.client, TASK, TRACK, &bytes, Some(&first_task))
             .unwrap_err()
             .to_string()
             .contains("diverged")

@@ -106,7 +106,8 @@ impl Server<'_> {
         let track = format!("{SOURCE_REFS}{}", source.branch);
         if let Some(dir) = existing {
             let previous = source_tip(&dir, &source)?;
-            let prepared = Incoming::verify(Some(&dir), &head, bytes, Some(&previous), None, true)?;
+            let prepared =
+                Incoming::verify(Some(&dir), &head, bytes, Some(&previous), None, true, None)?;
             return self
                 .projects
                 .update_native(name, self.machine, &source, |dir| {
@@ -117,7 +118,7 @@ impl Server<'_> {
                     prepared.publish(dir, &track, Some(&previous))
                 });
         }
-        let prepared = Incoming::verify(None, &head, bytes, None, Some(&source.seed), true)?;
+        let prepared = Incoming::verify(None, &head, bytes, None, Some(&source.seed), true, None)?;
         let checkout = self.projects.clone_dir(name);
         let parent = checkout.parent().context("missing project directory")?;
         fs::create_dir_all(parent)?;
@@ -303,7 +304,8 @@ async fn download_task(
     {
         let local = dir.to_owned();
         let head = format!("{HOST_TASKS}{topic}");
-        tokio::task::spawn_blocking(move || import(&local, &head, &track, &bytes)).await??;
+        tokio::task::spawn_blocking(move || import(&local, &head, &track, &bytes, have.as_deref()))
+            .await??;
     }
     Ok(())
 }
@@ -713,6 +715,7 @@ impl Incoming {
         previous: Option<&str>,
         seed: Option<&str>,
         source: bool,
+        prerequisite: Option<&str>,
     ) -> Result<Self> {
         ensure!(
             bytes.len() <= MAX_BUNDLE,
@@ -746,18 +749,36 @@ impl Incoming {
         // The incoming pack may carry objects unrelated to the advertised tip.
         // Never move it into the live repository. Regenerate a pack from the
         // verified commit graph, discarding everything outside the accepted range.
-        let clean_bundle = tmp.0.join("verified.bundle");
-        create_bundle(&view, &clean_bundle, head, &next, previous)?;
+        let mut repack_from = previous;
+        if repack_from.is_none()
+            && let (Some(dir), Some(base)) = (dir, prerequisite)
+            && is_commit(dir, base)?
+            && ancestor(&view, base, &next)?
+        {
+            // A newly tracked task may share years of history with the local
+            // base. Exclude only a verified local ancestor, never a tip that
+            // exists solely in the incoming pack.
+            repack_from = Some(base);
+        }
+        let clean_bundle = if repack_from == Some(next.as_str()) {
+            None
+        } else {
+            let clean_bundle = tmp.0.join("verified.bundle");
+            create_bundle(&view, &clean_bundle, head, &next, repack_from)?;
+            Some(clean_bundle)
+        };
         Ok(Self {
             _tmp: tmp,
             next,
-            clean_bundle: Some(clean_bundle),
+            clean_bundle,
         })
     }
 
     fn publish(&self, dir: &Path, track: &str, previous: Option<&str>) -> Result<()> {
         if let Some(bundle) = &self.clean_bundle {
             checkout_git(dir, |c| c.args(["bundle", "unbundle"]).arg(bundle))?;
+        }
+        if previous != Some(self.next.as_str()) {
             let zero = "0".repeat(self.next.len());
             git(dir, |c| {
                 c.args([
@@ -773,9 +794,17 @@ impl Incoming {
     }
 }
 
-fn import(dir: &Path, head: &str, track: &str, bytes: &[u8]) -> Result<String> {
+fn import(dir: &Path, head: &str, track: &str, bytes: &[u8], have: Option<&str>) -> Result<String> {
     let previous = tip(dir, track)?;
-    let prepared = Incoming::verify(Some(dir), head, bytes, previous.as_deref(), None, false)?;
+    let prepared = Incoming::verify(
+        Some(dir),
+        head,
+        bytes,
+        previous.as_deref(),
+        None,
+        false,
+        have,
+    )?;
     prepared.publish(dir, track, previous.as_deref())?;
     Ok(prepared.next)
 }

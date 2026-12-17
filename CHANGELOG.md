@@ -14,6 +14,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
 - Merge asynchronous desktop attachment picks into the latest draft and keep image drafts out of steering, where images cannot be delivered.
 - Preserve automatic continuation requests until a run is admitted, without letting stale requests consume newer ones.
+- Keep the first native Git task download incremental when the client already has its verified base.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

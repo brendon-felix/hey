@@ -7,7 +7,7 @@
 - [x] Isolate per-project tool rules and approvals, including for subagents, and refresh workspace instructions at run start.
 - [x] Use lossless MCP permission identities, deny impossible gateway routes, and reserve `builtin`.
 - [x] Preserve pending reconnect/restart work across startup failures; admit only the same pending wake.
-- [ ] Fix native-sync delta repacking for the first task download.
+- [x] Repack first native-sync task downloads against a verified local base without conflating it with the tracking ref.
 - [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
