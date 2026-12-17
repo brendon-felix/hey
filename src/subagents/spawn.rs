@@ -33,18 +33,21 @@ tool calls would do.
 - Put independent tasks in one call so they run in parallel. Give agents that edit files disjoint \
 sets of files.
 - Do not repeat work you delegated: coordinate, and combine what the agents report.
-- To follow up with an agent, pass its `agent` id and only the new message; it remembers its \
+- To follow up, call `resume_agent` with the returned ID and the new message. It remembers its \
 earlier work.
 
 You get only each agent's final reply, with its id.";
 
 /// The tool that starts subagents for a run, on the host, with the run's
 /// tools.
+#[derive(Clone)]
 pub struct Spawn {
     pub crew: Arc<Crew>,
     pub team: Arc<Team>,
     pub kit: Kit,
     pub permissions: Arc<Permissions>,
+    /// Workspace metadata already resolved by the parent run.
+    pub workspace: Option<String>,
     pub model: String,
     pub thinking: Option<Thinking>,
     /// What the agent chose for its subagents, which wins over the above and
@@ -77,7 +80,7 @@ pub struct TaskArgs {
     /// The id of an agent from an earlier call, to continue its conversation; leave it out
     /// to start a new agent. Null or blank also starts a new agent.
     #[serde(default, deserialize_with = "nonblank_agent")]
-    #[schemars(with = "Option<String>")]
+    #[schemars(skip)]
     pub agent: Option<String>,
     /// The kind of agent to start, one of those the tool's description lists; leave it out
     /// for a general one. A follow-up keeps its agent's kind.
@@ -129,6 +132,61 @@ impl Tool for Spawn {
             ));
         }
         Ok(join_all(args.agents.into_iter().map(|task| self.start(task))).await)
+    }
+}
+
+pub struct Resume(pub Spawn);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeArgs {
+    /// Exact ID from `spawn_agents` or `subagent_view`.
+    pub agent_id: String,
+    /// The new instruction or question; the agent has its original task.
+    pub message: String,
+}
+
+impl Tool for Resume {
+    const NAME: &'static str = super::RESUME;
+    type Args = ResumeArgs;
+    type Output = Report;
+    type Error = ToolExecutionError;
+
+    fn description(&self) -> String {
+        "Follow up with a subagent from this conversation. Use its ID and send only the new instruction or question.".into()
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        args_schema::<ResumeArgs>()
+    }
+
+    async fn call(
+        &self,
+        _context: &mut ToolContext,
+        args: ResumeArgs,
+    ) -> Result<Report, ToolExecutionError> {
+        let agent = AgentId(args.agent_id);
+        let info = self
+            .0
+            .team
+            .roster()
+            .into_iter()
+            .find(|member| member.agent == agent && !member.working)
+            .filter(|_| self.0.team.remembers(&agent))
+            .ok_or_else(|| {
+                ToolExecutionError::invalid_args(
+                    "No finished subagent with that ID; use `subagent_view` to list valid IDs.",
+                )
+            })?;
+        Ok(self
+            .0
+            .start(TaskArgs {
+                label: info.label,
+                message: args.message,
+                agent: Some(agent.0),
+                kind: None,
+            })
+            .await)
     }
 }
 
@@ -221,6 +279,7 @@ impl Spawn {
                 label,
                 message: &message,
                 permissions: &self.permissions,
+                workspace: self.workspace.as_deref(),
                 model: &model,
                 thinking,
                 kind,
@@ -356,6 +415,18 @@ mod tests {
         assert!(args.agents[..4].iter().all(|task| task.agent.is_none()));
         assert_eq!(args.agents[2].kind.as_deref(), Some("reviewer"));
         assert_eq!(args.agents[4].agent.as_deref(), Some("agent-1"));
+    }
+
+    #[test]
+    fn launch_and_resume_have_separate_model_schemas() {
+        let spawn = args_schema::<SpawnArgs>();
+        let resume = args_schema::<ResumeArgs>();
+        assert!(!spawn.to_string().contains("\"agent\":"));
+        assert_eq!(resume["properties"]["agent_id"]["type"], "string");
+        assert!(
+            serde_json::from_value::<ResumeArgs>(serde_json::json!({"message":"follow up"}))
+                .is_err()
+        );
     }
 
     #[test]

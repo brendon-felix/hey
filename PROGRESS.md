@@ -7,7 +7,8 @@
 - [x] Isolate per-project tool rules and approvals, including for subagents, and refresh workspace instructions at run start.
 - [x] Use lossless MCP permission identities, deny impossible gateway routes, and reserve `builtin`.
 - [ ] Check wake admission and native-sync delta failure cases from the audit.
-- [ ] Separate subagent launch and resume, pass scoped workspace/artifact context, and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
+- [x] Separate the model-facing launch and resume schemas; pass resolved project metadata to subagents.
+- [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [ ] Prevent repeated no-progress calls and make multi-image inspection work without rereads. Fix desktop draft and steer behavior. Add page-addressable PDF artifacts and capability-aware media presentation.
 - [ ] Add transactional batch file operations, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.

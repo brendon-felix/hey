@@ -55,7 +55,10 @@ impl Conf {
             Some(previous) if previous.toolbox_key == toolbox_key => previous.toolbox.clone(),
             _ => Arc::new(Toolbox::new(config)?),
         };
-        let spawn = config.subagents.enabled.then_some(subagents::TOOL);
+        let subagent_tools = config
+            .subagents
+            .enabled
+            .then_some([subagents::TOOL, subagents::RESUME]);
         let memory_tool = config.memory.enabled.then_some(memory::TOOL);
         let host_only = [
             skills::TOOL,
@@ -68,7 +71,7 @@ impl Conf {
         ]
         .into_iter()
         .chain(control::names())
-        .chain(spawn)
+        .chain(subagent_tools.into_iter().flatten())
         .chain(memory_tool);
         let host_only = host_only.map(|name| (name, &Origin::Builtin));
         let permissions = Permissions::resolve(

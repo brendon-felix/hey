@@ -36,6 +36,7 @@ const DIRECT: &[&str] = &[
     "ask_user",
     crate::projects::TOOL,
     crate::subagents::TOOL,
+    crate::subagents::RESUME,
 ];
 
 pub fn tools(

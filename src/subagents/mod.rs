@@ -31,12 +31,13 @@ use crate::sessions::SessionId;
 use crate::skills;
 
 pub use kinds::{Kind, Kinds, find as kinds};
-pub use spawn::Spawn;
 #[cfg(test)]
 pub(crate) use spawn::SpawnArgs;
+pub use spawn::{Resume, Spawn};
 
 /// The name the model calls the tool that starts subagents by.
 pub const TOOL: &str = "spawn_agents";
+pub const RESUME: &str = "resume_agent";
 
 const PROMPT: &str = "You are a subagent of hey, working on one task that the main agent \
 delegated to you. You cannot see its conversation or ask the user anything: the task is all you \
@@ -124,6 +125,7 @@ pub struct Turn<'a> {
     pub message: &'a str,
     /// Use the parent run's permissions, not those of an earlier workspace.
     pub permissions: &'a Arc<Permissions>,
+    pub workspace: Option<&'a str>,
     pub model: &'a str,
     pub thinking: Option<Thinking>,
     /// The kind of agent, whose prompt, tools, model and thinking it has.
@@ -257,6 +259,10 @@ impl Crew {
         .preamble(prompt)
         .append_preamble(&environment(&cwd, &kit.host, client))
         .append_preamble(GUIDANCE);
+        let builder = match turn.workspace {
+            Some(workspace) => builder.append_preamble(workspace),
+            None => builder,
+        };
         let builder = match agent::spill_dir() {
             Some(dir) => builder.append_preamble(&format!(
                 "\nTool output too long to give you whole is kept whole in {}.",

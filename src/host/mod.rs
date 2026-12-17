@@ -1499,14 +1499,20 @@ impl Host {
                 surface: request.surface,
             }));
         }
+        let workspace = current
+            .as_ref()
+            .and_then(|(name, machine)| self.projects.note(name, &self.name, machine));
         if conf.subagents {
-            tools.push(dynamic(self.spawn(
+            let spawn = self.spawn(
                 id,
                 thread,
                 request,
                 kit,
                 permissions.clone(),
-            )));
+                workspace.clone(),
+            );
+            tools.push(dynamic(subagents::Resume(spawn.clone())));
+            tools.push(dynamic(spawn));
         }
         if let Some(memory) = &conf.memory {
             tools.push(dynamic(memory::Recall {
@@ -1522,11 +1528,8 @@ impl Host {
             .preamble(system_prompt)
             .append_preamble(crate::stock::GUIDANCE)
             .append_preamble(&setting.render());
-        let builder = match &current {
-            Some((name, machine)) => match self.projects.note(name, &self.name, machine) {
-                Some(note) => builder.append_preamble(&note),
-                None => builder,
-            },
+        let builder = match &workspace {
+            Some(note) => builder.append_preamble(note),
             None => builder,
         };
         let builder = match skills.catalog() {
@@ -1618,12 +1621,14 @@ impl Host {
         request: &RunRequest,
         kit: Kit,
         permissions: Arc<Permissions>,
+        workspace: Option<String>,
     ) -> Spawn {
         Spawn {
             crew: self.crew.clone(),
             team: self.crew.team(id),
             kit,
             permissions,
+            workspace,
             model: self
                 .conf()
                 .subagent_model
