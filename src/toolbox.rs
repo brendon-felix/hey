@@ -25,6 +25,7 @@ use crate::agent;
 use crate::config::{self, Config};
 use crate::lenient;
 use crate::mcp::{self, deferred, deferred::Deferred};
+use crate::pdf::ReadPdf;
 use crate::permissions::{Later, Origin, Permission, Permissions};
 use crate::processes::{ProcessKill, ProcessList, ProcessOutput, SpawnProcess};
 use crate::protocol::ServerReport;
@@ -35,9 +36,10 @@ use crate::web::{Download, Web};
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
-pub const BUILTIN: [&str; 16] = [
+pub const BUILTIN: [&str; 17] = [
     Read::NAME,
     ReadMany::NAME,
+    ReadPdf::NAME,
     List::NAME,
     Search::NAME,
     Write::NAME,
@@ -411,6 +413,11 @@ impl Toolbox {
                 confine,
                 seen: seen.clone(),
             })),
+            dynamic(ReadPdf {
+                workspace: workspace.clone(),
+                base: base.clone(),
+                confine,
+            }),
             dynamic(List {
                 workspace: workspace.clone(),
                 base: base.clone(),
@@ -529,7 +536,7 @@ pub const ALIAS: &str = "bash";
 pub fn canonical(name: &str) -> &str {
     match name {
         ALIAS => Shell::NAME,
-        ReadMany::NAME => Read::NAME,
+        ReadMany::NAME | ReadPdf::NAME => Read::NAME,
         _ => name,
     }
 }

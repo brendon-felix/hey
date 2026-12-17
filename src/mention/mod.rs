@@ -221,6 +221,15 @@ impl Item {
                     _ => bail!("not an image"),
                 }
             }
+            Self::File(path)
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) =>
+            {
+                bail!(
+                    "PDF files are not inline attachments yet; use `read_pdf` on the machine that has this file"
+                )
+            }
             Self::File(path) => {
                 let size = std::fs::metadata(path)?.len();
                 if size > rig_tools::MAX_BYTES as u64 {

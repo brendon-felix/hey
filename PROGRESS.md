@@ -12,7 +12,8 @@
 - [ ] Pass selected artifact references to subagents and add durable task results plus optional join handles. Verify on a real model once the new host is deployed deliberately.
 - [x] Guard against repeated unchanged reads and deterministic failures; deduplicate inline images, keep more distinct images within the byte cap, and remove reread-loop advice.
 - [x] Fix desktop attachment draft races and prevent lossy image steering; unit, build, and Chromium regression tests passed.
-- [ ] Add multi-image comparison via artifact handles, page-addressable PDF artifacts, and capability-aware media presentation.
+- [x] Add bounded page-by-page text extraction for existing local PDFs via `read_pdf` and Poppler.
+- [ ] Add multi-image comparison via artifact handles, inline PDF upload and rendering/OCR, and capability-aware media presentation.
 - [x] Add bounded `read_many` using the single-file read policy and checking all requested directories.
 - [ ] Add transactional batch moves, explicit write modes, and stale-edit recovery. Expose typed deferred calls; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [ ] Keep skill activation and version/source identity across compaction, and resolve bundled resources on the owning machine. Shortlist large catalogs with a full-catalog fallback.

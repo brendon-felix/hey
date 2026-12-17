@@ -377,7 +377,12 @@ fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
     let args = crate::lenient::normalize(tool, args);
     let field = |key| args.get(key).and_then(Value::as_str);
     let paths = match tool {
-        Read::NAME | Write::NAME | Edit::NAME | Delete::NAME | crate::web::Download::NAME => {
+        Read::NAME
+        | Write::NAME
+        | Edit::NAME
+        | Delete::NAME
+        | crate::web::Download::NAME
+        | crate::pdf::ReadPdf::NAME => {
             vec![field("path")]
         }
         List::NAME | Search::NAME => vec![field("path").or(Some("."))],

@@ -36,6 +36,7 @@ mod naming;
 mod notes;
 mod notify;
 mod notify_tool;
+mod pdf;
 mod permissions;
 mod preamble;
 mod processes;

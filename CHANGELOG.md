@@ -16,6 +16,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Preserve automatic continuation requests until a run is admitted, without letting stale requests consume newer ones.
 - Keep the first native Git task download incremental when the client already has its verified base.
 - Read excerpts from up to eight files in one call with `read_many`, using the same permission and directory checks as `read`.
+- Extract bounded, page-labeled text from local PDFs with `read_pdf` and Poppler on the machine that has the file.
 - Find original image URLs with `image_search` and save images or other files with `download` on the host or a connected client.
 
 - Keep queued replies and pending steering on the host, visible across updated terminal and Android clients, and drain work before live upgrades.

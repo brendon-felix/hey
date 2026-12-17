@@ -68,6 +68,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
 const PLANNING: &[&str] = &[
     "read",
     "read_many",
+    "read_pdf",
     "list",
     "search",
     "process_output",
