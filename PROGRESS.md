@@ -20,7 +20,7 @@
 - [ ] Add explicit write modes and stale-edit recovery. Activate typed deferred tools; dispatch and gate on the actual tool. Add structured outcome codes and continuations for large outputs.
 - [x] Keep activated skill identities (owner, source, directory, and SKILL.md digest) across saved compactions. Resolve bundles on their owner without bypassing file approvals. Large catalogs use a prompt-ranked shortlist with paginated full discovery. Regressions cover repeated compaction, client exclusions, wrong-owner and stale-version rejection, and the full fallback.
 - [x] Preserve memory provenance and continue learning with bounded fallback when embeddings are unavailable.
-- [ ] Scope retrieval to user/project/task and index prior decisions and excerpts instead of requiring raw log searches.
+- [x] Scope recall to the host user's personal memory, the current Git project's explicit decisions, and the task's user excerpts/decisions. Use source-labeled, bounded history that survives compaction without searching raw logs; invalidate it when the source is edited, rewound, or removed.
 - [ ] Split stable policy, workspace, and turn context; move rendering and enforceable policy out of prompts. Budget images, bytes, and tokens; benchmark cache, latency, success, and no-progress rates across adapters and recorded workflows.
 
 **Verify:** `cargo fmt --check`, `cargo build --locked`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and client-specific checks when changing client behavior.

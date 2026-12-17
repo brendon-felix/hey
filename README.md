@@ -896,16 +896,32 @@ runs.
 
 ## Memory
 
-`hey` remembers lasting facts about you, such as your name, background, preferences, machines and
-projects, across conversations. It keeps only what stays true and useful in many conversations, not
-hey's own configuration, the state of your machines or code, or the task at hand:
+The model calls `recall_memory` when it needs earlier context. Nothing is put into its prompt
+by default. The tool can search all visible memory or select one scope:
 
-- **Learning**: after each answer, the model reads the exchange and decides what is worth keeping
-  and which saved memories it shows to be outdated. This takes one extra model call, made in the
-  background so the prompt returns at once; a one-off `hey question` waits for it before exiting.
-- **Recall**: memories are not put in the prompt. The model calls the `recall_memory` tool when a
-  request may depend on who you are, and gets the memories closest in meaning to its query (up to
-  `recall`), found with a vector search over their embeddings.
+- **User**: lasting personal facts, preferences, machines, and projects that are useful across
+  conversations. Add or edit these with `/memories`, or start a prompt with `User memory: <note>`.
+  Only that first line is sent to the background learner, which can add or revise personal facts.
+  Ordinary task prompts are never promoted to the personal list. Existing personal memories stay
+  as they are until edited or forgotten.
+- **Project**: start a prompt with `Project decision: <decision>` to make the decision searchable
+  across conversations in the current Git workspace. Checkouts with the same unambiguous network
+  remote share decisions; other checkouts are scoped by machine and repository location. If no
+  workspace is known (for example, in a remote conversation started without project metadata),
+  the decision stays in the task.
+- **Task**: short excerpts of earlier user prompts in the current conversation and workspace.
+  Start a prompt with `Task decision: <decision>` to label it as a decision without sharing it
+  with other conversations. A marker applies only to the text on its first line.
+
+Project and task results are keyword matches, labeled with the original thread and run. The
+index takes short quotes from newly answered user prompts, not assistant text, tool results,
+attachments, or steering. The bounded index (`memory-history-v1.json` in the sessions directory)
+is local to the host and is not backfilled from old transcripts. Compaction leaves it intact.
+Rewinding, reopening a saved prompt for editing, or deleting a thread invalidates that thread's
+index entries. The index is a search aid, not a way to archive decisions permanently. Like the
+rest of the host, it has one user identity; all clients with the shared token act as that user.
+
+Personal memories closest in meaning to the query are found by vector search (up to `recall`).
 
 Embeddings come from a local [Ollama embedding model](https://ollama.com/search?c=embedding),
 `qwen3-embedding:0.6b` by default (`ollama pull qwen3-embedding:0.6b`), on the daemon

@@ -10,7 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Keep project tool rules and approvals scoped to their workspace, and refresh workspace instructions when a conversation resumes.
 - Keep MCP permissions under the original server and tool identity; reject the reserved server name `builtin` and impossible gateway routes.
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
-- Learn personal memories only from user-authored text and keep learning from a bounded recent view when embeddings fail.
+- Recall indexed, source-labeled decisions and user excerpts within the current project or task. Require an explicit note to learn personal memory; learning still uses a bounded recent view when embeddings fail.
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
 - Merge asynchronous desktop attachment picks into the latest draft and keep image drafts out of steering, where images cannot be delivered.
 - Preserve automatic continuation requests until a run is admitted, without letting stale requests consume newer ones.

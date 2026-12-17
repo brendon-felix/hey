@@ -102,6 +102,7 @@ pub struct Host {
     config_file: Option<PathBuf>,
     config_read: Mutex<Option<SystemTime>>,
     sessions: Sessions,
+    memory_history: Arc<memory::Index>,
     /// What clients synced, for agents to go on with while they are away.
     sync: crate::sync::Store,
     projects: Arc<crate::projects::Projects>,
@@ -164,6 +165,12 @@ fn status(run: Option<&Run>, mark: &Mark) -> ThreadStatus {
     }
 }
 
+struct CurrentProject {
+    name: String,
+    machine: String,
+    memory: Option<memory::ProjectScope>,
+}
+
 /// What a run answering a request works with, besides its agent.
 struct Answering {
     model: Model,
@@ -171,6 +178,7 @@ struct Answering {
     skills: Found,
     live: Arc<compaction::Live>,
     user_started: bool,
+    memory_scope: Option<memory::Scope>,
 }
 
 /// What `work` came to, unless `run` was stopped first.
@@ -228,6 +236,7 @@ impl Host {
             conf: RwLock::new(Arc::new(conf)),
             config_read: Mutex::new(config_stamp(config.file.as_deref())),
             config_file: config.file.clone(),
+            memory_history: Arc::new(memory::Index::new(sessions.clone())),
             sessions,
             sync: crate::sync::Store::new(config.sync.dir()?),
             projects: {
@@ -287,6 +296,11 @@ impl Host {
                 || self.has_outbox_items(id)
         })?;
         if counts.archived != 0 || !counts.trashed.is_empty() {
+            if !counts.trashed.is_empty()
+                && let Err(error) = self.memory_history.forget(&counts.trashed)
+            {
+                tracing::warn!(%error, "cannot prune trashed conversations from memory history");
+            }
             for id in &counts.trashed {
                 threads.remove(id);
             }
@@ -559,6 +573,16 @@ impl Host {
         if threads.get(id).is_some_and(|thread| thread.run.is_some()) {
             return Err(ThreadError::Busy);
         }
+        let held = self
+            .sessions
+            .messages(id)
+            .map_err(ThreadError::Other)?
+            .len();
+        if keep < held {
+            self.memory_history
+                .forget(std::slice::from_ref(id))
+                .map_err(ThreadError::Other)?;
+        }
         self.sessions.rewind(id, keep).map_err(ThreadError::Other)?;
         self.publish(&threads);
         Ok(())
@@ -617,6 +641,7 @@ impl Host {
                         reason: "The latest message already has a saved response.".into(),
                     });
                 }
+                self.memory_history.forget(std::slice::from_ref(id))?;
                 self.sessions.rewind(id, at)?;
                 if let Some(thread) = threads.get_mut(id) {
                     thread.context = None;
@@ -690,6 +715,9 @@ impl Host {
         if threads.get(id).is_some_and(|thread| thread.run.is_some()) || self.has_outbox_items(id) {
             return Err(ThreadError::Busy);
         }
+        self.memory_history
+            .forget(std::slice::from_ref(id))
+            .map_err(ThreadError::Other)?;
         threads.remove(id);
         if let Some(checkpoints) = &self.conf().checkpoints {
             checkpoints.forget(id);
@@ -931,14 +959,27 @@ impl Host {
                     basis.state,
                     thread.context,
                 );
+                let current = self.current_project(&request);
+                let memory_scope = conf.memory.as_ref().map(|_| memory::Scope {
+                    task: id.clone(),
+                    project: current.as_ref().and_then(|project| project.memory.clone()),
+                });
                 let answering = Answering {
                     model,
                     request,
                     skills: self.skills(),
                     live: Arc::new(live),
                     user_started: origin == ThreadOrigin::User,
+                    memory_scope,
                 };
-                let agent = self.agent(&id, thread, &run, &answering, Arc::downgrade(self));
+                let agent = self.agent(
+                    &id,
+                    thread,
+                    &run,
+                    &answering,
+                    Arc::downgrade(self),
+                    current.as_ref(),
+                );
                 self.clone()
                     .drive(id, run.clone(), agent, answering)
                     .boxed()
@@ -1341,6 +1382,32 @@ impl Host {
         }
     }
 
+    fn current_project(&self, request: &RunRequest) -> Option<CurrentProject> {
+        let remote = request
+            .client
+            .as_ref()
+            .and_then(|client| Some((&client.lent.as_ref()?.machine, client.project.as_ref()?)));
+        let local;
+        let (machine, info) = if let Some(remote) = remote {
+            remote
+        } else if !matches!(self.hosting, Hosting::Served { .. }) {
+            local = crate::projects::detect(&agent::working_directory())?;
+            (&self.name, &local)
+        } else {
+            return None;
+        };
+        let name = self
+            .projects
+            .observe(machine, info)
+            .inspect_err(|error| tracing::warn!(%error, "cannot register project"))
+            .ok()?;
+        Some(CurrentProject {
+            name,
+            machine: machine.clone(),
+            memory: memory::ProjectScope::from_workspace(machine, info),
+        })
+    }
+
     fn agent(
         &self,
         id: &SessionId,
@@ -1348,6 +1415,7 @@ impl Host {
         run: &Arc<Run>,
         answering: &Answering,
         this: std::sync::Weak<Host>,
+        current: Option<&CurrentProject>,
     ) -> Agent {
         let Answering {
             model,
@@ -1405,24 +1473,8 @@ impl Host {
             turn: self.turn(id),
         };
         let kit_turn = kit.turn.clone();
-        let remote_client = request
-            .client
-            .as_ref()
-            .and_then(|client| Some((&client.lent.as_ref()?.machine, client.project.as_ref()?)));
-        let current = if let Some((machine, info)) = remote_client {
-            self.projects
-                .observe(machine, info)
-                .ok()
-                .map(|name| (name, machine.clone()))
-        } else if !matches!(self.hosting, Hosting::Served { .. }) {
-            self.local_project(&agent::working_directory())
-                .map(|name| (name, self.name.clone()))
-        } else {
-            None
-        };
         let permissions = current
-            .as_ref()
-            .and_then(|(name, _)| Some((name, self.projects.get(name)?)))
+            .and_then(|current| Some((&current.name, self.projects.get(&current.name)?)))
             .map_or_else(
                 || thread.permissions.clone(),
                 |(name, project)| Arc::new(thread.permissions.for_project(name, project.tools)),
@@ -1492,7 +1544,7 @@ impl Host {
                     .client
                     .as_ref()
                     .and_then(|client| client.project.clone()),
-                current: current.as_ref().map(|(name, _)| name.clone()),
+                current: current.map(|project| project.name.clone()),
             }),
         ]);
         if let Some(client) = request
@@ -1514,9 +1566,10 @@ impl Host {
                 surface: request.surface,
             }));
         }
-        let workspace = current
-            .as_ref()
-            .and_then(|(name, machine)| self.projects.note(name, &self.name, machine));
+        let workspace = current.and_then(|project| {
+            self.projects
+                .note(&project.name, &self.name, &project.machine)
+        });
         if conf.subagents {
             let spawn = self.spawn(
                 id,
@@ -1529,9 +1582,11 @@ impl Host {
             tools.push(dynamic(subagents::Resume(spawn.clone())));
             tools.push(dynamic(spawn));
         }
-        if let Some(memory) = &conf.memory {
+        if let (Some(memory), Some(scope)) = (&conf.memory, &answering.memory_scope) {
             tools.push(dynamic(memory::Recall {
                 memory: memory.clone(),
+                history: self.memory_history.clone(),
+                scope: scope.clone(),
             }));
         }
         let routed_skills = routes.routable(skills::TOOL);
@@ -1686,6 +1741,7 @@ impl Host {
             skills,
             live,
             user_started,
+            memory_scope,
         } = answering;
         let notes = self.lock().get(&id).map(|thread| thread.notes.clone());
         let restart = request
@@ -1710,11 +1766,17 @@ impl Host {
             self.wakes.set(&id, restart);
         }
         let answered = matches!(ending, Ending::Answered);
-        // Read before a summary takes the place of what the answer said.
-        let exchange = (answered && user_started && self.conf().memory.is_some()).then(|| {
-            let messages = self.sessions.messages(&id)?;
-            anyhow::Ok(messages.get(run.history()..).unwrap_or_default().to_vec())
-        });
+        // Index only the original user prompt of a saved answer, before
+        // releasing the run so a rewind/delete cannot race this write.
+        let memory_scope = memory_scope.filter(|_| answered && user_started);
+        if let Some(scope) = &memory_scope
+            && let Err(error) = self.memory_history.record(scope, run.id(), run.prompt())
+        {
+            tracing::warn!(thread = id.as_str(), %error, "cannot index memory history");
+            run.emit(Event::Notice {
+                text: "Could not index this prompt for memory recall.".into(),
+            });
+        }
         let mut context = live.context();
         if let Some(applied) = live.applied()
             && !self.save_summary(&id, &run, &applied)
@@ -1738,8 +1800,9 @@ impl Host {
             }
         }
         self.end(&id, &run, ending, context);
-        if let Some(exchange) = exchange
-            && let Err(error) = async { self.learn(&exchange?, &model).await }.await
+        if memory_scope.is_some()
+            && let Some(note) = memory::personal_note(run.prompt())
+            && let Err(error) = self.learn(note, &model).await
         {
             tracing::warn!(
                 thread = id.as_str(),
@@ -2279,12 +2342,12 @@ impl Host {
         None
     }
 
-    /// Learns from what a run said: the `exchange` its answer added. Typed
+    /// Learns from a note explicitly marked for personal memory. Typed
     /// extraction forces a tool call, which some providers (such as GitHub
     /// Copilot, for some models) reject outright; when the model tried
     /// first fails this way, retries once against this host's default
     /// model, which is expected to support it.
-    async fn learn(&self, exchange: &[Message], model: &Model) -> Result<()> {
+    async fn learn(&self, note: &str, model: &Model) -> Result<()> {
         let conf = self.conf();
         let Some(memory) = &conf.memory else {
             return Ok(());
@@ -2294,7 +2357,7 @@ impl Host {
             .map(|reference| Model::connect(reference, &conf.providers))
             .transpose()?;
         let primary = configured.as_ref().unwrap_or(model);
-        match memory.learn(primary, exchange).await {
+        match memory.learn(primary, note).await {
             Ok(()) => Ok(()),
             Err(error) if primary.reference() != conf.defaults.model => {
                 tracing::warn!(
@@ -2303,7 +2366,7 @@ impl Host {
                     "memory not updated with this model; falling back to the default model"
                 );
                 let fallback = Model::connect(&conf.defaults.model, &conf.providers)?;
-                memory.learn(&fallback, exchange).await
+                memory.learn(&fallback, note).await
             }
             Err(error) => Err(error),
         }

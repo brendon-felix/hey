@@ -169,9 +169,10 @@ impl Setting<'_> {
     fn memories_line(&self) -> String {
         match self.memories {
             Some(file) => format!(
-                "Memories of the user are not in this prompt: call `recall_memory` when a request \
-                 may depend on who they are or how they like things done. They are kept in {}, a \
-                 Markdown list you may edit when asked, with their embeddings in {}.",
+                "Memory is not in this prompt: call `recall_memory` when a request depends on \
+                 personal preferences, prior project decisions, or earlier task context. Use the \
+                 scoped index before searching conversation logs. Personal memories are kept in {}, \
+                 a Markdown list you may edit when asked, with their embeddings in {}.",
                 file.display(),
                 file.with_extension("vectors.json").display()
             ),
