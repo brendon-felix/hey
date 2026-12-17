@@ -328,6 +328,19 @@ mod tests {
     }
 
     #[test]
+    fn activated_mcp_aliases_keep_output_continuations() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = ResultLimit::new(4, Some(Spill(dir.path().into())));
+        let alias = crate::mcp::model_name("fixture", "large_result_98bdb71b");
+        let output = limits
+            .present(&alias, &ToolResult::success(ToolOutput::text("123456")))
+            .unwrap();
+        let page = metadata(&output);
+        assert_eq!(page["code"], "output_truncated");
+        assert_eq!(page["continuation"]["offset"], 4);
+    }
+
+    #[test]
     fn pages_reconstruct_large_utf8_output_including_long_lines() {
         let dir = tempfile::tempdir().unwrap();
         let limit = ResultLimit::new(5, Some(Spill(dir.path().into())));

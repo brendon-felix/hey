@@ -92,7 +92,15 @@ impl Load {
         Ok(path)
     }
 
-    fn load(&self, args: LoadArgs, machine: &str) -> Result<String, ToolExecutionError> {
+    fn load(&self, mut args: LoadArgs, machine: &str) -> Result<String, ToolExecutionError> {
+        // Some strict adapters send neutral values for unused optional fields.
+        // A nonempty resource still requires the complete pinned identity.
+        args.name = args.name.filter(|name| !name.trim().is_empty());
+        args.offset = args.offset.filter(|offset| *offset != 0);
+        args.version = args.version.filter(|value| !value.trim().is_empty());
+        args.directory = args.directory.filter(|path| !path.as_os_str().is_empty());
+        args.owner = args.owner.filter(|value| !value.trim().is_empty());
+        args.resource = args.resource.filter(|path| !path.as_os_str().is_empty());
         let available = || {
             self.skills
                 .iter()
@@ -282,6 +290,13 @@ mod tests {
                 .contains("Do the work.")
         );
         assert!(call(&loader, json!({"name":"fixture-54"}), "desk").is_err());
+        let strict = json!({"name":"fixture-53", "offset":0, "version":"",
+            "directory":"", "owner":"", "resource":""});
+        assert!(
+            call(&loader, strict, "desk")
+                .unwrap()
+                .contains("Do the work.")
+        );
     }
 
     #[test]

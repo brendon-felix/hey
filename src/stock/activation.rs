@@ -159,7 +159,9 @@ impl Activation {
             if self.permissions.planning() && !plans_with(tool) {
                 return None;
             }
-            if matches!(target, Target::Host) && self.permissions.get(tool) == Permission::Deny {
+            if matches!(target, Target::Host)
+                && self.permissions.get(crate::toolbox::canonical(tool)) == Permission::Deny
+            {
                 return None;
             }
             (registered, None)
