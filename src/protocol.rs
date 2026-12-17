@@ -280,7 +280,7 @@ pub const MACHINE_HEADER: &str = "x-hey-machine";
 pub const PROTOCOL_HEADER: &str = "x-hey-protocol";
 
 /// The protocol this build speaks; see [`PROTOCOL_HEADER`].
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Whether a peer announcing `header` speaks this build's protocol. A
 /// missing header is accepted; an unreadable or different one is not.
@@ -295,9 +295,9 @@ mod protocol_tests {
     #[test]
     fn versions_must_match_unless_unannounced() {
         assert!(speaks_protocol(None));
-        assert!(speaks_protocol(Some("1")));
-        assert!(speaks_protocol(Some(" 1 ")));
-        assert!(!speaks_protocol(Some("2")));
+        assert!(speaks_protocol(Some("2")));
+        assert!(speaks_protocol(Some(" 2 ")));
+        assert!(!speaks_protocol(Some("1")));
         assert!(!speaks_protocol(Some("one")));
         assert!(!speaks_protocol(Some("")));
     }
@@ -552,6 +552,11 @@ pub enum Attachment {
         media_type: Option<rig_core::message::ImageMediaType>,
         data: String,
     },
+    /// An uploaded PDF, in base64, for inspection by artifact handle.
+    Pdf {
+        path: String,
+        data: String,
+    },
     Directory {
         path: String,
         /// Paths under it that git would not ignore, each directory's
@@ -573,7 +578,9 @@ impl Attachment {
     /// How clients show it: its path, a directory's ending in `/`.
     pub fn name(&self) -> String {
         match self {
-            Attachment::File { path, .. } | Attachment::Image { path, .. } => path.clone(),
+            Attachment::File { path, .. }
+            | Attachment::Image { path, .. }
+            | Attachment::Pdf { path, .. } => path.clone(),
             Attachment::Directory { path, .. } if path.ends_with('/') => path.clone(),
             Attachment::Directory { path, .. } => format!("{path}/"),
             Attachment::Skill { name, .. } => format!("skill:{name}"),

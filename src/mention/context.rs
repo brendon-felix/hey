@@ -26,6 +26,7 @@ pub struct Context {
     /// Images, which follow the text as images.
     images: Vec<UserContent>,
     media: Option<crate::media::Artifacts>,
+    pdf_attached: bool,
 }
 
 impl Context {
@@ -58,6 +59,22 @@ impl Context {
                     ));
                 }
                 self.images.push(content);
+            }
+            Attachment::Pdf { path, data } => {
+                self.pdf_attached = true;
+                if let Some(store) = &self.media {
+                    let description = match store.pdf(data, path) {
+                        Ok(entry) => format!(
+                            "{} — use `inspect_pdf` with this handle for selectable text, a rendered page, or OCR.",
+                            entry.label()
+                        ),
+                        Err(error) => format!("PDF attachment unavailable: {}", error.message()),
+                    };
+                    // The generated files section also lets clients recover the
+                    // attachment's name in saved history without the PDF bytes.
+                    let path = path.replace(['\n', '\r'], " ");
+                    self.files.push(code_block(&path, &description));
+                }
             }
             Attachment::Directory {
                 path,
@@ -94,9 +111,9 @@ impl Context {
         Message::User { content }
     }
 
-    /// Whether images were attached, which [`Self::text`] leaves out.
-    pub fn has_images(&self) -> bool {
-        !self.images.is_empty()
+    /// Whether this message requires a binary attachment, not just text.
+    pub fn has_media(&self) -> bool {
+        !self.images.is_empty() || self.pdf_attached
     }
 
     /// What was attached, as the part of a message that follows the prompt;
@@ -171,7 +188,7 @@ mod tests {
             media_type: Some(rig_core::message::ImageMediaType::PNG),
             data: "iVBORw0KGgo=".into(),
         });
-        assert!(context.has_images());
+        assert!(context.has_media());
         let Message::User { content } = context.message("look") else {
             unreachable!()
         };

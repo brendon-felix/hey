@@ -519,13 +519,23 @@ fn content(blocks: Vec<ContentBlock>) -> (String, Vec<Attachment>) {
             },
             ContentBlock::Resource(resource) => {
                 use agent_client_protocol::v1::schema::EmbeddedResourceResource as Resource;
-                if let Resource::TextResourceContents(file) = resource.resource {
-                    let name =
-                        path(&file.uri).map_or(file.uri.clone(), |path| path.display().to_string());
-                    attachments.push(Attachment::File {
-                        path: name,
+                let name = |uri: &str| {
+                    path(uri).map_or_else(|| uri.to_owned(), |path| path.display().to_string())
+                };
+                match resource.resource {
+                    Resource::TextResourceContents(file) => attachments.push(Attachment::File {
+                        path: name(&file.uri),
                         text: file.text,
-                    });
+                    }),
+                    Resource::BlobResourceContents(file)
+                        if file.mime_type.as_deref() == Some("application/pdf") =>
+                    {
+                        attachments.push(Attachment::Pdf {
+                            path: name(&file.uri),
+                            data: file.blob,
+                        });
+                    }
+                    _ => {}
                 }
             }
             ContentBlock::Image(ImageContent {

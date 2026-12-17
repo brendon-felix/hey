@@ -227,9 +227,23 @@ impl Item {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) =>
             {
-                bail!(
-                    "PDF files are not inline attachments yet; use `read_pdf` on the machine that has this file"
-                )
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                use std::io::Read as _;
+
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)?
+                    .take((crate::pdf_media::MAX_UPLOAD + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > crate::pdf_media::MAX_UPLOAD {
+                    bail!("PDF exceeds 512 KiB; use `read_pdf` on the machine that has it");
+                }
+                if !crate::pdf::is_pdf(&bytes) {
+                    bail!("file does not have a PDF header");
+                }
+                Ok(Attachment::Pdf {
+                    path: absolute(path)?,
+                    data: STANDARD.encode(bytes),
+                })
             }
             Self::File(path) => {
                 let size = std::fs::metadata(path)?.len();

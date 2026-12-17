@@ -465,7 +465,7 @@ function App() {
     const id = selected;
     const itemId = queueId();
     if (kind === 'steer') {
-      if (!canSteer(pending.files)) throw new Error('Images can’t steer a running reply. Queue or send the draft as a follow-up instead.');
+      if (!canSteer(pending.files)) throw new Error('Images and PDFs can’t steer a running reply. Queue or send the draft as a follow-up instead.');
       const run = view?.run?.id;
       if (!run) throw new Error('Wait for the connection to catch up with the current run.');
       const message = { prompt, attachments: pending.files };
@@ -606,7 +606,7 @@ function App() {
     if (shortcut) { void attempt(() => pushQueue(workspace.queueSupported === true ? 'follow_up' : 'steer', prompt)); return; }
     if (event) showMenu(event, [
       { label: 'Queue after this reply', icon: <Layers3 />, disabled: workspace.queueSupported !== true, run: () => void attempt(() => pushQueue('follow_up', prompt)) },
-      { label: canSteer(draft.files) ? 'Steer this reply' : 'Steering unavailable with images', icon: <ArrowUpRight />, disabled: !view?.run?.id || !canSteer(draft.files), run: () => void attempt(() => pushQueue('steer', prompt)) },
+      { label: canSteer(draft.files) ? 'Steer this reply' : 'Steering unavailable with images or PDFs', icon: <ArrowUpRight />, disabled: !view?.run?.id || !canSteer(draft.files), run: () => void attempt(() => pushQueue('steer', prompt)) },
       { label: 'Interrupt and send', icon: <CornerDownLeft />, disabled: !!outbox?.items.length || !!outbox?.paused, run: () => void attempt(() => stop(true)) },
       { label: 'Stop without sending', icon: <X />, run: () => void attempt(() => stop(false)) },
     ]);

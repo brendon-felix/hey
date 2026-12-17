@@ -58,13 +58,7 @@ impl Tool for ReadPdf {
     async fn call(&self, _ctx: &mut ToolContext, args: Args) -> Result<String, ToolExecutionError> {
         let first = args.page.unwrap_or(1);
         let count = args.pages.unwrap_or(4);
-        let Some(last) = first.checked_add(count.saturating_sub(1)).filter(|&last| {
-            first > 0 && last <= i32::MAX as u32 && (1..=MAX_PAGES).contains(&count)
-        }) else {
-            return Err(ToolExecutionError::invalid_args(
-                "Provide a positive page number and 1 to 8 pages.",
-            ));
-        };
+        let last = last_page(first, count)?;
         let path = self
             .workspace
             .place(self.base.as_deref(), self.confine, &args.path)?;
@@ -76,24 +70,45 @@ impl Tool for ReadPdf {
                 .map_err(|error| ToolExecutionError::other(error.to_string()))
         })
         .await?;
-        if !is_pdf(&bytes) {
-            return Err(ToolExecutionError::invalid_args(
-                "The file does not have a PDF header.",
-            ));
-        }
-        let output = tokio::time::timeout(TIMEOUT, extract(&bytes, first, last))
-            .await
-            .map_err(|_| {
-                ToolExecutionError::new(
-                    ToolErrorKind::Timeout,
-                    "PDF text extraction exceeded 12 seconds.",
-                )
-            })??;
-        Ok(page_text(first, &output))
+        extract_pages(&bytes, first, last).await
     }
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub(crate) async fn text(
+    bytes: &[u8],
+    first: u32,
+    count: u32,
+) -> Result<String, ToolExecutionError> {
+    extract_pages(bytes, first, last_page(first, count)?).await
+}
+
+fn last_page(first: u32, count: u32) -> Result<u32, ToolExecutionError> {
+    first
+        .checked_add(count.saturating_sub(1))
+        .filter(|&last| first > 0 && last <= i32::MAX as u32 && (1..=MAX_PAGES).contains(&count))
+        .ok_or_else(|| {
+            ToolExecutionError::invalid_args("Provide a positive page number and 1 to 8 pages.")
+        })
+}
+
+async fn extract_pages(bytes: &[u8], first: u32, last: u32) -> Result<String, ToolExecutionError> {
+    if !is_pdf(bytes) {
+        return Err(ToolExecutionError::invalid_args(
+            "The file does not have a PDF header.",
+        ));
+    }
+    let output = tokio::time::timeout(TIMEOUT, extract(bytes, first, last))
+        .await
+        .map_err(|_| {
+            ToolExecutionError::new(
+                ToolErrorKind::Timeout,
+                "PDF text extraction exceeded 12 seconds.",
+            )
+        })??;
+    Ok(page_text(first, &output))
+}
+
+pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(1024)]
         .windows(5)
         .any(|window| window == b"%PDF-")
@@ -186,11 +201,10 @@ fn page_text(first: u32, output: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn poppler_extracts_the_requested_page_over_pipes_when_installed() {
+    pub(crate) fn fixture() -> String {
         use std::fmt::Write as _;
 
         let stream = |word| {
@@ -222,7 +236,12 @@ mod tests {
             "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
         )
         .unwrap();
-        let result = tokio::time::timeout(TIMEOUT, extract(pdf.as_bytes(), 2, 2))
+        pdf
+    }
+
+    #[tokio::test]
+    async fn poppler_extracts_the_requested_page_over_pipes_when_installed() {
+        let result = tokio::time::timeout(TIMEOUT, extract(fixture().as_bytes(), 2, 2))
             .await
             .expect("the test PDF did not hang");
         if result

@@ -89,10 +89,10 @@ class HandoffTest {
             val open = server.takeRequest()
             assertEquals("/hey/v1/threads/thread", open.path)
             assertEquals("Bearer test-token", open.getHeader("Authorization"))
-            assertEquals("1", open.getHeader("x-hey-protocol"))
+            assertEquals("2", open.getHeader("x-hey-protocol"))
             assertNull(open.getHeader("x-hey-machine"))
 
-            server.enqueue(MockResponse().setResponseCode(204).setHeader("x-hey-protocol", "1"))
+            server.enqueue(MockResponse().setResponseCode(204).setHeader("x-hey-protocol", "2"))
             client.answer("thread", ULong.MAX_VALUE, 0, JsonObject(mapOf("answer" to JsonPrimitive("Yes"))))
             val decision = server.takeRequest()
             assertEquals("POST", decision.method)
@@ -125,7 +125,7 @@ class HandoffTest {
     fun rejectsADifferentVersionAndNeverRetriesAConflictingDecision() = runBlocking {
         MockWebServer().use { server ->
             val client = HeyApi(server.url("/"), "test-token")
-            server.enqueue(stream(wire[0] + "\n").setHeader("x-hey-protocol", "2"))
+            server.enqueue(stream(wire[0] + "\n").setHeader("x-hey-protocol", "3"))
             assertTrue(runCatching { client.open("thread").toList() }.exceptionOrNull() is ProtocolMismatch)
             server.enqueue(MockResponse().setResponseCode(409))
             val error = runCatching { client.answer("thread", 5u, 0, JsonPrimitive("once")) }.exceptionOrNull()
@@ -192,6 +192,28 @@ class HandoffTest {
     }
 
     @Test
+    fun pdfBytesSurviveBothImmediateAndQueuedSends() = runBlocking {
+        MockWebServer().use { server ->
+            val client = HeyApi(server.url("/"), "test-token")
+            val model = JsonObject(mapOf("model" to JsonPrimitive("example/model")))
+            val pdf = parseLine("""{"kind":"pdf","path":"fixture.pdf","data":"JVBERi0xLjQ="}""").requiredObject()
+            val files = listOf(ChatAttachment("fixture.pdf", pdf))
+            server.enqueue(stream(wire[1] + "\n"))
+            client.start("existing", "Read this PDF", model, attachments = files)
+            val start = server.takeRequest()
+            assertEquals("2", start.getHeader("x-hey-protocol"))
+            assertEquals(pdf, parseLine(start.body.readUtf8()).requiredObject()["attachments"].array().single())
+
+            server.enqueue(MockResponse().setResponseCode(204).setHeader("x-hey-protocol", "2"))
+            client.enqueueReply("existing", QueuedReply("Read this PDF", files, id = "item"), model, null)
+            val queued = server.takeRequest()
+            assertEquals("/v1/threads/existing/outbox", queued.path)
+            val request = parseLine(queued.body.readUtf8()).requiredObject()["request"] as JsonObject
+            assertEquals(pdf, request["attachments"].array().single())
+        }
+    }
+
+    @Test
     fun doesNotRepeatStartingAPromptWithAnUnconfirmedResponse() = runBlocking {
         MockWebServer().use { server ->
             val client = HeyApi(server.url("/"), "test-token")
@@ -212,5 +234,5 @@ class HandoffTest {
     }
 
     private fun stream(text: String) = MockResponse().setHeader("Content-Type", "application/x-ndjson")
-        .setHeader("x-hey-protocol", "1").setBody(text)
+        .setHeader("x-hey-protocol", "2").setBody(text)
 }

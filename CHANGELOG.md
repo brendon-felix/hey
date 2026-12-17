@@ -12,6 +12,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Activate typed tools found by `tool_search` for the current run. Check the actual tool's permissions and concurrency classification, with `mcp_call` still available for older clients and as a fallback.
 - Separate subagent launch from follow-up (`resume_agent`) and share the resolved project context with workers.
 - Keep subagent task reports across restarts and let the parent opt into nonblocking task handles with `join_agents`.
+- Preserve loaded skill identities across compaction, resolve bundled resources on their owning machine, and shortlist large catalogs without hiding full discovery. Accept empty optional skill placeholders from strict adapters.
 - Recall indexed, source-labeled decisions and user excerpts within the current project or task. Require an explicit note to learn personal memory; learning still uses a bounded recent view when embeddings fail.
 - Stop repeating unchanged reads and deterministic failures, and retain more distinct images within the same request byte budget.
 - Compare image artifacts together by handle, explicitly share selected media with subagents, and present images only to models that can accept them.
@@ -21,6 +22,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Keep the first native Git task download incremental when the client already has its verified base.
 - Read excerpts from up to eight files in one call with `read_many`, using the same permission and directory checks as `read`.
 - Extract bounded, page-labeled text from local PDFs with `read_pdf` and Poppler on the machine that has the file.
+- Upload small PDFs in chat and inspect selectable text, rendered pages, or OCR by handle. This adds host/client protocol 2 for PDF attachments.
 - Accept ordinary JSON objects for gateway arguments on Copilot Responses, with a legacy string fallback elsewhere.
 - Give models structured tool failure codes and page through large gateway and web results without rerunning the tool.
 - Move up to 32 files with `move_many`, which checks the whole batch, refuses overwrites, and rolls back earlier moves on failure. It uses the `move` permission and supports host undo.
@@ -31,6 +33,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Remove follow-ups and steering from the visible queue as soon as the host takes them for delivery, without waiting for the reply to finish.
 - Ask before quitting Hey Desktop only if unsaved local work would be discarded, not for unchanged forms or messages already queued on the host.
 
+- On Android, keep fully received events when the next stream line ends mid-message so reconnect can resume from the last complete event.
 - On Android, show terminal-style command output and syntax highlighting for file reads, code search matches, and file change previews. A small bottom-sheet icon marks summaries that open details. Tap an activity summary or long-press it and choose **View details** to inspect the individual calls.
 - On Android, show expandable response activity, a dedicated plan review sheet, and distinct thread status colors. Give the connection a second to recover on wake before showing a warning.
 - Add an experimental native Android client for following and continuing shared threads and answering in-app requests over private HTTPS.

@@ -81,7 +81,7 @@ impl Remote {
             header::AUTHORIZATION,
             sensitive(&format!("Bearer {}", token.trim()))?,
         );
-        defaults.insert("x-hey-protocol", header::HeaderValue::from_static("1"));
+        defaults.insert("x-hey-protocol", header::HeaderValue::from_static("2"));
         let http = Client::builder()
             .default_headers(defaults)
             .connect_timeout(Duration::from_secs(10))

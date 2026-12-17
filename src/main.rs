@@ -40,6 +40,7 @@ mod notes;
 mod notify;
 mod notify_tool;
 mod pdf;
+mod pdf_media;
 mod permissions;
 mod preamble;
 mod processes;

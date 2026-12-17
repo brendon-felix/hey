@@ -71,9 +71,9 @@ impl Host {
                 let (context, told) = self
                     .context(&steer.prompt, &steer.attachments, &skills, model, None)
                     .await;
-                if context.has_images() {
+                if context.has_media() {
                     run.emit(Event::Notice {
-                        text: "images are not handed over while steering; send them with a message"
+                        text: "images and PDFs are not handed over while steering; send them with a message"
                             .into(),
                     });
                 }

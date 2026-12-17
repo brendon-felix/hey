@@ -239,7 +239,8 @@ directories from your working directory, then `@shared:` lists the host's shared
 | Mention | Attaches |
 | --- | --- |
 | `@src/main.rs` | The file's contents, up to 50 KiB, from your working directory |
-| `@shot.png` | The image, PNG, JPEG, GIF or WebP up to 3.75 MB, which the model sees |
+| `@shot.png` | The image, PNG, JPEG, GIF or WebP up to 3.75 MB, which a vision model sees |
+| `@report.pdf` | A PDF up to 512 KiB, uploaded to the host for page-by-page inspection |
 | `@src/` | A listing of the directory, skipping what git ignores |
 | `@"my notes.md"` | A path with spaces |
 | `@shared:guide.md` | A file or directory from the host's shared repository, `[shared] dir` |
@@ -258,6 +259,14 @@ only the necessary handles in `spawn_agents` or `resume_agent`. A handle cannot 
 file or open a URL. Handles are cached in the host process for their conversation and can expire
 on eviction, edit, rewind, or restart. Known text-only models receive an omission notice instead
 of image bytes; choose a vision model for visual comparison.
+
+Attach a PDF with `@report.pdf` or the desktop or Android file picker. The host gives the
+model a PDF handle, not the source bytes. `inspect_pdf` can extract selectable text from
+up to eight pages or work on one page at a time: `render` presents a PNG to a vision model,
+and `ocr` returns text even for a text-only model. Install Poppler (`pdftotext`, `pdftoppm`)
+on the host, plus Tesseract and its default language data for OCR. Reattach the PDF after
+its handle expires. For a larger file already on a machine, use `read_pdf` there to read
+its selectable text. PDF uploads use host/client protocol 2; update the host and clients together.
 
 ### Keys
 

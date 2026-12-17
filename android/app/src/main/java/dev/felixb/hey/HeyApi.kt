@@ -8,7 +8,6 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.withContext
@@ -63,7 +62,7 @@ internal class HeyApi(
     constructor(connection: Connection) : this(connection.url, connection.token, access = connection.access)
 
     companion object {
-        private const val VERSION = "1"
+        private const val VERSION = "2"
         private const val PROTOCOL = "x-hey-protocol"
         private val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -218,7 +217,9 @@ internal class HeyApi(
 
     private fun lines(builder: Request.Builder) =
         exchange(builder.header("Accept", "application/x-ndjson").build(), Body.Lines)
-            .map { parseLine(it).requiredObject() }.flowOn(Dispatchers.Default)
+            // An extra flowOn channel can drop a fully received prefix when a
+            // later line breaks the stream. Parse off-main without that channel.
+            .map { withContext(Dispatchers.Default) { parseLine(it).requiredObject() } }
 
     private enum class Body { Lines, Json, Empty }
 

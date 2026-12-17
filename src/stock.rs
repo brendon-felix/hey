@@ -29,6 +29,7 @@ const DIRECT: &[&str] = &[
     "read",
     "read_many",
     "compare_images",
+    crate::pdf_media::TOOL,
     "list",
     "search",
     "edit",

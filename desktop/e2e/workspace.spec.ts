@@ -256,16 +256,22 @@ test('overlapping attachment reads merge without restoring removed files', async
   await expect(remove).toHaveCount(0);
 });
 
-test('an image draft can be queued but cannot steer or lose its attachment', async ({ page }) => {
+test('an image and PDF draft can be queued but cannot steer or lose its attachments', async ({ page }) => {
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
-  await page.locator('input[type="file"]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50]) });
+  const pdf = Buffer.from('%PDF-1.6\n%%EOF');
+  await page.locator('input[type="file"]').setInputFiles([
+    { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50]) },
+    { name: 'brief.pdf', mimeType: 'application/pdf', buffer: pdf },
+  ]);
   await expect(page.getByRole('button', { name: 'Remove photo.png' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove brief.pdf' })).toBeVisible();
   await page.getByRole('button', { name: 'Follow-up actions' }).click();
-  await expect(page.getByRole('menuitem', { name: 'Steering unavailable with images' })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: 'Steering unavailable with images or PDFs' })).toBeDisabled();
   await page.getByRole('menuitem', { name: 'Queue after this reply' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).heyTestRequests.find((r: any) => r.method === 'POST' && r.body?.kind === 'follow_up')?.body.request.attachments)).toEqual([
     { kind: 'image', path: 'photo.png', media_type: 'png', data: 'iVA=' },
+    { kind: 'pdf', path: 'brief.pdf', data: pdf.toString('base64') },
   ]);
 });
 

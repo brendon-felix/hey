@@ -1584,6 +1584,10 @@ impl Host {
             artifacts.clone(),
             crate::media::vision(model),
         )));
+        tools.push(dynamic(crate::pdf_media::InspectPdf(
+            artifacts.clone(),
+            crate::media::vision(model),
+        )));
         let workspace = current.and_then(|project| {
             self.projects
                 .note(&project.name, &self.name, &project.machine)

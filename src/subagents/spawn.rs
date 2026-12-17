@@ -383,6 +383,7 @@ impl Spawn {
             .artifacts
             .select(handles)
             .map_err(|error| error.message().to_owned())?;
+        let artifacts = crate::media::Artifacts::scoped(&selected);
         let chosen = self
             .notes
             .as_ref()
@@ -398,6 +399,7 @@ impl Spawn {
                 label,
                 message: &message,
                 selected: &selected,
+                artifacts: &artifacts,
                 permissions: &self.permissions,
                 workspace: self.workspace.as_deref(),
                 model: &model,

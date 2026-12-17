@@ -71,6 +71,7 @@ impl Conf {
             wake::TOOL,
             crate::results::CONTINUE,
             crate::media::COMPARE,
+            crate::pdf_media::TOOL,
         ]
         .into_iter()
         .chain(control::names())

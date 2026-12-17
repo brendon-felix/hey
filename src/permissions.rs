@@ -37,6 +37,7 @@ pub fn default_rules() -> BTreeMap<String, Permission> {
     let tools = [
         "read",
         crate::media::COMPARE,
+        crate::pdf_media::TOOL,
         "list",
         "search",
         "process_output",
@@ -73,6 +74,7 @@ const PLANNING: &[&str] = &[
     "read_many",
     "read_pdf",
     crate::media::COMPARE,
+    crate::pdf_media::TOOL,
     "list",
     "search",
     "process_output",

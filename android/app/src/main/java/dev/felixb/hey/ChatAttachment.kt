@@ -28,7 +28,8 @@ internal fun readChatAttachment(resolver: ContentResolver, uri: Uri, maxImageByt
         if (cursor.moveToFirst()) cursor.getString(0) else null
     }?.substringAfterLast('/')?.filterNot(Char::isISOControl)?.take(120)?.ifBlank { null } ?: "Attachment"
     val mime = resolver.getType(uri)
-    val imageFile = mime?.startsWith("image/") == true
+    val pdf = mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
+    val imageFile = !pdf && mime?.startsWith("image/") == true
     val byteLimit = if (imageFile) 16 * 1024 * 1024 else MAX_FILE_SIZE
     var bytes = resolver.openInputStream(uri)?.use { stream ->
         val out = ByteArrayOutputStream()
@@ -54,13 +55,18 @@ internal fun readChatAttachment(resolver: ContentResolver, uri: Uri, maxImageByt
         bytes = compactImage(bytes, imageBudget)
         image = "jpeg"
     }
-    val fields = if (image != null) mapOf(
+    val fields = if (pdf) {
+        if (!bytes.decodeToString(endIndex = minOf(bytes.size, 1024)).contains("%PDF-")) {
+            throw IOException("This file does not have a PDF header.")
+        }
+        mapOf("kind" to JsonPrimitive("pdf"), "data" to JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP)))
+    } else if (image != null) mapOf(
         "kind" to JsonPrimitive("image"), "media_type" to JsonPrimitive(image),
         "data" to JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP)),
     ) else {
         val text = runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
         if (text == null || text.any { it.isISOControl() && it !in "\t\n\r" }) {
-            throw IOException("Choose a text file or a JPEG, PNG, GIF or WebP image.")
+            throw IOException("Choose a text file, PDF, or JPEG, PNG, GIF or WebP image.")
         }
         mapOf("kind" to JsonPrimitive("file"), "text" to JsonPrimitive(text))
     }

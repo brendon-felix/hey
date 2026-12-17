@@ -129,6 +129,7 @@ pub struct Turn<'a> {
     pub label: &'a str,
     pub message: &'a str,
     pub selected: &'a [crate::media::Entry],
+    pub artifacts: &'a crate::media::Artifacts,
     /// Use the parent run's permissions, not those of an earlier workspace.
     pub permissions: &'a Arc<Permissions>,
     pub workspace: Option<&'a str>,
@@ -251,6 +252,16 @@ impl Crew {
             Some(tag),
             turn.permissions.clone(),
         );
+        tools.extend([
+            crate::toolbox::dynamic(crate::media::Compare(
+                turn.artifacts.clone(),
+                crate::media::vision(model),
+            )),
+            crate::toolbox::dynamic(crate::pdf_media::InspectPdf(
+                turn.artifacts.clone(),
+                crate::media::vision(model),
+            )),
+        ]);
         if let Some(kind) = turn.kind {
             tools.retain(|tool| kind.allows(tool.name()));
         }
@@ -343,7 +354,8 @@ impl Crew {
             ))
             .memory(team.store.clone())
             .tool(results.reader())
-            .add_hook(results);
+            .add_hook(results)
+            .add_hook(turn.artifacts.clone());
         if let Some(max_tokens) = settings.max_tokens {
             builder = builder.max_tokens(max_tokens);
         }

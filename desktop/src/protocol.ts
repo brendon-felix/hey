@@ -26,7 +26,7 @@ export interface Connection { url: string; defaults: { model: string; thinking: 
 export interface Thread { id: string; title: string; status: string; archived?: boolean; pinned?: boolean; project?: string; origin?: string }
 export type Activity = Record<string, { run?: string; status: string; archived?: boolean }>;
 export interface Model { reference: string; name?: string; thinking: boolean; context_window?: number }
-export interface Attachment { kind: 'file' | 'image'; path: string; text?: string; media_type?: string; data?: string }
+export interface Attachment { kind: 'file' | 'image' | 'pdf'; path: string; text?: string; media_type?: string; data?: string }
 export interface Draft { text: string; files: Attachment[] }
 export const emptyDraft: Draft = { text: '', files: [] };
 export interface Outbox { paused: boolean; items: { id: string; kind: string; prompt: string; state: string }[] }
@@ -54,7 +54,7 @@ export function mergeAttachments(current: Attachment[], added: Attachment[]): At
   return attachments;
 }
 
-export const canSteer = (attachments: Attachment[]) => attachments.every(file => file.kind !== 'image');
+export const canSteer = (attachments: Attachment[]) => attachments.every(file => file.kind === 'file');
 
 export async function readFiles(files: FileList | File[]): Promise<Attachment[]> {
   const attachments: Attachment[] = [];
@@ -64,13 +64,19 @@ export async function readFiles(files: FileList | File[]): Promise<Attachment[]>
     const path = file.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) || 'Attachment';
     const bytes = new Uint8Array(await file.arrayBuffer());
     const media_type = mime[file.type];
-    if (media_type) {
+    const pdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (pdf || media_type) {
       let binary = '';
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      attachments.push({ kind: 'image', path, media_type, data: btoa(binary) });
+      if (pdf) {
+        if (!binary.slice(0, 1024).includes('%PDF-')) throw new Error(`${path}: this file does not have a PDF header.`);
+        attachments.push({ kind: 'pdf', path, data: btoa(binary) });
+      } else {
+        attachments.push({ kind: 'image', path, media_type, data: btoa(binary) });
+      }
     } else {
       let text: string;
-      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new Error(`${path}: choose a UTF-8 text file or an image.`); }
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new Error(`${path}: choose a UTF-8 text file, PDF, or image.`); }
       if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) throw new Error(`${path}: this looks like a binary file.`);
       attachments.push({ kind: 'file', path, text });
     }

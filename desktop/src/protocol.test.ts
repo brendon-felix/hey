@@ -44,6 +44,14 @@ test('attachments reject binary data and preserve valid UTF-8 and supported imag
   assert.equal(canSteer(files.slice(0, 1)), true);
 });
 
+test('PDF picks cross the wire as PDF bytes and cannot be used for steering', async () => {
+  const pdf = '%PDF-1.4\n%%EOF';
+  const files = await readFiles([new File([pdf], 'Demo.PDF')]);
+  assert.deepEqual(files, [{ kind: 'pdf', path: 'Demo.PDF', data: btoa(pdf) }]);
+  assert.equal(canSteer(files), false);
+  await assert.rejects(readFiles([new File(['not a PDF'], 'fake.pdf')]), /PDF header/);
+});
+
 test('the total attachment budget is checked across independent picks', () => {
   const first = { kind: 'file', path: 'a', text: 'x'.repeat(800_000) } as const;
   const second = { kind: 'file', path: 'b', text: 'y'.repeat(800_000) } as const;

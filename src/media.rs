@@ -22,6 +22,7 @@ const MAX_STORED: usize = 24 * 1024 * 1024;
 const MAX_ENTRIES: usize = 64;
 const MAX_SELECTED: usize = 8;
 pub const COMPARE: &str = "compare_images";
+pub const IMAGE_ARTIFACT_LIMIT: usize = IMAGE_BYTES;
 
 #[derive(Clone, Default)]
 pub struct Artifacts(Arc<Mutex<VecDeque<Entry>>>);
@@ -31,17 +32,46 @@ pub struct Entry {
     id: String,
     label: String,
     digest: [u8; 32],
-    image: Arc<Image>,
+    media: Media,
     bytes: usize,
+}
+
+#[derive(Clone)]
+enum Media {
+    Image(Arc<Image>),
+    Pdf(Arc<[u8]>),
 }
 
 impl Entry {
     pub fn label(&self) -> String {
+        let kind = match self.media {
+            Media::Image(_) => "Image",
+            Media::Pdf(_) => "PDF",
+        };
         format!(
-            "Image artifact {} ({})",
+            "{kind} artifact {} ({})",
             self.id,
             serde_json::json!(self.label)
         )
+    }
+
+    #[cfg(test)]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn image(&self) -> Option<&Image> {
+        match &self.media {
+            Media::Image(image) => Some(image),
+            Media::Pdf(_) => None,
+        }
+    }
+
+    pub fn pdf_bytes(&self) -> Option<&[u8]> {
+        match &self.media {
+            Media::Pdf(bytes) => Some(bytes),
+            Media::Image(_) => None,
+        }
     }
 }
 
@@ -64,10 +94,50 @@ impl Artifacts {
             return None;
         }
         let digest = Sha256::new()
+            .chain_update(b"image:")
             .chain_update(media_type.extension())
             .chain_update(data)
             .finalize()
             .into();
+        self.insert(digest, label, data.len(), || {
+            Media::Image(Arc::new(Image {
+                native: None,
+                ..image.clone()
+            }))
+        })
+    }
+
+    pub fn pdf(&self, encoded: &str, label: &str) -> Result<Entry, ToolExecutionError> {
+        let bytes = crate::pdf_media::decode(encoded)?;
+        let digest = Sha256::new()
+            .chain_update(b"pdf:")
+            .chain_update(&bytes)
+            .finalize()
+            .into();
+        self.insert(digest, label, bytes.len(), || Media::Pdf(bytes.into()))
+            .ok_or_else(|| ToolExecutionError::other("Could not assign a PDF artifact handle."))
+    }
+
+    pub fn pdf_entry(&self, id: &str) -> Result<Entry, ToolExecutionError> {
+        let mut selected = self.select(&[id.to_owned()])?;
+        selected
+            .pop()
+            .filter(|entry| entry.pdf_bytes().is_some())
+            .ok_or_else(|| ToolExecutionError::invalid_args("Select the handle of a PDF artifact."))
+    }
+
+    /// A worker gets a new store with only the parent's selected entries.
+    pub fn scoped(selected: &[Entry]) -> Self {
+        Self(Arc::new(Mutex::new(selected.iter().cloned().collect())))
+    }
+
+    fn insert(
+        &self,
+        digest: [u8; 32],
+        label: &str,
+        bytes: usize,
+        media: impl FnOnce() -> Media,
+    ) -> Option<Entry> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = entries.iter().position(|entry| entry.digest == digest) {
             let mut entry = entries.remove(at)?;
@@ -83,11 +153,8 @@ impl Artifacts {
             ),
             label: short_label(label),
             digest,
-            image: Arc::new(Image {
-                native: None,
-                ..image.clone()
-            }),
-            bytes: data.len(),
+            media: media(),
+            bytes,
         };
         let mut used: usize = entries.iter().map(|entry| entry.bytes).sum();
         while entries.len() >= MAX_ENTRIES || used + entry.bytes > MAX_STORED {
@@ -110,7 +177,9 @@ impl Artifacts {
         for id in ids.iter().filter(|id| seen.insert(*id)) {
             let entry = entries.iter().find(|entry| &entry.id == id).ok_or_else(||
                 ToolExecutionError::not_found("A media handle is unknown or expired in this context; reattach or read the original again."))?;
-            bytes += entry.bytes;
+            if entry.image().is_some() {
+                bytes += entry.bytes;
+            }
             if bytes > IMAGE_BYTES {
                 return Err(ToolExecutionError::invalid_args(
                     "The selected images exceed the inline image budget; select fewer.",
@@ -129,8 +198,15 @@ fn short_label(label: &str) -> String {
 pub fn prompt(text: &str, selected: &[Entry]) -> Message {
     let mut content = vec![UserContent::text(text)];
     for entry in selected {
-        content.push(UserContent::text(entry.label()));
-        content.push(UserContent::Image((*entry.image).clone()));
+        if let Some(image) = entry.image() {
+            content.push(UserContent::text(entry.label()));
+            content.push(UserContent::Image(image.clone()));
+        } else {
+            content.push(UserContent::text(format!(
+                "{} — use `inspect_pdf` with this handle.",
+                entry.label()
+            )));
+        }
     }
     Message::User { content }
 }
@@ -181,17 +257,17 @@ impl Tool for Compare {
                 "Select at least two distinct image handles.",
             ));
         }
-        ToolOutput::content(
-            selected
-                .into_iter()
-                .flat_map(|entry| {
-                    [
-                        ToolResultContent::text(entry.label()),
-                        ToolResultContent::Image((*entry.image).clone()),
-                    ]
-                })
-                .collect(),
-        )
+        let mut content = Vec::new();
+        for entry in selected {
+            let image = entry.image().ok_or_else(|| {
+                ToolExecutionError::invalid_args(
+                    "Select only image handles; use `inspect_pdf` for PDF handles.",
+                )
+            })?;
+            content.push(ToolResultContent::text(entry.label()));
+            content.push(ToolResultContent::Image(image.clone()));
+        }
+        ToolOutput::content(content)
     }
 }
 
@@ -200,7 +276,7 @@ impl AgentHook for Artifacts {
         let (Some(tool), Some(result)) = (event.tool_name(), event.tool_result()) else {
             return OutcomeAction::proceed();
         };
-        if tool == Compare::NAME {
+        if [Compare::NAME, crate::pdf_media::TOOL].contains(&tool) {
             return OutcomeAction::proceed();
         }
         let blocks = result.output().as_content();
@@ -333,7 +409,10 @@ mod tests {
         let store = Artifacts::default();
         let a = store.image(&image("YQ=="), "a.png").unwrap();
         let b = store.image(&image("Yg=="), "b.png").unwrap();
-        assert_eq!(a.id, store.image(&a.image, "alias.png").unwrap().id);
+        assert_eq!(
+            a.id,
+            store.image(a.image().unwrap(), "alias.png").unwrap().id
+        );
         assert!(
             Artifacts::default()
                 .select(std::slice::from_ref(&a.id))
@@ -343,18 +422,18 @@ mod tests {
             .call(
                 &mut ToolContext::new(),
                 CompareArgs {
-                    handles: vec![b.id.clone(), a.id.clone(), b.id],
+                    handles: vec![b.id.clone(), a.id.clone(), b.id.clone()],
                 },
             )
             .await
             .unwrap();
         assert_eq!(
             output.as_content()[1],
-            ToolResultContent::Image((*b.image).clone())
+            ToolResultContent::Image(b.image().unwrap().clone())
         );
         assert_eq!(
             output.as_content()[3],
-            ToolResultContent::Image((*a.image).clone())
+            ToolResultContent::Image(a.image().unwrap().clone())
         );
         store.clear();
         assert!(store.select(&[a.id]).is_err());
