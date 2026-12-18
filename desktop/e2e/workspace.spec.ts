@@ -492,6 +492,8 @@ test('native quit checks drafts outside the visible conversation and honors canc
 });
 
 test('Windows shortcuts use Ctrl, Alt history, and F11; native close protects drafts', async ({ page }) => {
+  await expect(page.locator('.top-edge')).toHaveCSS('height', '64px');
+  await expect(page.locator('.toolbar')).toHaveCSS('height', '54px');
   await page.keyboard.press('Control+o');
   await page.getByRole('dialog', { name: 'Find conversation' }).getByRole('button', { name: 'Beta notes' }).click();
   await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
@@ -508,19 +510,61 @@ test('Windows shortcuts use Ctrl, Alt history, and F11; native close protects dr
   expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['fullscreen', 'show', 'close']);
 });
 
-test('the Mac sidebar toggle stays level with the lights and travels with the rail', async ({ page }) => {
+test('Mac chrome uses a flush sidebar and a 52pt toolbar with aligned controls', async ({ page }) => {
+  const toolbar = page.locator('.toolbar');
+  const rail = page.getByRole('complementary', { name: 'Conversations' });
   const close = page.getByRole('button', { name: 'Hide sidebar' });
-  await expect(close).toHaveCSS('top', '12px');
-  await expect(close).toHaveCSS('left', '227px');
+  await expect(page.locator('.top-edge')).toHaveCount(0);
+  await expect(toolbar).toHaveCSS('height', '52px');
+  await expect(toolbar).toHaveAttribute('data-tauri-drag-region', 'true');
+  await expect(rail).toHaveCSS('border-radius', '0px');
+  await expect(rail).toHaveCSS('border-right-width', '1px');
+  expect(await rail.boundingBox()).toMatchObject({ x: 0, y: 0, width: 267 });
+  await expect(close).toHaveCSS('left', '223px');
+  for (const button of [close, ...await toolbar.getByRole('button').all()]) {
+    expect(await button.boundingBox()).toMatchObject({ y: 8, height: 36 });
+  }
   const splitter = page.getByRole('separator', { name: 'Resize sidebar' });
   await splitter.focus();
   await splitter.press('ArrowRight');
-  await expect(close).toHaveCSS('left', '237px');
+  await expect(close).toHaveCSS('left', '233px');
   await close.click();
   const open = page.getByRole('button', { name: 'Show sidebar' });
-  await expect(open).toHaveCSS('left', '86px');
-  await expect(open).toHaveCSS('top', '12px');
-  await expect(page.locator('.top-edge')).toHaveCSS('height', '64px');
+  await expect(open).toHaveCSS('left', '94px');
+  expect(await open.boundingBox()).toMatchObject({ y: 8, height: 36 });
+  await expect(toolbar).toHaveCSS('padding-left', '142px');
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const surface = () => toolbar.evaluate(el => getComputedStyle(el, '::before').backgroundColor);
+  const dark = await surface();
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(surface).not.toBe(dark);
+});
+
+test('Mac toolbar material appears only on interaction or transcript underlap', async ({ page }) => {
+  const toolbar = page.locator('.toolbar');
+  const material = () => toolbar.evaluate(el => getComputedStyle(el, '::before').opacity);
+  await page.mouse.move(450, 180);
+  await expect.poll(material).toBe('0');
+  await toolbar.hover();
+  await expect.poll(material).toBe('1');
+  await page.mouse.move(450, 180);
+  await expect.poll(material).toBe('0');
+
+  await toolbar.getByRole('button', { name: 'Conversation options' }).focus();
+  await expect.poll(material).toBe('1');
+  await page.getByRole('textbox', { name: 'Message to Hey' }).focus();
+  await expect.poll(material).toBe('0');
+
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  await page.evaluate(() => (window as any).heyAlphaEvent({ event: 'text', text: '\n\nExample output.\n\n'.repeat(60) }));
+  const transcript = page.getByLabel('Conversation transcript');
+  await expect.poll(() => transcript.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await expect.poll(material).toBe('1');
+  await transcript.evaluate(el => { el.scrollTop = 10; });
+  await expect(toolbar).not.toHaveAttribute('data-underlap', 'true');
+  await expect.poll(material).toBe('0');
 });
 
 for (const mode of ['docked', 'overlay'] as const) {
@@ -529,7 +573,7 @@ for (const mode of ['docked', 'overlay'] as const) {
     const toggle = page.locator('.sidebar-toggle');
     const rail = page.locator('#hey-sidebar');
     await expect(toggle).toHaveAttribute('aria-expanded', mode === 'docked' ? 'true' : 'false');
-    await expect(toggle).toHaveCSS('left', mode === 'docked' ? '227px' : '86px');
+    await expect(toggle).toHaveCSS('left', mode === 'docked' ? '223px' : '94px');
     const width = await rail.evaluate(el => el.getBoundingClientRect().width);
     expect(width).toBeGreaterThan(0);
 

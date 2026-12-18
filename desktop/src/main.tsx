@@ -157,6 +157,8 @@ function App() {
   const [drag, setDrag] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLElement>(null);
+  const [toolbarUnderlap, setToolbarUnderlap] = useState(false);
   const previousScrollEnd = useRef(0);
   const rebounding = useRef(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -333,7 +335,16 @@ function App() {
     if (top < Math.min(previousEnd, end) - scrollSlack) { setFollowing(false); return; }
     if (end - top > scrollSlack) el.scrollTop = end;
   }, [setFollowing]);
+  const syncToolbarUnderlap = useCallback((el: HTMLElement | null) => {
+    if (!isMac) return;
+    if (!el || el.scrollTop <= 0) { setToolbarUnderlap(false); return; }
+    const header = toolbar.current;
+    // Ignore the empty history sentinel and the padding above the first row.
+    const first = transcript.current?.querySelector(':scope > :not(.older:empty)');
+    setToolbarUnderlap(!!header && !!first && first.getBoundingClientRect().top < header.getBoundingClientRect().bottom);
+  }, []);
   function updateScroll(el: HTMLElement) {
+    syncToolbarUnderlap(el);
     const end = scrollEnd(el);
     rebounding.current = isRebounding(el.scrollTop, end);
     if (rebounding.current) return;
@@ -374,14 +385,18 @@ function App() {
   }, [selected, hasTranscript, historyStart]);
   useLayoutEffect(() => {
     const el = scroll.current;
+    syncToolbarUnderlap(el);
     const content = transcript.current;
     if (!el || !content || !hasTranscript) return;
     // Follow rendered height (including late images and composer resizing), not stream events.
-    const observer = new ResizeObserver(() => followResize(el));
+    const observer = new ResizeObserver(() => {
+      followResize(el);
+      syncToolbarUnderlap(el);
+    });
     observer.observe(el);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [selected, hasTranscript, followResize]);
+  }, [selected, hasTranscript, followResize, syncToolbarUnderlap]);
   useLayoutEffect(() => {
     const area = textarea.current;
     if (!area) return;
@@ -914,8 +929,8 @@ function App() {
         setRailWidth(clampRail(event.key === 'Home' ? 190 : event.key === 'End' ? 310 : railWidth + (event.key === 'ArrowLeft' ? -10 : 10)));
       }}><span /></div>}
     <main className="main-pane" ref={mainPane} tabIndex={-1}>
-      <div className="top-edge" aria-hidden="true" />
-      <header className="toolbar" data-tauri-drag-region>
+      {!isMac && <div className="top-edge" aria-hidden="true" />}
+      <header ref={toolbar} className="toolbar" data-underlap={isMac && selected && toolbarUnderlap ? 'true' : undefined} data-tauri-drag-region>
         <div className="history-arrows glass"><IconButton label="Back" disabled={navigation.index === 0} onClick={() => navigate(-1)}><ArrowLeft /></IconButton><IconButton label="Forward" disabled={navigation.index >= navigation.list.length - 1} onClick={() => navigate(1)}><ArrowRight /></IconButton></div>
         <div className="toolbar-title" data-tauri-drag-region>{selected ? thread?.title ?? 'Conversation' : 'Hey'}</div>
         <span className="toolbar-fill" data-tauri-drag-region />

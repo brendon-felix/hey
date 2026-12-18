@@ -1,14 +1,9 @@
-use objc2_app_kit::{
-    NSColor, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
-};
-use objc2_quartz_core::kCACornerCurveContinuous;
+use objc2_app_kit::{NSWindow, NSWindowButton, NSWindowStyleMask};
 use tauri::WebviewWindow;
 
-// Match Writeback/Subthread: the close button shares the center of the
-// sidebar's 8pt inset + 19pt top-left corner, and its toggle centers at y=27.
-const WINDOW_RADIUS: f64 = 29.0;
-const LIGHT_CENTER: f64 = 27.0;
-const LIGHT_SPACING: f64 = 20.0;
+// Align the native controls with the centerline of the webview's 52pt toolbar.
+const LIGHT_CENTER: f64 = 26.0;
+const LIGHT_SPACING: f64 = 23.0;
 
 pub fn apply(window: &WebviewWindow) -> tauri::Result<()> {
     let window = window.clone();
@@ -18,31 +13,9 @@ pub fn apply(window: &WebviewWindow) -> tauri::Result<()> {
         };
         // SAFETY: Tauri owns the NSWindow and AppKit is accessed on the UI thread.
         let native = unsafe { &*pointer.cast::<NSWindow>() };
-        let desired = native.styleMask()
-            | NSWindowStyleMask::FullSizeContentView
-            | NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
-        if desired != native.styleMask() {
-            native.setStyleMask(desired);
-        }
-        native.setTitlebarAppearsTransparent(true);
-        native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        native.setOpaque(false);
-        native.setBackgroundColor(Some(&NSColor::clearColor()));
-        native.setHasShadow(true);
-        if let Some(content) = native.contentView() {
-            content.setWantsLayer(true);
-            if let Some(layer) = content.layer() {
-                layer.setCornerRadius(WINDOW_RADIUS);
-                // SAFETY: The curve name is an immutable QuartzCore constant.
-                layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
-                layer.setMasksToBounds(true);
-            }
-        }
+        // Tauri creates a decorated overlay window. AppKit owns its corner
+        // geometry and shadow; only the position of its buttons is customized.
         align(native);
-        native.invalidateShadow();
         let _ = window.show();
         let _ = window.set_focus();
     })
@@ -82,6 +55,8 @@ fn align(window: &NSWindow) {
             // SAFETY: The AppKit titlebar hierarchy is accessed on the UI thread.
             if let Some(parent) = unsafe { control.superview() } {
                 let size = control.frame().size;
+                // AppKit sets the frame origin, not its center. Convert from
+                // webview points to the button parent's native coordinates.
                 let mut origin = parent.convertPoint_fromView(center, Some(&content));
                 origin.x -= size.width / 2.0;
                 origin.y -= size.height / 2.0;

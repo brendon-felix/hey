@@ -61,7 +61,6 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 /* Same single sliding control as Writeback; center aligns with macOS lights. */
 .sidebar-toggle { position:absolute; z-index:8; top:12px; left:calc(var(--rail-width) - 40px); transition:left .22s var(--ease),background-color .12s; }
 .dock-closed .sidebar-toggle { left:12px; }
-.mac.dock-closed .sidebar-toggle { left:86px; }
 .rail-grip { position:absolute; z-index:7; inset:10px auto 10px calc(var(--rail-width) - 4px); width:9px; display:grid; place-items:center; cursor:col-resize; touch-action:none; }
 .rail-grip span { width:3px; height:42px; border-radius:2px; }
 .rail-grip:is(:hover,:focus-visible) span,.resizing-rail .rail-grip span { background:var(--faint); }
@@ -99,7 +98,7 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 .status-button i.reconnecting { color:var(--orange); }
 .main-pane { position:relative; flex:1; min-width:0; overflow:hidden; display:flex; flex-direction:column; }
 .toolbar { position:absolute; z-index:5; inset:0 0 auto; display:flex; align-items:center; gap:10px; height:54px; padding:0 13px 0 17px; user-select:none; transition:padding-left .22s var(--ease); }
-/* Same 64px soft scroll edge as Subthread and Writeback. The blur is a
+/* Keep the 64px soft scroll edge on Windows and Linux. The blur is a
    sibling of the tint and toolbar, so it actually samples the transcript. */
 .top-edge { position:absolute; z-index:4; inset:0 0 auto; height:64px; pointer-events:none; }
 .top-edge::before,.top-edge::after { content:''; position:absolute; inset:0; }
@@ -118,7 +117,6 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 .history-arrows .icon-button { width:26px; height:27px; }
 .history-arrows svg { width:13px; height:13px; }
 .dock-closed .toolbar { padding-left:53px; }
-.mac.dock-closed .toolbar { padding-left:128px; }
 .running-indicator { display:flex; align-items:center; gap:6px; color:var(--muted); white-space:nowrap; font-size:11px; max-width:130px; }
 .running-indicator span { overflow:hidden; text-overflow:ellipsis; }
 .running-indicator i { color:var(--accent); animation:pulse 1.8s alternate infinite; }
@@ -297,18 +295,74 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .error { color:var(--danger); font-size:12px; background:var(--inset); border-radius:9px; border:1px solid var(--line); padding:8px 10px; overflow-wrap:anywhere; }
 .inline-error { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; }
 .toast { display:flex; gap:12px; align-items:center; position:fixed; z-index:22; right:14px; top:61px; border-radius:12px; max-width:min(420px,calc(100vw - 35px)); padding:7px 7px 7px 12px; overflow-wrap:anywhere; }
+/* macOS uses the system window frame and a single 52pt chrome row. Keep
+   the sidebar tint in the webview so it follows Hey's explicit theme too. */
+.mac {
+  --titlebar-height:52px; --toolbar-control-size:36px; --closed-toggle-left:94px;
+  --sidebar-surface:var(--rail); --titlebar-surface:var(--paper); --chrome-divider:var(--line);
+}
+@supports (color:color-mix(in srgb,black,white)) {
+  .mac {
+    --sidebar-surface:color-mix(in srgb,var(--rail) 60%,var(--inset));
+    --titlebar-surface:color-mix(in srgb,var(--paper) 80%,var(--rail));
+    --chrome-divider:color-mix(in srgb,var(--line) 80%,transparent);
+  }
+}
+.mac .window-drag,.mac .sidebar-top { height:var(--titlebar-height); }
+.mac .sidebar {
+  inset:0 0 0 auto; width:var(--rail-width); border:0; border-right:1px solid var(--chrome-divider);
+  border-radius:0; background:var(--sidebar-surface); box-shadow:none;
+}
+.mac .rail-grip { top:var(--titlebar-height); }
+.mac .toolbar { height:var(--titlebar-height); }
+/* Fade the flat material, not the controls. The toolbar's own stacking
+   context keeps this layer behind its controls and above the transcript. */
+.mac .toolbar::before {
+  content:''; position:absolute; z-index:-1; inset:0; pointer-events:none;
+  background:var(--titlebar-surface); border-bottom:1px solid var(--chrome-divider);
+  opacity:0; transition:opacity .16s ease-out;
+}
+.mac .toolbar:is(:hover,:focus-within,[data-underlap])::before { opacity:1; }
+.mac:has(.sidebar-toggle:is(:hover,:focus-visible)) .toolbar::before { opacity:1; }
+@supports (color:color-mix(in srgb,black,white)) and ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))) {
+  .mac .toolbar::before {
+    background:color-mix(in srgb,var(--titlebar-surface) 86%,transparent);
+    -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+  }
+}
+.mac .sidebar-toggle {
+  top:calc((var(--titlebar-height) - var(--toolbar-control-size)) / 2);
+  left:calc(var(--rail-width) - var(--toolbar-control-size) - 8px);
+}
+.mac.dock-closed .sidebar-toggle { left:var(--closed-toggle-left); }
+.mac.dock-closed .toolbar { padding-left:calc(var(--closed-toggle-left) + var(--toolbar-control-size) + 12px); }
+.mac :is(.sidebar-toggle,.toolbar .icon-button) { width:var(--toolbar-control-size); height:var(--toolbar-control-size); }
+.mac :is(.sidebar-toggle.glass,.toolbar .glass) {
+  background:var(--hover); border:0; box-shadow:none;
+  -webkit-backdrop-filter:none; backdrop-filter:none;
+}
+.mac :is(.sidebar-toggle,.toolbar .icon-button):not(:disabled):hover { background:var(--selected); }
+.mac .transcript-scroll { scroll-padding-top:var(--titlebar-height); }
+.mac .transcript { padding-top:calc(var(--titlebar-height) + 20px); }
+
 @media (max-width:760px) {
   .workspace .sidebar-dock { position:absolute; inset:0 auto 0 0; width:min(var(--rail-width),calc(100vw - 22px)); pointer-events:none; transition:none; }
   .workspace .sidebar { width:calc(100% - 8px); transform:translateX(calc(-100% - 8px)); transition:transform .22s var(--ease); }
+  .workspace.mac .sidebar { width:100%; transform:translateX(-100%); }
   .workspace.overlay-open .sidebar { transform:none; pointer-events:auto; }
   .overlay-open .sidebar-scrim { display:block; position:absolute; z-index:5; inset:0; background:#0003; }
   .workspace .toolbar { padding-left:53px; }
-  .workspace.mac .toolbar { padding-left:128px; }
+  .workspace.mac .toolbar { padding-left:calc(var(--closed-toggle-left) + var(--toolbar-control-size) + 12px); }
   .workspace .sidebar-toggle { left:12px; }
-  .workspace.mac .sidebar-toggle { left:86px; }
+  .workspace.mac .sidebar-toggle { left:var(--closed-toggle-left); }
   .workspace.overlay-open .sidebar-toggle { left:calc(var(--rail-width) - 40px); }
+  .workspace.mac.overlay-open .sidebar-toggle { left:calc(var(--rail-width) - var(--toolbar-control-size) - 8px); }
   .transcript { padding-inline:17px; }.composer-dock { padding-inline:13px; }.running-indicator span { display:none; }
 }
 @media (max-height:590px) { .welcome { justify-content:flex-start; }.welcome > img { width:49px; height:49px; } }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
-@media (prefers-reduced-transparency:reduce) { .glass,.frosted { background:var(--raised); backdrop-filter:none; -webkit-backdrop-filter:none; } .top-edge::before { backdrop-filter:none; -webkit-backdrop-filter:none; } }
+@media (prefers-reduced-transparency:reduce) {
+  .glass,.frosted { background:var(--raised); backdrop-filter:none; -webkit-backdrop-filter:none; }
+  .top-edge::before { backdrop-filter:none; -webkit-backdrop-filter:none; }
+  .mac .toolbar::before { background:var(--titlebar-surface); backdrop-filter:none; -webkit-backdrop-filter:none; transition:none; }
+}
