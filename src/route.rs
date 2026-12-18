@@ -283,10 +283,11 @@ impl Routes {
             .tools
             .iter()
             .filter_map(|tool| {
-                // The local output store and the runner broker are never lent.
+                // The output store, runner broker, and run status are host-owned.
                 if matches!(
                     tool.name.as_str(),
                     crate::results::CONTINUE
+                        | crate::control::CONNECTIONS
                         | crate::toolbox::RUNNER_READ
                         | crate::toolbox::RUNNER_EXEC
                 ) {
@@ -329,6 +330,26 @@ impl Routes {
         let mut seen = std::collections::HashSet::new();
         machines.retain(|machine| seen.insert(machine.clone()));
         machines
+    }
+
+    pub(crate) fn connection_catalog(&self) -> Value {
+        let mut shared = Vec::new();
+        let mut client_only = Vec::new();
+        for (tool, on) in &self.on {
+            match on {
+                On::Either => &mut shared,
+                On::Client => &mut client_only,
+            }
+            .push(tool.as_str());
+        }
+        shared.sort_unstable();
+        client_only.sort_unstable();
+        json!({
+            "default_host": self.host,
+            "lending_client": self.client,
+            "host_or_live_follower_tools": shared,
+            "lending_client_only_tools": client_only,
+        })
     }
 
     pub fn routable(&self, tool: &str) -> bool {
@@ -464,6 +485,7 @@ mod tests {
     fn host_only_tools_cannot_be_lent_by_a_client() {
         for name in [
             crate::results::CONTINUE,
+            crate::control::CONNECTIONS,
             crate::toolbox::RUNNER_READ,
             crate::toolbox::RUNNER_EXEC,
         ] {

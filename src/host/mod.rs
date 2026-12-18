@@ -41,7 +41,7 @@ use crate::models;
 use crate::naming;
 use crate::notes::Notes;
 use crate::permissions::Permissions;
-use crate::preamble::{Hosting, Setting};
+use crate::preamble::{Hosting, Setting, Submission};
 use crate::protocol::{
     Activities, Activity, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult,
     ClientInfo, Decision, Defaults, EditLatest, EditTarget, Ending, Event, FollowerId, LatestEdit,
@@ -175,6 +175,7 @@ struct CurrentProject {
 struct Answering {
     model: Model,
     request: RunRequest,
+    submission: Submission,
     skills: Found,
     live: Arc<compaction::Live>,
     user_started: bool,
@@ -870,6 +871,12 @@ impl Host {
         claimed: Option<&str>,
         expected_wake: Option<&Arc<Wake>>,
     ) -> Result<Events, ThreadError> {
+        let submission = Submission::from_request(
+            &request,
+            machine.as_deref(),
+            matches!(self.hosting, Hosting::Local).then_some(self.name.as_str()),
+            expected_wake.is_some(),
+        );
         // A client on this machine lends tools the host has already.
         if let Some(client) = &mut request.client
             && client
@@ -980,6 +987,7 @@ impl Host {
                 let answering = Answering {
                     model,
                     request,
+                    submission,
                     skills: self.skills(),
                     live: Arc::new(live),
                     user_started: origin == ThreadOrigin::User,
@@ -1433,6 +1441,7 @@ impl Host {
         let Answering {
             model,
             request,
+            submission,
             skills,
             live: compaction,
             ..
@@ -1458,7 +1467,7 @@ impl Host {
             hosting: self.hosting,
             host: &machine,
             client: request.client.as_ref().filter(|_| !local),
-            surface: request.surface,
+            submission,
             model: &request.options.model,
             started: id.started(),
             thread: id,
@@ -1539,6 +1548,11 @@ impl Host {
             }),
             dynamic(control::Catalog {
                 ctx: context.clone(),
+            }),
+            dynamic(control::Connections {
+                run: run.clone(),
+                submission: submission.clone(),
+                routes: routes.clone(),
             }),
             dynamic(control::Subagents {
                 ctx: context.clone(),
@@ -1763,6 +1777,7 @@ impl Host {
             live,
             user_started,
             memory_scope,
+            ..
         } = answering;
         let restart = request
             .client

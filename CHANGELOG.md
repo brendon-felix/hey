@@ -5,8 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Let agents distinguish the turn's reported submission origin from live tool-capable conversation followers and separately enrolled runners.
 - Add separately approved, time- and output-bounded shell commands on machine runners that opt in on both the host and the runner.
-
 - Pilot opt-in, read-only machine runners for hosted agents. An enrolled macOS or Linux runner can serve bounded text reads without joining a conversation. See the [machine runner guide](MACHINE-RUNNERS.md).
 - Start subagents when a model supplies a blank optional agent ID instead of omitting it.
 - Apply file-tool argument aliases before checking client directory grants and capturing undo state.

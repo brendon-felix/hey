@@ -440,8 +440,8 @@ pub struct RunRequest {
     /// The condition `/goal` set, which the answer is judged against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
-    /// How the user is talking to hey, as the model is told.
-    #[serde(default)]
+    /// How this turn was submitted; absent on clients that do not report it.
+    #[serde(default, skip_serializing_if = "Surface::is_unknown")]
     pub surface: Surface,
 }
 
@@ -449,8 +449,10 @@ pub struct RunRequest {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Surface {
-    /// The interactive REPL in a terminal.
+    /// The client did not report how it submitted this turn.
     #[default]
+    Unknown,
+    /// The interactive REPL in a terminal.
     Repl,
     /// One message given as arguments, answered in the terminal.
     Once,
@@ -460,7 +462,7 @@ pub enum Surface {
     Json,
     /// `--acp`: an editor drives hey through the Agent Client Protocol.
     Acp,
-    /// The native Android client follows a shared thread.
+    /// The native Android client submitted this turn.
     Android,
     /// A script or user submitted work without following the run.
     Background,
@@ -474,7 +476,17 @@ static SURFACE: std::sync::OnceLock<Surface> = std::sync::OnceLock::new();
 impl Surface {
     /// The surface of this process, set once at startup.
     pub fn current() -> Self {
-        SURFACE.get().copied().unwrap_or_default()
+        SURFACE.get().copied().unwrap_or(Self::Repl)
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
+
+    /// Older REPL clients omitted `surface` but still handle terminal actions.
+    /// This fallback does not identify a turn as coming from a REPL.
+    pub fn accepts_terminal_actions(self) -> bool {
+        matches!(self, Self::Unknown | Self::Repl)
     }
 
     pub fn set(surface: Surface) {

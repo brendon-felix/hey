@@ -43,6 +43,7 @@ const DIRECT: &[&str] = &[
     "download",
     "skill",
     "ask_user",
+    crate::control::CONNECTIONS,
     crate::projects::TOOL,
     crate::subagents::TOOL,
     crate::subagents::RESUME,

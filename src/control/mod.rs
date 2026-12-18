@@ -16,6 +16,7 @@
 //! default; those that start work or change files ask.
 
 mod catalog;
+mod connections;
 mod misc;
 mod settings;
 mod subagents;
@@ -33,6 +34,7 @@ use crate::protocol::{ClientAction, ClientInfo, Event, RunOptions, Surface};
 use crate::sessions::SessionId;
 
 pub use catalog::Catalog;
+pub use connections::Connections;
 pub use misc::{EnterPlan, Goal, Init, Undo};
 pub use settings::Settings;
 pub use subagents::Subagents;
@@ -47,13 +49,22 @@ pub const ENTER_PLAN: &str = "enter_plan";
 pub const GOAL: &str = "goal";
 pub const SETTINGS: &str = "settings";
 pub const CATALOG: &str = "catalog";
+pub const CONNECTIONS: &str = "conversation_connections";
 pub const INIT: &str = "init_agents_md";
 pub const SUBAGENTS: &str = "subagent_view";
 
 /// The tools allowed without asking: they look, or change only what the
 /// user sees or this conversation's own settings.
-pub const ALLOWED: [&str; 8] = [
-    THREADS, TERMINAL, ENTER_PLAN, GOAL, SETTINGS, CATALOG, INIT, SUBAGENTS,
+pub const ALLOWED: [&str; 9] = [
+    THREADS,
+    TERMINAL,
+    ENTER_PLAN,
+    GOAL,
+    SETTINGS,
+    CATALOG,
+    INIT,
+    SUBAGENTS,
+    CONNECTIONS,
 ];
 
 /// The tools that ask unless configured otherwise: they start work in
@@ -61,7 +72,15 @@ pub const ALLOWED: [&str; 8] = [
 pub const ASKING: [&str; 2] = [THREAD_MESSAGE, UNDO];
 
 /// The tools plan mode lets run: those that change nothing that matters.
-pub const PLANNING: [&str; 6] = [THREADS, ENTER_PLAN, GOAL, SETTINGS, CATALOG, SUBAGENTS];
+pub const PLANNING: [&str; 7] = [
+    THREADS,
+    ENTER_PLAN,
+    GOAL,
+    SETTINGS,
+    CATALOG,
+    SUBAGENTS,
+    CONNECTIONS,
+];
 
 /// Every tool here, for the host to give permissions to.
 pub fn names() -> impl Iterator<Item = &'static str> {
@@ -92,14 +111,11 @@ impl Context {
     /// Has the terminal showing this conversation do `action` once the
     /// answer ends; refused where no terminal does.
     pub fn terminal(&self, action: ClientAction) -> Result<(), ToolExecutionError> {
-        match self.surface {
-            Surface::Repl => {
-                self.run.emit(Event::Client { action });
-                Ok(())
-            }
-            _ => Err(failed(
-                "this needs hey's interactive terminal, which is not showing this conversation",
-            )),
+        if self.surface.accepts_terminal_actions() {
+            self.run.emit(Event::Client { action });
+            Ok(())
+        } else {
+            Err(failed("this needs hey's interactive terminal"))
         }
     }
 }

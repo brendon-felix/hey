@@ -8,8 +8,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDateTime;
+use serde::Serialize;
 
-use crate::protocol::{ClientInfo, Machine, Surface};
+use crate::protocol::{ClientInfo, Machine, RunRequest, Surface};
 use crate::sessions::SessionId;
 use crate::skills::Source;
 
@@ -30,13 +31,107 @@ pub enum Hosting {
     Served { listen: SocketAddr },
 }
 
+/// How this run was submitted, captured at admission, not inferred from who's
+/// following it later or from the client settings a continuation inherits.
+#[derive(Debug, Clone, Serialize)]
+pub struct Submission {
+    pub machine: Option<String>,
+    pub surface: &'static str,
+    #[serde(skip)]
+    surface_detail: Option<&'static str>,
+}
+
+impl Submission {
+    pub fn from_request(
+        request: &RunRequest,
+        submitting_machine: Option<&str>,
+        local_host: Option<&str>,
+        automatic: bool,
+    ) -> Self {
+        let machine = if automatic || request.surface == Surface::Thread {
+            None
+        } else {
+            submitting_machine
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| local_host.filter(|_| request.client.is_none()))
+                .or_else(|| {
+                    let client = request.client.as_ref()?;
+                    client
+                        .lent
+                        .as_ref()
+                        .map(|lent| lent.machine.as_str())
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| {
+                            client
+                                .machine
+                                .hostname
+                                .as_deref()
+                                .filter(|name| !name.trim().is_empty())
+                        })
+                })
+                .map(str::to_owned)
+        };
+        let (surface, surface_detail) = if automatic {
+            ("host continuation", None)
+        } else {
+            match request.surface {
+                Surface::Unknown => ("unknown", None),
+                Surface::Repl => ("interactive terminal", None),
+                Surface::Once => (
+                    "single-message CLI",
+                    Some(
+                        "The submitting CLI exits after printing the reply; avoid unnecessary follow-up questions.",
+                    ),
+                ),
+                Surface::Print => (
+                    "plain-output CLI",
+                    Some("The submitting CLI is noninteractive; keep the reply clean and plain."),
+                ),
+                Surface::Json => ("JSON", None),
+                Surface::Acp => ("Agent Client Protocol", None),
+                Surface::Android => ("Android", None),
+                Surface::Background => (
+                    "background submission",
+                    Some(
+                        "For a requested alert, use `push_notify` if configured and the user wants push or has no connected desktop. Otherwise use `desktop_notify` when reachable. Do not duplicate alerts or notify for routine results.",
+                    ),
+                ),
+                Surface::Thread => (
+                    "another conversation's agent",
+                    Some(
+                        "The sender can read your reply using `threads`, and you can message it back with `thread_message` if it needs more.",
+                    ),
+                ),
+            }
+        };
+        Self {
+            machine,
+            surface,
+            surface_detail,
+        }
+    }
+
+    fn line(&self) -> String {
+        let machine = self
+            .machine
+            .as_deref()
+            .map_or_else(|| "unknown".to_owned(), |name| format!("`{name}`"));
+        let detail = self
+            .surface_detail
+            .map_or_else(String::new, |text| format!(" {text}"));
+        format!(
+            "Initial turn submission: surface {}; machine {machine}.{detail}",
+            self.surface
+        )
+    }
+}
+
 /// Everything the model is told about one run's surroundings.
 pub struct Setting<'a> {
     pub hosting: Hosting,
     pub host: &'a Machine,
     pub client: Option<&'a ClientInfo>,
-    /// How the user is talking to hey.
-    pub surface: Surface,
+    pub submission: &'a Submission,
     pub model: &'a str,
     pub started: Option<NaiveDateTime>,
     pub thread: &'a SessionId,
@@ -116,9 +211,12 @@ impl Setting<'_> {
             )
         });
         format!(
-            "Conversation `{}`{started}. {}",
+            "Conversation `{}`{started}. {} This describes the run's initial submission, not who is \
+             reading it now. Use `conversation_connections` for live tool-capable follower \
+             machines and tool routing. A follower is not evidence of the submission surface, \
+             and runner enrollment is separate from following and ordinary tool routing.",
             self.thread.as_str(),
-            self.surface_line()
+            self.submission.line()
         )
     }
 
@@ -184,101 +282,33 @@ impl Setting<'_> {
     }
 
     fn user_line(&self) -> Option<String> {
-        let unreachable = "You cannot reach files on their machine; those they mention with `@` \
-                           arrive attached to their message.";
-        match (self.hosting, self.client) {
-            (
-                _,
-                Some(ClientInfo {
-                    machine,
-                    remote,
-                    url,
-                    lent,
-                    ..
-                }),
-            ) => {
+        match self.client {
+            Some(ClientInfo {
+                machine,
+                remote,
+                url,
+                lent,
+                ..
+            }) => {
                 let cwd = machine
                     .cwd
                     .as_deref()
                     .map(|cwd| format!(", working in {cwd},"))
                     .unwrap_or_default();
-                let reach = match lent {
-                    Some(lent) => format!(
-                        "Tools with a `machine` argument run on the machine each call names: the \
-                         host, which is where a call that leaves it out runs, or theirs, `{}`, \
-                         while they have this conversation open there. Name theirs for paths \
-                         on their machine. \
-                         Tools described as running there run only there; files they mention \
-                         with `@` arrive attached to their message.",
-                        lent.machine
-                    ),
-                    None => unreachable.to_owned(),
-                };
-                let reach = format!(
-                    "{reach} Their client may drop out at any time (closed laptop, lost \
-                     connection) and return later; when a call to their machine fails because \
-                     it is gone, do not stop or wait on them: carry on with what the host can \
-                     do, use what is already synced to the host, and say what remains for when \
-                     they reconnect. When what remains needs their machine and you could do \
-                     nothing more without it, call `resume_on_reconnect` with a note to \
-                     yourself, then end your reply: the host continues the conversation by \
-                     itself when they reconnect."
-                );
+                let reach = lent.as_ref().map_or_else(String::new, |lent| format!(
+                    " `{}` supplied client tool definitions for this run. This does not mean it \
+                     is still following. If it disconnects, carry on with the host and synced \
+                     files. If blocked by its absence, use `resume_on_reconnect` to continue \
+                     when it comes back.",
+                    lent.machine,
+                ));
                 Some(format!(
-                    "The user is on {}{cwd} and reaches the host as remote `{remote}` at {url}. \
-                     {reach}",
+                    "Client context supplied for the run describes {}{cwd} and remote \
+                     `{remote}` at {url}.{reach}",
                     describe(machine)
                 ))
             }
-            (Hosting::Served { .. }, None) => Some(format!(
-                "The user reaches the host from another machine, which their client did not \
-                 describe. {unreachable}"
-            )),
-            (Hosting::Local | Hosting::Background, None) => None,
-        }
-    }
-
-    /// How the user is talking to hey, which decides how replies are shown.
-    fn surface_line(&self) -> String {
-        match self.surface {
-            Surface::Repl => "The user talks to you in hey's interactive terminal REPL; they \
-                              see your replies as they stream and can answer questions or \
-                              approve tool calls."
-                .into(),
-            Surface::Once => "The user ran hey from a terminal with a single message; your \
-                              reply is printed there and the session ends after it, so do not \
-                              ask follow-up questions you need answered to proceed."
-                .into(),
-            Surface::Print => "hey runs non-interactively (`--print`): your reply goes to \
-                               stdout for a script or pipe, and no one can answer questions, \
-                               so decide sensibly and keep the output clean and plain."
-                .into(),
-            Surface::Json => "hey runs non-interactively (`--json`): a program reads your \
-                              reply as a stream of JSON events, and no one can answer \
-                              questions, so decide sensibly."
-                .into(),
-            Surface::Background => "This prompt was submitted in the background. The user can \
-                                    open the thread later to read the reply or answer approvals. \
-                                    For an alert the user asked for, use `push_notify` if \
-                                    configured and the user wants push or has no connected \
-                                    desktop. Otherwise use `desktop_notify` when reachable. \
-                                    Do not duplicate alerts or notify for routine results."
-                .into(),
-            Surface::Thread => "Another conversation's agent started this run by sending you \
-                                a message with `thread_message`; no user is reading as you \
-                                go, and no one can answer questions. Do what it asks and \
-                                end with a reply that says what you did or found: the \
-                                sender can read it with `threads`, and you can message it \
-                                back with `thread_message` if it needs more."
-                .into(),
-            Surface::Android => "The user is following this conversation in hey's Android app. \
-                                 They see replies as they stream, and can answer follow-up \
-                                 questions in the app. Use concise Markdown that reads well on \
-                                 a phone; do not rely on terminal-only UI or tools."
-                .into(),
-            Surface::Acp => {
-                "The user is following this conversation in an editor's chat panel.".into()
-            }
+            None => None,
         }
     }
 

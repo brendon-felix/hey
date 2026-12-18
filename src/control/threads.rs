@@ -265,7 +265,7 @@ impl Tool for Threads {
                 }
             }
             Action::New => {
-                if self.ctx.surface != Surface::Repl {
+                if !self.ctx.surface.accepts_terminal_actions() {
                     return Err(failed(
                         "starting a blank conversation needs hey's interactive terminal",
                     ));

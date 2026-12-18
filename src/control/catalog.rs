@@ -26,8 +26,8 @@ and price; the one in use is marked. Use these for `settings` `model` and `subag
 - `thinking`: the thinking levels, and the one in use.\n\
 - `themes`: the highlighting themes, and the one in use.\n\
 - `host`: the host you run on: its name, machine, working directory, how it is reached, the \
-config file, where conversations, memories and skills are kept, and the machines the user \
-connects from.\n\
+config file, and where conversations and memories are kept. For live followers, use \
+`conversation_connections`.\n\
 - `tools`: every tool with its permission (allow, confirm, deny) in this conversation, and \
 whether plan mode lets it run.\n\
 - `mcp`: the MCP servers and how connecting went, and the prompts they offer.\n\
@@ -423,7 +423,7 @@ impl Catalog {
         {
             writeln!(
                 out,
-                "The user's client: {} ({}, {}) reaching the host as `{}` at {}",
+                "Client context supplied for this run: {} ({}, {}), remote `{}` at {}",
                 client.machine.hostname.as_deref().unwrap_or("unknown"),
                 client.machine.os,
                 client.machine.arch,
