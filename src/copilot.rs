@@ -6,13 +6,15 @@
 //! about half an hour, exchanged for a GitHub token, so models are connected
 //! with a client that signs every request with the current session.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use http::header::{AUTHORIZATION, HeaderValue};
 use http::{Request, Uri};
-use rig_core::catalog::Catalog;
+use rig_core::catalog::{Catalog, ModelFacts, ModelSpec};
 use rig_core::http_client::{
     self, Bytes, DynHttpClient, HttpClientExt, LazyBody, MultipartForm, Response, StreamingResponse,
 };
@@ -30,6 +32,9 @@ use rig_core::providers::registry::ConnectOptions;
 use rig_core::providers::registry::ProviderId;
 use rig_core::wasm_compat::WasmCompatSend;
 use rig_core::{DynModel, Model};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::config;
 
@@ -87,50 +92,211 @@ pub fn signed(options: ConnectOptions) -> Result<ConnectOptions> {
 /// models alone, so the endpoints Copilot's `/models` lists for the model
 /// decide here, or a guess by its name until they are known.
 pub fn connect(id: &str, base_url: Option<String>) -> Result<DynModel<Completion>> {
-    let stale = endpoints_file()
-        .and_then(|path| Ok(std::fs::metadata(path)?.modified()?.elapsed()?))
-        .map_or(true, |age| age > std::time::Duration::from_secs(24 * 3600));
-    if stale && let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        runtime.spawn(refresh_endpoints(base_url.clone()));
-    }
-    let responses = match endpoints().and_then(|known| known.get(id).cloned()) {
-        // Some models list `/chat/completions` yet answer there with
-        // `no_available_model_endpoints`, so `/responses` wins when listed.
-        Some(paths) => paths.iter().any(|p| p == "/responses"),
-        None => guess_responses(id),
+    let session = session()?;
+    let config = model_config(base_url.as_deref());
+    let scope = saved_scope(&config);
+    let cache = cache_file().ok().and_then(read_cache);
+    let current = match cache.as_ref() {
+        Some((Cache::Scoped(cache), fresh)) if Some(&cache.scope) == scope.as_ref() => {
+            Some((&cache.models, *fresh))
+        }
+        _ => None,
     };
-    let mut config = OpenAIConfig::with_key(&DIALECT, UNSIGNED).with_route(match responses {
-        true => Route::Responses,
-        false => Route::Chat,
-    });
-    if let Some(url) = base_url {
-        config = config.with_base_url(url);
+    if !current.is_some_and(|(_, fresh)| fresh)
+        && let Ok(runtime) = tokio::runtime::Handle::try_current()
+    {
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(5), refresh_metadata(base_url)).await;
+        });
     }
-    Ok(Model::new(OpenAiWire::new(config, id), session()?).into())
+    let metadata = current.and_then(|(models, _)| models.get(id));
+    let endpoints = metadata
+        .and_then(|model| model.endpoints.as_deref())
+        .or_else(|| {
+            // The old cache had no endpoint or account scope. Use it only as a
+            // routing hint for the default URL until an authenticated refresh.
+            if config.base_url == DIALECT.base_url
+                && let Some((Cache::Legacy(models), _)) = &cache
+            {
+                return models.get(id).map(Vec::as_slice);
+            }
+            None
+        });
+    let fresh_metadata = current.filter(|(_, fresh)| *fresh).and(metadata);
+    Ok(Model::new(model_wire(config, id, endpoints, fresh_metadata), session).into())
 }
 
-/// Where the endpoints each model takes, as `/models` last listed them, are kept.
-fn endpoints_file() -> Result<PathBuf> {
+fn model_config(base_url: Option<&str>) -> OpenAIConfig {
+    let config = OpenAIConfig::with_key(&DIALECT, UNSIGNED);
+    match base_url {
+        Some(url) => config.with_base_url(url),
+        None => config,
+    }
+}
+
+fn model_wire(
+    config: OpenAIConfig,
+    id: &str,
+    endpoints: Option<&[String]>,
+    metadata: Option<&ModelMetadata>,
+) -> OpenAiWire {
+    // Some models list `/chat/completions` yet answer there with
+    // `no_available_model_endpoints`, so `/responses` wins when listed.
+    let responses = endpoints.map_or_else(
+        || guess_responses(id),
+        |paths| paths.iter().any(|p| p == "/responses"),
+    );
+    let wire = OpenAiWire::new(
+        config.with_route(if responses {
+            Route::Responses
+        } else {
+            Route::Chat
+        }),
+        id,
+    );
+    let Some(metadata) = metadata.filter(|meta| meta.has_limits()) else {
+        return wire;
+    };
+    let Some(provider) = ProviderId::catalog(VENDOR) else {
+        return wire;
+    };
+    let mut spec = Catalog::builtin()
+        .get_exact(provider, id)
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut spec = ModelSpec::new(provider, id);
+            // Preserve the Copilot chat wire's image handling for unknown IDs.
+            spec.input.image = true;
+            spec
+        });
+    spec.max_input_tokens = metadata.input.or(spec.max_input_tokens);
+    spec.context_window = metadata.context.or(spec.context_window);
+    spec.max_output_tokens = metadata.output.or(spec.max_output_tokens);
+    wire.with_facts(ModelFacts::new(spec))
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct ModelMetadata {
+    endpoints: Option<Vec<String>>,
+    input: Option<u32>,
+    context: Option<u32>,
+    output: Option<u32>,
+}
+
+impl ModelMetadata {
+    fn has_limits(&self) -> bool {
+        self.input.is_some() || self.context.is_some() || self.output.is_some()
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct ScopedCache {
+    scope: [u8; 32],
+    models: HashMap<String, ModelMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Cache {
+    Scoped(ScopedCache),
+    Legacy(HashMap<String, Vec<String>>),
+}
+
+fn cache_file() -> Result<PathBuf> {
     Ok(config::data_dir()?.join("copilot-endpoints.json"))
 }
 
-fn endpoints() -> Option<std::collections::HashMap<String, Vec<String>>> {
-    let text = std::fs::read_to_string(endpoints_file().ok()?).ok()?;
-    serde_json::from_str(&text).ok()
+fn read_cache(path: PathBuf) -> Option<(Cache, bool)> {
+    let file = std::fs::File::open(path).ok()?;
+    let fresh = file
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age <= Duration::from_secs(24 * 3600));
+    let cache = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    Some((cache, fresh))
 }
 
-/// Asks Copilot which endpoints each model takes and keeps the answer, so
-/// `connect` routes by it. Fails quietly: routing then falls back to a guess.
-pub async fn refresh_endpoints(base_url: Option<String>) {
+/// Rig's Copilot AuthContext does not expose an account ID. Read only the
+/// non-secret session endpoint and sign-in fingerprint from rig 0.46's
+/// saved record. If its shape changes, the cache is not trusted.
+fn saved_scope(config: &OpenAIConfig) -> Option<[u8; 32]> {
+    let file = std::fs::File::open(record().ok()?).ok()?;
+    cache_scope(config, std::io::BufReader::new(file))
+}
+
+fn cache_scope(config: &OpenAIConfig, record: impl std::io::Read) -> Option<[u8; 32]> {
+    #[derive(Deserialize)]
+    struct Saved {
+        bootstrap_token_fingerprint: String,
+        endpoints: Option<Endpoints>,
+    }
+    #[derive(Deserialize)]
+    struct Endpoints {
+        api: Option<String>,
+    }
+    let saved: Saved = serde_json::from_reader(record).ok()?;
+    if saved.bootstrap_token_fingerprint.is_empty() {
+        return None;
+    }
+    let uri = models_uri(config, saved.endpoints.and_then(|urls| urls.api).as_deref())?;
+    Some(Sha256::digest(format!("{}\n{uri}", saved.bootstrap_token_fingerprint)).into())
+}
+
+fn models_uri(config: &OpenAIConfig, session_base: Option<&str>) -> Option<Uri> {
+    let uri = format!("{}/models", config.base_url.trim_end_matches('/'))
+        .parse()
+        .ok()?;
+    at_session_base(&uri, session_base).unwrap_or(Ok(uri)).ok()
+}
+
+fn parse_metadata(value: &Value) -> HashMap<String, ModelMetadata> {
+    let positive = |value: &Value| u32::try_from(value.as_u64()?).ok().filter(|n| *n != 0);
+    value["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model["id"].as_str().filter(|id| !id.is_empty())?;
+            let endpoints = model["supported_endpoints"]
+                .as_array()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter_map(|path| path.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|paths| !paths.is_empty());
+            let limits = &model["capabilities"]["limits"];
+            let metadata = ModelMetadata {
+                endpoints,
+                input: positive(&limits["max_prompt_tokens"]),
+                context: positive(&limits["max_context_window_tokens"]),
+                output: positive(&limits["max_output_tokens"]),
+            };
+            (metadata.endpoints.is_some() || metadata.has_limits())
+                .then(|| (id.to_owned(), metadata))
+        })
+        .collect()
+}
+
+/// Refreshes the cache from the API the completion session actually uses.
+/// A failure leaves the last cache intact and never prevents a connection.
+async fn refresh_metadata(base_url: Option<String>) {
     let Ok(session) = session() else { return };
+    let config = model_config(base_url.as_deref());
+    let scope = saved_scope(&config);
     let Ok(context) = session.auth.auth_context(&session.http).await else {
         return;
     };
-    let base = base_url
-        .or(context.api_base.clone())
-        .unwrap_or_else(|| format!("https://{DEFAULT_HOST}"));
-    let url = format!("{}/models", base.trim_end_matches('/'));
-    let Ok(request) = Request::get(url)
+    let Some(scope) = scope.filter(|scope| saved_scope(&config).as_ref() == Some(scope)) else {
+        return;
+    };
+    let Some(uri) = models_uri(&config, context.api_base.as_deref()) else {
+        return;
+    };
+    let Ok(request) = Request::get(uri)
         .header(
             AUTHORIZATION,
             format!("Bearer {}", context.api_key.expose()),
@@ -144,30 +310,25 @@ pub async fn refresh_endpoints(base_url: Option<String>) {
     let Ok(response) = session.http.send::<_, Bytes>(request).await else {
         return;
     };
+    if !response.status().is_success() {
+        return;
+    }
     let Ok(body) = response.into_body().await else {
         return;
     };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+    let Ok(value) = serde_json::from_slice(&body) else {
         return;
     };
-    let mut known = std::collections::HashMap::new();
-    for model in value["data"].as_array().into_iter().flatten() {
-        let (Some(id), Some(paths)) = (
-            model["id"].as_str(),
-            model["supported_endpoints"].as_array(),
-        ) else {
-            continue;
-        };
-        let paths: Vec<String> = paths
-            .iter()
-            .filter_map(|p| p.as_str().map(str::to_owned))
-            .collect();
-        known.insert(id.to_owned(), paths);
+    let models = parse_metadata(&value);
+    if models.is_empty() || saved_scope(&config).as_ref() != Some(&scope) {
+        return;
     }
-    if !known.is_empty()
-        && let (Ok(path), Ok(text)) = (endpoints_file(), serde_json::to_string(&known))
+    let Ok(path) = cache_file() else { return };
+    let Some(dir) = path.parent() else { return };
+    if let Ok(mut file) = tempfile::NamedTempFile::new_in(dir)
+        && serde_json::to_writer(&mut file, &ScopedCache { scope, models }).is_ok()
     {
-        let _ = std::fs::write(path, text);
+        let _ = file.persist(path);
     }
 }
 
@@ -196,12 +357,8 @@ fn guess_responses(id: &str) -> bool {
 /// The chat models the signed-in plan offers, at `base_url` when one is
 /// configured.
 pub async fn models(base_url: Option<String>) -> Result<Vec<ModelInfo>> {
-    let config = OpenAIConfig::with_key(&DIALECT, UNSIGNED);
-    let config = match base_url.clone() {
-        Some(url) => config.with_base_url(url),
-        None => config,
-    };
-    refresh_endpoints(base_url.clone()).await;
+    let config = model_config(base_url.as_deref());
+    refresh_metadata(base_url).await;
     let models = Model::new(Models::new(config), session()?).list().await?;
     Ok(models
         .into_iter()
@@ -374,7 +531,14 @@ fn request_reasoning_summary(body: &mut serde_json::Value) -> bool {
 /// `uri` at the session's endpoint, unless it was sent to another host than
 /// Copilot's default, such as a configured `base_url`.
 fn rebased(uri: &Uri, context: &AuthContext) -> Option<Result<Uri, http::uri::InvalidUri>> {
-    let base = context.api_base.as_deref()?;
+    at_session_base(uri, context.api_base.as_deref())
+}
+
+fn at_session_base(
+    uri: &Uri,
+    session_base: Option<&str>,
+) -> Option<Result<Uri, http::uri::InvalidUri>> {
+    let base = session_base?;
     (uri.host() == Some(DEFAULT_HOST)).then(|| {
         let path = uri.path_and_query().map_or("", |path| path.as_str());
         format!("{}{path}", base.trim_end_matches('/')).parse()
@@ -434,7 +598,108 @@ impl HttpClientExt for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
+
+    #[test]
+    fn metadata_keeps_distinct_limits_even_without_endpoints() {
+        let models = parse_metadata(&json!({"data": [
+            {"id": "example", "capabilities": {"limits": {
+                "max_prompt_tokens": 175_000,
+                "max_context_window_tokens": 200_000,
+                "max_output_tokens": 20_000,
+            }}},
+            {"id": "invalid", "supported_endpoints": ["/responses", 42], "capabilities": {"limits": {
+                "max_prompt_tokens": "123",
+                "max_context_window_tokens": 4_294_967_296_u64,
+                "max_output_tokens": 0,
+            }}},
+            {"supported_endpoints": ["/responses"]}
+        ]}));
+        let model = &models["example"];
+        assert_eq!(
+            (model.input, model.context, model.output),
+            (Some(175_000), Some(200_000), Some(20_000))
+        );
+        assert!(model.endpoints.is_none());
+        assert!(!models["invalid"].has_limits());
+        assert_eq!(
+            models["invalid"].endpoints.as_deref().unwrap(),
+            ["/responses"]
+        );
+        assert_eq!(models.len(), 2);
+    }
+
+    #[test]
+    fn metadata_binds_the_exact_connected_spec_on_either_route() {
+        let metadata = ModelMetadata {
+            input: Some(175_000),
+            ..ModelMetadata::default()
+        };
+        for path in ["/responses", "/chat/completions"] {
+            let wire = model_wire(
+                model_config(None),
+                "unknown",
+                Some(&[path.into()]),
+                Some(&metadata),
+            );
+            assert_eq!(
+                matches!(wire, OpenAiWire::Responses(_)),
+                path == "/responses"
+            );
+            let model: DynModel<Completion> = Model::new(wire, rig_reqwest::shared()).into();
+            let spec = model.spec().unwrap();
+            assert_eq!(spec.reference(), "copilot/unknown");
+            assert_eq!(spec.input_limit(), Some(175_000));
+            assert_eq!(spec.context_window, None);
+            assert!(spec.input.image);
+        }
+        let wire = model_wire(model_config(None), "unknown", None, None);
+        let model: DynModel<Completion> = Model::new(wire, rig_reqwest::shared()).into();
+        assert!(model.spec().is_none());
+    }
+
+    #[test]
+    fn legacy_cache_is_routing_only_and_new_cache_retains_scope() {
+        let legacy = serde_json::from_value::<Cache>(json!({"example": ["/responses"]})).unwrap();
+        assert!(matches!(legacy, Cache::Legacy(models) if models["example"] == ["/responses"]));
+        let cache = ScopedCache {
+            scope: [7; 32],
+            models: parse_metadata(
+                &json!({"data": [{"id": "example", "capabilities": {"limits": {"max_prompt_tokens": 175_000}}}]}),
+            ),
+        };
+        let loaded: Cache = serde_json::from_value(serde_json::to_value(cache).unwrap()).unwrap();
+        assert!(
+            matches!(loaded, Cache::Scoped(cache) if cache.scope == [7; 32] && cache.models["example"].input == Some(175_000))
+        );
+    }
+
+    #[test]
+    fn metadata_uses_the_same_session_endpoint_as_requests() {
+        let plan = Some("https://api.individual.githubcopilot.com/");
+        assert_eq!(
+            models_uri(&model_config(None), plan).unwrap(),
+            "https://api.individual.githubcopilot.com/models"
+        );
+        assert_eq!(
+            models_uri(&model_config(Some("https://example.test/api/")), plan).unwrap(),
+            "https://example.test/api/models"
+        );
+    }
+
+    #[test]
+    fn metadata_scope_changes_with_sign_in_or_endpoint() {
+        let default = model_config(None);
+        let custom = model_config(Some("https://example.test/api"));
+        let first = br#"{"bootstrap_token_fingerprint":"first"}"#.as_slice();
+        let second = br#"{"bootstrap_token_fingerprint":"second"}"#.as_slice();
+        let plan = br#"{"bootstrap_token_fingerprint":"first","endpoints":{"api":"https://api.individual.githubcopilot.com"}}"#.as_slice();
+        let scope = cache_scope(&default, first).unwrap();
+        assert_ne!(Some(scope), cache_scope(&default, second));
+        assert_ne!(Some(scope), cache_scope(&default, plan));
+        assert_ne!(Some(scope), cache_scope(&custom, first));
+        assert_eq!(cache_scope(&default, br#"{}"#.as_slice()), None);
+    }
 
     fn adapted(path: &str, body: Value) -> Value {
         let mut request = Request::post(path)

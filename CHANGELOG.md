@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Compact and continue when an assembled model request exceeds hey's local context budget, if summarizing older history makes it fit.
+- Use Copilot's reported model limits when available instead of falling back to a generic context budget.
 - Fix `install.nu` failing to find the built Windows installer when the bundle path contains backslashes.
 - Let agents distinguish the turn's reported submission origin from live tool-capable conversation followers and separately enrolled runners.
 - Add separately approved, time- and output-bounded shell commands on machine runners that opt in on both the host and the runner.

@@ -1676,12 +1676,10 @@ impl Host {
             agent::builder(model, tools, routes, permissions, run.clone(), Some(hooks))
                 .name("hey")
                 .preamble(&policy)
-                .add_hook(crate::request_context::Present::new(
-                    model,
-                    context,
-                    turn,
-                    notes.clone(),
-                ))
+                .add_hook(
+                    crate::request_context::Present::new(model, context, turn, notes.clone())
+                        .with_compaction(compaction.clone()),
+                )
                 .default_max_turns(conf.max_turns)
                 .memory(self.sessions.store())
                 .tool(results.reader())

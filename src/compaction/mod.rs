@@ -118,9 +118,10 @@ impl Compactor {
             }
             None => model.clone(),
         };
-        let threshold = spec.input_limit().map_or(config.threshold, |window| {
-            config.threshold.min(u64::from(window) / 10 * 9)
-        });
+        let input_limit = spec
+            .input_limit()
+            .map_or(crate::request_context::UNKNOWN_INPUT_TOKENS, u64::from);
+        let threshold = config.threshold.min(input_limit / 10 * 9);
         let defaults = CompactionPolicy::default();
         // What is kept as it is stays well under the threshold, so the
         // conversation is not due again at once.
@@ -163,6 +164,10 @@ impl Compactor {
     /// tell the user; `None` while there is room.
     pub fn nearing(&self, tokens: u64) -> Option<String> {
         length_note(tokens, self.limit, self.auto)
+    }
+
+    pub(crate) fn auto(&self) -> bool {
+        self.auto
     }
 
     /// Whether a model call of about `tokens` should compact first.

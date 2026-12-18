@@ -37,8 +37,8 @@ struct State {
     applied: Option<Applied>,
     /// What the last model call was reported to take in and give back.
     anchor: Option<Anchor>,
-    /// How many messages the last model call was sent, its prompt included.
-    sent: usize,
+    /// The unpatched conversation for the current model call, including its prompt.
+    conversation: Vec<Arc<Message>>,
     /// A compaction the threshold called for failed: the run goes on
     /// without, rather than fail at every call.
     stalled: bool,
@@ -83,7 +83,7 @@ impl Live {
                     tokens,
                     through: history,
                 }),
-                sent: 0,
+                conversation: Vec::new(),
                 stalled: false,
             }),
         }
@@ -108,18 +108,18 @@ impl Live {
     /// it is.
     async fn prepare(
         &self,
-        conversation: &[Arc<Message>],
+        conversation: Vec<Arc<Message>>,
         overhead: u64,
     ) -> (Option<Vec<Arc<Message>>>, Option<String>) {
         let (view, from, summarized, reason) = {
             let mut state = self.lock();
-            state.sent = conversation.len();
-            let view = state.view(conversation);
+            state.conversation = conversation;
+            let view = state.view(&state.conversation);
             let asked = self
                 .run
                 .take_compaction()
                 .map(|focus| CompactReason::Asked { focus });
-            let tokens = state.estimate(conversation, &view, overhead);
+            let tokens = state.estimate(&state.conversation, &view, overhead);
             let due = !state.stalled && self.compactor.due(tokens);
             match asked.or(due.then_some(CompactReason::Threshold)) {
                 None => return (state.history(view), self.compactor.nearing(tokens)),
@@ -129,32 +129,13 @@ impl Live {
                 }
             }
         };
-        self.run.emit(Event::Notice {
-            text: "compacting the conversation…".into(),
-        });
-        let made = self
-            .compactor
-            .summarize(&view, from, &summarized, &reason)
-            .await;
+        let made = self.summarize(&view, from, &summarized, &reason).await;
         let mut state = self.lock();
         match made {
             Ok(Some(summary)) => {
-                // Past the summary standing in for them, the view holds the
-                // conversation's messages from those it kept.
-                let at = state
-                    .applied
-                    .as_ref()
-                    .map_or(summary.upto, |applied| applied.at + summary.upto - 1);
-                tracing::info!(run = ?self.run.id(), at, tokens = summary.before, "compacted");
-                self.run.emit(summary.event());
-                state.applied = conversation.get(at).map(|kept| Applied {
-                    at,
-                    kept: kept.clone(),
-                    message: Arc::new(summary.message()),
-                    state: summary.state,
-                });
-                state.anchor = None;
-                let view = state.view(conversation);
+                let message = Arc::new(summary.message());
+                self.apply(&mut state, summary, message);
+                let view = state.view(&state.conversation);
                 (state.history(view), None)
             }
             Ok(None) => {
@@ -163,29 +144,108 @@ impl Live {
                         text: "nothing to compact yet".into(),
                     });
                 }
-                let note = self
-                    .compactor
-                    .nearing(state.estimate(conversation, &view, overhead));
+                let note =
+                    self.compactor
+                        .nearing(state.estimate(&state.conversation, &view, overhead));
                 (state.history(view), note)
             }
-            Err(error) => {
-                tracing::warn!(run = ?self.run.id(), error = format!("{error:#}"), "cannot compact");
-                self.run.emit(Event::Notice {
-                    text: format!("not compacted: {error:#}"),
-                });
+            Err(_) => {
                 state.stalled |= reason == CompactReason::Threshold;
-                let note = self
-                    .compactor
-                    .nearing(state.estimate(conversation, &view, overhead));
+                let note =
+                    self.compactor
+                        .nearing(state.estimate(&state.conversation, &view, overhead));
                 (state.history(view), note)
             }
         }
     }
 
+    /// Compact once when the assembled request (including its tools and
+    /// workspace) does not fit. Only keep the summary if the revised request fits.
+    pub(crate) async fn recover_overflow(
+        &self,
+        history: &[Arc<Message>],
+        mut fits: impl FnMut(Vec<Arc<Message>>) -> bool,
+    ) {
+        if !self.compactor.auto() {
+            return;
+        }
+        let (view, from, summarized) = {
+            let state = self.lock();
+            let view = state.view(&state.conversation);
+            let (from, summarized) = state.summarized();
+            (view, from, summarized.clone())
+        };
+        // Rig prepends the system instructions and appends the current prompt.
+        // Don't replace history if another request patch changed that suffix.
+        if view.is_empty() || !history.ends_with(&view) {
+            return;
+        }
+        let reason = CompactReason::Overflow;
+        let Some(summary) = self
+            .summarize(&view, from, &summarized, &reason)
+            .await
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let message = Arc::new(summary.message());
+        let revised = history[..history.len() - view.len()]
+            .iter()
+            .cloned()
+            .chain(std::iter::once(message.clone()))
+            .chain(view[summary.upto..].iter().cloned())
+            .collect();
+        if fits(revised) {
+            self.apply(&mut self.lock(), summary, message);
+        }
+    }
+
+    async fn summarize(
+        &self,
+        view: &[Arc<Message>],
+        from: usize,
+        summarized: &SummaryState,
+        reason: &CompactReason,
+    ) -> anyhow::Result<Option<super::Summary>> {
+        self.run.emit(Event::Notice {
+            text: "compacting the conversation…".into(),
+        });
+        let made = self
+            .compactor
+            .summarize(view, from, summarized, reason)
+            .await;
+        if let Err(error) = &made {
+            tracing::warn!(run = ?self.run.id(), error = format!("{error:#}"), "cannot compact");
+            self.run.emit(Event::Notice {
+                text: format!("not compacted: {error:#}"),
+            });
+        }
+        made
+    }
+
+    fn apply(&self, state: &mut State, summary: super::Summary, message: Arc<Message>) {
+        // An existing summary is one message in the view but stands for an
+        // entire prefix of the original conversation.
+        let at = state
+            .applied
+            .as_ref()
+            .map_or(summary.upto, |applied| applied.at + summary.upto - 1);
+        tracing::info!(run = ?self.run.id(), at, tokens = summary.before, "compacted");
+        self.run.emit(summary.event());
+        state.applied = state.conversation.get(at).map(|kept| Applied {
+            at,
+            kept: kept.clone(),
+            message,
+            state: summary.state,
+        });
+        state.anchor = None;
+    }
+
     fn reported(&self, tokens: Option<u64>) {
         let mut state = self.lock();
         // The call's reply follows what it was sent.
-        let through = state.sent + 1;
+        let through = state.conversation.len() + 1;
         state.anchor = tokens.map(|tokens| Anchor { tokens, through });
     }
 
@@ -350,7 +410,7 @@ impl AgentHook for Hook {
             .cloned()
             .chain([Arc::new(event.prompt.clone())])
             .collect();
-        let (history, nearing) = self.0.prepare(&conversation, self.1).await;
+        let (history, nearing) = self.0.prepare(conversation, self.1).await;
         if history.is_none() && nearing.is_none() {
             return CompletionCallAction::continue_run();
         }
@@ -449,6 +509,89 @@ mod tests {
         for index in [0, 1, 4] {
             assert_eq!(out[index], all[index]);
         }
+    }
+
+    #[tokio::test]
+    async fn dispatch_overflow_compacts_and_continues_after_a_tool_call() {
+        let mut usage = Usage::default();
+        usage.total_tokens = Some(1_000);
+        let answering = MockCompletionModel::from_turns([
+            MockTurn::tool_call("1", "fixture", serde_json::json!({})).with_usage(usage),
+            MockTurn::text("done"),
+        ]);
+        let summarizing = MockCompletionModel::text("Earlier work summarized.");
+        let model = Model::scripted("openai/mock", summarizing.clone());
+        let config = config::Compaction {
+            auto: true,
+            threshold: 400_000,
+            model: None,
+        };
+        let compactor = Compactor::new(&config, &model, &Providers::default()).unwrap();
+        let run = Arc::new(Run::new("continue".into(), "openai/mock".into(), 4, || {}));
+        let live = Arc::new(Live::new(
+            compactor,
+            run,
+            2,
+            0,
+            SummaryState::default(),
+            None,
+        ));
+        let workspace = crate::request_context::Workspace::new("Workspace: /fixture".into());
+        let present = crate::request_context::Present::new(
+            &model,
+            workspace,
+            "fixture turn metadata".into(),
+            Arc::new(crate::notes::Notes::load(None, Arc::default())),
+        )
+        .with_compaction(live.clone());
+        let tool = rig_core::tool::DynamicTool::new(
+            rig_core::message::ToolName::new("fixture").unwrap(),
+            "Return fixture text",
+            serde_json::json!({"type":"object"}),
+            |_| Box::pin(async { Ok(rig_core::tool::ToolOutput::text("data ".repeat(18_000))) }),
+        );
+        let reply = AgentBuilder::new(answering.clone())
+            .preamble("fixture policy")
+            .dynamic_tools(vec![tool])
+            .add_hook(Hook(live.clone(), 0))
+            .add_hook(present)
+            .default_max_turns(3)
+            .build()
+            .prompt("continue")
+            .history([
+                Message::user("earlier"),
+                Message::assistant("old ".repeat(110_000)),
+            ])
+            .run()
+            .await
+            .unwrap();
+        assert_eq!(reply.output(), "done");
+        let requests = answering.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(summarizing.request_count(), 1);
+        assert!(
+            !texts(&requests[0])
+                .iter()
+                .any(|text| summary_in(text).is_some())
+        );
+        let request = &requests[1];
+        let after = texts(request);
+        assert_eq!(summary_in(&after[0]), Some("Earlier work summarized."));
+        assert!(request.system_instructions().is_some());
+        assert_eq!(
+            rig_core::test_utils::sent_documents(request),
+            [("workspace".into(), "Workspace: /fixture".into())]
+        );
+        assert!(after.last().unwrap().contains("fixture turn metadata"));
+        assert!(matches!(
+            &*request.chat_history[request.chat_history.len() - 2],
+            Message::Assistant(_)
+        ));
+        assert!(
+            matches!(request.chat_history.last().unwrap().as_ref(), Message::User { content }
+            if content.iter().any(|part| matches!(part, UserContent::ToolResult(_))))
+        );
+        assert_eq!(live.applied().map(|applied| applied.at), Some(3));
     }
 
     #[tokio::test]

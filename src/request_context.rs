@@ -19,7 +19,7 @@ use crate::notes::Notes;
 // A ceiling on canonical JSON, not a guarantee about a provider's HTTP body.
 // This also catches oversized non-image content and unknown-context models.
 const REQUEST_BYTES: usize = 12 * 1024 * 1024;
-const UNKNOWN_INPUT_TOKENS: u64 = 128_000;
+pub(crate) const UNKNOWN_INPUT_TOKENS: u64 = 128_000;
 
 pub fn policy(configured: &str) -> String {
     format!(
@@ -64,6 +64,7 @@ pub struct Present {
     window: Option<u64>,
     vision: bool,
     ollama: bool,
+    compaction: Option<Arc<crate::compaction::Live>>,
 }
 
 impl Present {
@@ -81,7 +82,18 @@ impl Present {
             vision: media::vision(model),
             ollama: media::ollama(model),
             window: spec.and_then(|spec| spec.context_window).map(u64::from),
+            compaction: None,
         }
+    }
+
+    pub fn with_compaction(mut self, compaction: Arc<crate::compaction::Live>) -> Self {
+        self.compaction = Some(compaction);
+        self
+    }
+
+    fn shape(&self, request: &mut CompletionRequest) {
+        present(request, &self.workspace, &self.turn, self.notes.planning());
+        media::shape(&mut request.chat_history, self.vision, self.ollama);
     }
 
     fn input_budget(&self, max_output: Option<u64>) -> u64 {
@@ -99,19 +111,17 @@ impl Present {
 
 impl AgentHook for Present {
     async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
-        let EffectKind::Completion { request, stream } = event.kind else {
+        let EffectKind::Completion {
+            request: original,
+            stream,
+        } = event.kind
+        else {
             return DispatchAction::proceed();
         };
-        let mut request = (**request).clone();
-        present(
-            &mut request,
-            &self.workspace,
-            &self.turn,
-            self.notes.planning(),
-        );
-        media::shape(&mut request.chat_history, self.vision, self.ollama);
+        let mut request = (**original).clone();
+        self.shape(&mut request);
         let budget = self.input_budget(request.max_tokens);
-        let (bytes, tokens) = match measure(&request) {
+        let (mut bytes, mut tokens) = match measure(&request) {
             Ok(size) => size,
             Err(error) => {
                 return DispatchAction::deny(ErrorReport::new(
@@ -120,6 +130,28 @@ impl AgentHook for Present {
                 ));
             }
         };
+        if (bytes > REQUEST_BYTES || tokens > budget)
+            && let Some(live) = &self.compaction
+        {
+            live.recover_overflow(&original.chat_history, |history| {
+                let mut revised = (**original).clone();
+                revised.chat_history = history;
+                revised
+                    .documents
+                    .retain(|doc| doc.id != "conversation_length");
+                self.shape(&mut revised);
+                let Ok((new_bytes, new_tokens)) = measure(&revised) else {
+                    return false;
+                };
+                if new_bytes > REQUEST_BYTES || new_tokens > budget {
+                    return false;
+                }
+                request = revised;
+                (bytes, tokens) = (new_bytes, new_tokens);
+                true
+            })
+            .await;
+        }
         tracing::debug!(
             model = self.model,
             turn = event.turn,

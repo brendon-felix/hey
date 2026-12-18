@@ -195,7 +195,7 @@ max_bytes = 32768
 # call, so a long answer is compacted while it goes on.
 auto = true
 # Tokens a model call may take in and give back before the conversation is
-# compacted, or 90% of the model's window if that is fewer.
+# compacted, or 90% of the model's input limit (128k fallback) if that is fewer.
 threshold = 400000
 # Model that writes summaries, as `vendor/model`. When unset, the
 # conversation's.
