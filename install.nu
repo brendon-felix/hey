@@ -68,7 +68,14 @@ def main [
         windows => {
             checked npm run tauri -- build --bundles nsis -- --locked
             let bundles = ($release | path join bundle nsis)
-            let artifacts = (glob ($bundles | path join $'Hey_($version)_*-setup.exe'))
+            # Keep the native directory path out of Nu's glob syntax: on
+            # Windows the backslashes in an absolute path are parsed as escapes.
+            let artifacts = (do {
+                cd $bundles
+                glob 'Hey_*-setup.exe' | where {|artifact|
+                    $artifact | path basename | str starts-with $'Hey_($version)_'
+                }
+            })
             if ($artifacts | length) != 1 {
                 error make {msg: $'Expected one Hey ($version) NSIS installer in ($bundles).'}
             }

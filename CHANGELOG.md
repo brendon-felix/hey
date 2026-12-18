@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Fix `install.nu` failing to find the built Windows installer when the bundle path contains backslashes.
 - Let agents distinguish the turn's reported submission origin from live tool-capable conversation followers and separately enrolled runners.
 - Add separately approved, time- and output-bounded shell commands on machine runners that opt in on both the host and the runner.
 - Pilot opt-in, read-only machine runners for hosted agents. An enrolled macOS or Linux runner can serve bounded text reads without joining a conversation. See the [machine runner guide](MACHINE-RUNNERS.md).
