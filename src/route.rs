@@ -283,8 +283,11 @@ impl Routes {
             .tools
             .iter()
             .filter_map(|tool| {
-                // Continuations read output held by this agent, never by a lent client.
-                if tool.name.as_str() == crate::results::CONTINUE {
+                // The local output store and the runner broker are never lent.
+                if matches!(
+                    tool.name.as_str(),
+                    crate::results::CONTINUE | crate::toolbox::RUNNER_READ
+                ) {
                     return None;
                 }
                 let shared = own.iter().find(|own| own.name() == &tool.name);
@@ -456,12 +459,13 @@ mod tests {
     }
 
     #[test]
-    fn output_continuations_cannot_be_lent_by_a_client() {
-        let name = crate::results::CONTINUE;
-        let routes = routes_with(&[name]);
-        assert!(!routes.routable(name));
-        assert_eq!(routes.target_of(name, "{}"), Ok(Target::Host));
-        assert!(routes.check_gateway_route(name, &json!("laptop")).is_err());
+    fn host_only_tools_cannot_be_lent_by_a_client() {
+        for name in [crate::results::CONTINUE, crate::toolbox::RUNNER_READ] {
+            let routes = routes_with(&[name]);
+            assert!(!routes.routable(name));
+            assert_eq!(routes.target_of(name, "{}"), Ok(Target::Host));
+            assert!(routes.check_gateway_route(name, &json!("laptop")).is_err());
+        }
     }
 
     #[test]

@@ -6,6 +6,9 @@
 //! its MCP servers'. A host has its own, and so does a remote client, whose
 //! tools the host's agents can call on the client's machine.
 
+mod runner_read;
+pub(crate) use runner_read::NAME as RUNNER_READ;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -219,7 +222,8 @@ fn origins(web: &Web, connected: &Connected, push: bool) -> Vec<(String, Origin)
     let builtin = BUILTIN
         .into_iter()
         .chain(web.tools())
-        .chain(push.then_some(crate::notify_tool::PUSH));
+        .chain(push.then_some(crate::notify_tool::PUSH))
+        .chain((!crate::machine_runner::names().is_empty()).then_some(RUNNER_READ));
     let builtin = builtin.map(|name| (name.to_owned(), Origin::Builtin));
     let stand_ins = [deferred::SEARCH, deferred::CALL]
         .into_iter()
@@ -376,7 +380,13 @@ impl Toolbox {
         permissions: Arc<Permissions>,
     ) -> (Vec<DynamicTool>, Vec<mcp::Tool>) {
         let connected = self.mcp.snapshot();
-        let tools = self.tools_from(seen, place, Some(permissions), &connected);
+        let mut tools = self.tools_from(seen, place, Some(permissions), &connected);
+        // Only the host (including a local worker) has the broker. Never
+        // publish the runner tool in a follower's lent toolbox definitions.
+        let runners = crate::machine_runner::names();
+        if !runners.is_empty() {
+            tools.push(dynamic(runner_read::RunnerRead(runners)));
+        }
         (tools, connected.deferred.tools().cloned().collect())
     }
 

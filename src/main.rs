@@ -28,6 +28,7 @@ mod lenient;
 #[cfg(any(unix, windows))]
 mod local_worker;
 mod log;
+mod machine_runner;
 mod mcp;
 mod media;
 mod memory;
@@ -101,6 +102,14 @@ use workbench::Workbench;
 #[derive(Parser, Debug)]
 #[command(version)]
 struct Args {
+    /// Run a read-only machine runner with this local enrollment file
+    #[arg(long, value_name = "FILE", exclusive = true)]
+    machine_runner: Option<PathBuf>,
+
+    /// Enable machine runners on a served host using this enrollment registry
+    #[arg(long, value_name = "FILE", requires = "serve")]
+    runner_registry: Option<PathBuf>,
+
     /// Read the system prompt from this file
     #[arg(long, short)]
     prompt_path: Option<PathBuf>,
@@ -224,6 +233,29 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<ExitCode> {
+    anyhow::ensure!(
+        args.runner_registry.is_none() || args.serve,
+        "--runner-registry requires --serve"
+    );
+    if let Some(path) = &args.machine_runner {
+        #[cfg(unix)]
+        {
+            let _ = tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .try_init();
+            tokio::select! {
+                ran = machine_runner::client::run(path) => ran?,
+                stopped = shutdown() => stopped?,
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            anyhow::bail!("machine runners require macOS or Linux in this release");
+        }
+    }
     if args.print || args.json || args.acp || args.background {
         render::screen::to_stderr();
     }
@@ -287,6 +319,9 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args.serve {
+        if let Some(path) = &args.runner_registry {
+            machine_runner::configure(path, &token::host(&config.server.token)?)?;
+        }
         #[cfg(any(unix, windows))]
         let _lock = local_worker::lock_host(&config)?;
         let hosting = Hosting::Served {

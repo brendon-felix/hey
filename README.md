@@ -1073,6 +1073,15 @@ headers = { CF-Access-Client-Id = "${HEY_ACCESS_ID}", CF-Access-Client-Secret = 
 A run lives in the server's memory until it finishes and is saved. Restarting the server loses an
 answer in progress, but not the conversation before it.
 
+### Read-only machine runners (pilot)
+
+A hosted agent can read bounded text files from an enrolled macOS or Linux machine without an
+interactive client sharing the conversation. Opt in on the host with
+`hey --serve --runner-registry FILE` and start the enrolled machine with `hey --machine-runner FILE`.
+The broker listens separately on `127.0.0.1:7701` and uses a distinct runner token. See the
+[machine runner guide](MACHINE-RUNNERS.md) for enrollment, HTTPS proxy setup, service examples, and
+revocation.
+
 ## Markdown files
 
 Every conversation is also kept as a Markdown file that hey redraws after each write to the

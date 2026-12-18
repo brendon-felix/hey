@@ -28,6 +28,7 @@ pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same op
 const DIRECT: &[&str] = &[
     "read",
     "read_many",
+    crate::toolbox::RUNNER_READ,
     "compare_images",
     crate::pdf_media::TOOL,
     "list",

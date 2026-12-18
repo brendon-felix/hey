@@ -73,6 +73,7 @@ const PLANNING: &[&str] = &[
     "read",
     "read_many",
     "read_pdf",
+    crate::toolbox::RUNNER_READ,
     crate::media::COMPARE,
     crate::pdf_media::TOOL,
     "list",

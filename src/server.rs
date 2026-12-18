@@ -38,9 +38,19 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
     println!("hey is hosting on http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .await
-        .context("the server stopped")
+    if let Some(runners) = crate::machine_runner::routes() {
+        let sidecar = tokio::net::TcpListener::bind("127.0.0.1:7701")
+            .await
+            .context("cannot listen for machine runners on 127.0.0.1:7701")?;
+        tokio::select! {
+            result = axum::serve(listener, app) => result.context("the server stopped"),
+            result = axum::serve(sidecar, runners) => result.context("the runner listener stopped"),
+        }
+    } else {
+        axum::serve(listener, app)
+            .await
+            .context("the server stopped")
+    }
 }
 
 #[cfg(any(unix, windows))]

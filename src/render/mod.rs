@@ -518,6 +518,9 @@ fn summarize(map: &serde_json::Map<String, serde_json::Value>) -> String {
         (Some(only), None) if map.len() == 1 => Some(only),
         _ => None,
     };
+    if let (Some(runner), Some(path)) = (field("runner"), field("path")) {
+        return format!("{runner}: {path}");
+    }
     match (field("from"), field("to")) {
         (Some(from), Some(to)) => format!("{from} → {to}"),
         _ => ["command", "path", "pattern", "url", "query", "question"]

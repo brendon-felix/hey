@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Pilot opt-in, read-only machine runners for hosted agents. An enrolled macOS or Linux runner can serve bounded text reads without joining a conversation. See the [machine runner guide](MACHINE-RUNNERS.md).
 - Start subagents when a model supplies a blank optional agent ID instead of omitting it.
 - Apply file-tool argument aliases before checking client directory grants and capturing undo state.
 - Keep project tool rules and approvals scoped to their workspace, and refresh workspace instructions when a conversation resumes.
