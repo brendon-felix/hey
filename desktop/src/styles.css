@@ -308,11 +308,19 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
     --chrome-divider:color-mix(in srgb,var(--line) 80%,transparent);
   }
 }
+/* The window is transparent over an NSVisualEffectView sidebar material.
+   Only the main pane paints paper, so the rail shows the real desktop glass.
+   The webview clips to the window's 20pt corners. */
+html:has(.mac),html:has(.mac) body { background:transparent; }
+.workspace.mac { background:transparent; border-radius:20px; overflow:hidden; }
+.mac .main-pane { background:var(--paper); }
 .mac .window-drag,.mac .sidebar-top { height:var(--titlebar-height); }
 .mac .sidebar {
   inset:0 0 0 auto; width:var(--rail-width); border:0; border-right:1px solid var(--chrome-divider);
-  border-radius:0; background:var(--sidebar-surface); box-shadow:none;
+  border-radius:0; background:color-mix(in srgb,var(--rail) 14%,transparent); box-shadow:none;
 }
+.mac :is(.sidebar-action,.thread-item,.thread-link,.picker button,.menu button,.mention-list button,.slash-results button,.action-row) { border-radius:999px; }
+.mac .sidebar-action { padding-inline:11px; }
 .mac .rail-grip { top:var(--titlebar-height); }
 .mac .toolbar { height:var(--titlebar-height); }
 /* Fade the flat material, not the controls. The toolbar's own stacking
@@ -326,8 +334,8 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 .mac:has(.sidebar-toggle:is(:hover,:focus-visible)) .toolbar::before { opacity:1; }
 @supports (color:color-mix(in srgb,black,white)) and ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))) {
   .mac .toolbar::before {
-    background:color-mix(in srgb,var(--titlebar-surface) 86%,transparent);
-    -webkit-backdrop-filter:blur(16px); backdrop-filter:blur(16px);
+    background:color-mix(in srgb,var(--titlebar-surface) 58%,transparent);
+    -webkit-backdrop-filter:blur(22px) saturate(160%); backdrop-filter:blur(22px) saturate(160%);
   }
 }
 .mac .sidebar-toggle {
@@ -348,7 +356,7 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 @media (max-width:760px) {
   .workspace .sidebar-dock { position:absolute; inset:0 auto 0 0; width:min(var(--rail-width),calc(100vw - 22px)); pointer-events:none; transition:none; }
   .workspace .sidebar { width:calc(100% - 8px); transform:translateX(calc(-100% - 8px)); transition:transform .22s var(--ease); }
-  .workspace.mac .sidebar { width:100%; transform:translateX(-100%); }
+  .workspace.mac .sidebar { width:100%; transform:translateX(-100%); background:var(--frost); -webkit-backdrop-filter:blur(28px) saturate(145%); backdrop-filter:blur(28px) saturate(145%); }
   .workspace.overlay-open .sidebar { transform:none; pointer-events:auto; }
   .overlay-open .sidebar-scrim { display:block; position:absolute; z-index:5; inset:0; background:#0003; }
   .workspace .toolbar { padding-left:53px; }
@@ -364,5 +372,6 @@ button.action-row:hover { background:var(--hover); color:var(--ink); }
 @media (prefers-reduced-transparency:reduce) {
   .glass,.frosted { background:var(--raised); backdrop-filter:none; -webkit-backdrop-filter:none; }
   .top-edge::before { backdrop-filter:none; -webkit-backdrop-filter:none; }
+  .mac .sidebar { background:var(--sidebar-surface); }
   .mac .toolbar::before { background:var(--titlebar-surface); backdrop-filter:none; -webkit-backdrop-filter:none; transition:none; }
 }
