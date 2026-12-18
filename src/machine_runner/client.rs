@@ -1,4 +1,4 @@
-//! A standalone worker that polls the broker for read-only file jobs.
+//! A standalone worker that polls the broker for file reads and opt-in commands.
 
 #[cfg(not(unix))]
 pub async fn run(_path: &std::path::Path) -> anyhow::Result<()> {
@@ -7,6 +7,10 @@ pub async fn run(_path: &std::path::Path) -> anyhow::Result<()> {
 
 #[cfg(unix)]
 pub use unix::run;
+
+#[cfg(unix)]
+#[path = "client/exec.rs"]
+mod exec;
 
 #[cfg(unix)]
 mod unix {
@@ -26,12 +30,14 @@ mod unix {
     use serde::Deserialize;
     use url::Host;
 
-    use super::super::{Job, MAX_READ, Report, token_valid, valid_name};
+    use super::super::{EXEC_HEADER, Job, MAX_COMMAND, MAX_READ, Report, token_valid, valid_name};
 
     const PATH_LIMIT: usize = 1024;
     const CONFIG_LIMIT: usize = 16 * 1024;
     const TOKEN_LIMIT: usize = 4 * 1024;
     const JOB_LIMIT: usize = 16 * 1024;
+    // A command byte can require up to six bytes when escaped in JSON.
+    const EXEC_JOB_LIMIT: usize = MAX_COMMAND * 6 + 1024;
     const IDLE_PAUSE: Duration = Duration::from_millis(250);
     const MAX_BACKOFF: Duration = Duration::from_secs(30);
     const OPEN_DIR: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -45,6 +51,8 @@ mod unix {
         name: String,
         token_file: PathBuf,
         root: PathBuf,
+        #[serde(default)]
+        allow_exec: bool,
     }
 
     /// Run until interrupted, or until a permanent broker rejection or setup error.
@@ -60,32 +68,35 @@ mod unix {
         tracing::info!(name = %config.name, "machine runner started");
         loop {
             let started = tokio::time::Instant::now();
-            match poll(&http, &next, &auth).await {
+            match poll(&http, &next, &auth, config.allow_exec).await {
                 Ok(Some(job)) => {
                     backoff = Duration::from_secs(1);
                     // The ID comes from the broker. Don't let arbitrary text (or
                     // control characters) supplied in its place get into logs.
-                    let log_id = if loggable_id(&job.id) {
-                        job.id.as_str()
+                    let id = job.id.clone();
+                    let log_id = if loggable_id(&id) {
+                        id.as_str()
                     } else {
                         "<invalid>"
                     };
                     let reader = Arc::clone(&reader);
-                    let result = tokio::task::spawn_blocking(move || reader.read(&job.path))
-                        .await
-                        .unwrap_or(Err("file read failed"))
-                        .map_err(str::to_owned);
+                    let allow_exec = config.allow_exec;
+                    let result =
+                        tokio::task::spawn_blocking(move || reader.perform(&job, allow_exec))
+                            .await
+                            .unwrap_or(Err("runner job failed"))
+                            .map_err(str::to_owned);
                     tracing::info!(
                         job = log_id,
                         success = result.is_ok(),
-                        "machine runner read finished"
+                        "machine runner job finished"
                     );
                     let report_result = http
                         .post(report.clone())
                         .header(AUTHORIZATION, auth.clone())
                         .timeout(Duration::from_secs(10))
                         .json(&Report {
-                            id: job.id.clone(),
+                            id: id.clone(),
                             result,
                         })
                         .send()
@@ -300,17 +311,29 @@ mod unix {
         Retry(&'static str),
     }
 
-    async fn poll(http: &Client, url: &Url, auth: &HeaderValue) -> Result<Option<Job>, PollError> {
-        let response = http
-            .get(url.clone())
-            .header(AUTHORIZATION, auth.clone())
+    async fn poll(
+        http: &Client,
+        url: &Url,
+        auth: &HeaderValue,
+        allow_exec: bool,
+    ) -> Result<Option<Job>, PollError> {
+        let mut request = http.get(url.clone()).header(AUTHORIZATION, auth.clone());
+        if allow_exec {
+            request = request.header(EXEC_HEADER, "1");
+        }
+        let response = request
             .send()
             .await
             .map_err(|_| PollError::Retry("request did not complete"))?;
         match response.status() {
             StatusCode::NO_CONTENT => Ok(None),
             StatusCode::OK => {
-                let bytes = job_body(response).await?;
+                let limit = if allow_exec {
+                    EXEC_JOB_LIMIT
+                } else {
+                    JOB_LIMIT
+                };
+                let bytes = job_body(response, limit).await?;
                 serde_json::from_slice(&bytes)
                     .map(Some)
                     .map_err(|_| PollError::Retry("invalid job JSON"))
@@ -322,10 +345,10 @@ mod unix {
         }
     }
 
-    async fn job_body(mut response: Response) -> Result<Vec<u8>, PollError> {
+    async fn job_body(mut response: Response, limit: usize) -> Result<Vec<u8>, PollError> {
         if response
             .content_length()
-            .is_some_and(|size| size > JOB_LIMIT as u64)
+            .is_some_and(|size| size > limit as u64)
         {
             return Err(PollError::Retry("job response exceeds size limit"));
         }
@@ -335,7 +358,7 @@ mod unix {
             .await
             .map_err(|_| PollError::Retry("job response did not complete"))?
         {
-            if chunk.len() > JOB_LIMIT - bytes.len() {
+            if chunk.len() > limit - bytes.len() {
                 return Err(PollError::Retry("job response exceeds size limit"));
             }
             bytes.extend_from_slice(&chunk);
@@ -371,6 +394,18 @@ mod unix {
     }
 
     impl Reader {
+        fn perform(&self, job: &Job, allow_exec: bool) -> Result<String, &'static str> {
+            match job.command.as_deref() {
+                None if job.timeout_secs.is_none() => self.read(&job.path),
+                None => Err("invalid file read job"),
+                Some(_) if !allow_exec => Err("command execution is disabled"),
+                Some(command) if job.path.is_empty() => {
+                    super::exec::run(&self.root, command, job.timeout_secs)
+                }
+                Some(_) => Err("invalid command job"),
+            }
+        }
+
         fn read(&self, path: &str) -> Result<String, &'static str> {
             // Split the original string: Path::components normalizes away
             // empty and internal `.` components before we could reject them.
@@ -607,11 +642,14 @@ mod unix {
                         let expected = expected.clone();
                         async move {
                             assert_eq!(headers[AUTHORIZATION], expected);
+                            assert!(!headers.contains_key(EXEC_HEADER));
                             match polls.fetch_add(1, Ordering::SeqCst) {
                                 0 => StatusCode::NO_CONTENT.into_response(),
                                 1 => Json(Job {
                                     id: "job-1".into(),
                                     path: "text".into(),
+                                    command: None,
+                                    timeout_secs: None,
                                 })
                                 .into_response(),
                                 _ => StatusCode::UNAUTHORIZED.into_response(),
@@ -656,6 +694,68 @@ mod unix {
         }
 
         #[tokio::test]
+        async fn advertises_opt_in_and_refuses_unsolicited_exec() {
+            use axum::{Json, Router, http::HeaderMap, routing::get};
+
+            let app = Router::new().route(
+                "/next",
+                get(|headers: HeaderMap| async move {
+                    let eligible = headers.get(EXEC_HEADER).is_some_and(|value| value == "1");
+                    Json(Job {
+                        id: if eligible { "enabled" } else { "disabled" }.into(),
+                        path: String::new(),
+                        // Ensure JSON escaping of a full-length command fits when enabled.
+                        command: Some(if eligible {
+                            let prefix = "printf executed > marker\n#";
+                            format!("{prefix}{}", "\u{1}".repeat(MAX_COMMAND - prefix.len()))
+                        } else {
+                            "printf executed > marker".into()
+                        }),
+                        timeout_secs: Some(5),
+                    })
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let url =
+                Url::parse(&format!("http://{}/next", listener.local_addr().unwrap())).unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let http = http_client().unwrap();
+            let auth = HeaderValue::from_static("Bearer private");
+            let tmp = tempfile::tempdir().unwrap();
+            let reader = reader(tmp.path());
+            let config = "url = 'https://example.test'\nname = 'my-mac'\ntoken_file = 'token'\nroot = 'root'\n";
+            let off: Config = toml::from_str(config).unwrap();
+            let on: Config = toml::from_str(&format!("{config}allow_exec = true\n")).unwrap();
+            for (allow_exec, expected) in [(off.allow_exec, "disabled"), (on.allow_exec, "enabled")]
+            {
+                let Ok(Some(mut job)) = poll(&http, &url, &auth, allow_exec).await else {
+                    panic!("expected command job");
+                };
+                assert_eq!(job.id, expected);
+                if allow_exec {
+                    job.path = "text".into();
+                    assert_eq!(reader.perform(&job, true), Err("invalid command job"));
+                    assert!(!tmp.path().join("marker").exists());
+                    job.path.clear();
+                    assert!(reader.perform(&job, true).is_ok());
+                    assert_eq!(
+                        fs::read_to_string(tmp.path().join("marker")).unwrap(),
+                        "executed"
+                    );
+                } else {
+                    assert_eq!(
+                        reader.perform(&job, false),
+                        Err("command execution is disabled")
+                    );
+                    assert!(!tmp.path().join("marker").exists());
+                }
+            }
+            server.abort();
+        }
+
+        #[tokio::test]
         async fn does_not_follow_redirects_and_caps_chunked_jobs() {
             use axum::body::{Body, Bytes};
             use axum::response::Redirect;
@@ -685,6 +785,7 @@ mod unix {
                 &http,
                 &Url::parse(&format!("{url}/redirect")).unwrap(),
                 &auth,
+                false,
             )
             .await;
             assert!(matches!(
@@ -695,6 +796,7 @@ mod unix {
                 &http,
                 &Url::parse(&format!("{url}/too-big")).unwrap(),
                 &auth,
+                false,
             )
             .await;
             assert!(matches!(

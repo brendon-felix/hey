@@ -9,6 +9,7 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
     let broker = Arc::new(BTreeMap::from([(
         "desk".into(),
         Runner {
+            allow_exec: true,
             token_file: file.clone(),
             token_digest: Sha256::digest(&token).into(),
             slot: Mutex::default(),
@@ -53,13 +54,23 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
     })
     .await
     .unwrap();
+    assert!(
+        dispatch_exec(runner, "printf hello", 3)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("not enabled by this runner")
+    );
     let worker = tokio::spawn({
         let broker = broker.clone();
         async move { dispatch(&broker["desk"], "README.md").await }
     });
     let response = poll.await.unwrap();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let job: Job = response.json().await.unwrap();
+    // A read job can still be decoded by a strict pre-exec runner.
+    let wire: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(wire.as_object().unwrap().len(), 2);
+    let job: Job = serde_json::from_value(wire).unwrap();
     assert_eq!(job.path, "README.md");
     let submit = |id: &str| {
         http.post(&report).bearer_auth(&token).json(&Report {
@@ -80,6 +91,23 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
         submit(&job.id).send().await.unwrap().status(),
         StatusCode::CONFLICT
     );
+    let poll = tokio::spawn({
+        let req = http.get(&next).bearer_auth(&token).header(EXEC_HEADER, "1");
+        async move { req.send().await.unwrap() }
+    });
+    let worker = tokio::spawn({
+        let broker = broker.clone();
+        async move { dispatch_exec(&broker["desk"], "printf hello", 3).await }
+    });
+    let job: Job = poll.await.unwrap().json().await.unwrap();
+    assert_eq!(job.command.as_deref(), Some("printf hello"));
+    assert_eq!(job.timeout_secs, Some(3));
+    assert!(job.path.is_empty());
+    assert_eq!(
+        submit(&job.id).send().await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(worker.await.unwrap().unwrap(), "text");
     std::fs::remove_file(file).unwrap();
     assert_eq!(
         http.get(&next)
@@ -96,13 +124,24 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
 #[tokio::test]
 async fn cancelling_a_read_releases_the_slot_without_replaying() {
     let runner = Runner {
+        allow_exec: false,
         token_file: PathBuf::new(),
         token_digest: [0; 32],
         slot: Mutex::default(),
         ready: tokio::sync::Notify::new(),
     };
     let (poll, job) = oneshot::channel();
-    runner.slot.lock().unwrap().waiting = Some(poll);
+    runner.slot.lock().unwrap().waiting = Some(Poll {
+        tx: poll,
+        allow_exec: true,
+    });
+    assert!(
+        dispatch_exec(&runner, "printf hello", 3)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("disabled in the host registry")
+    );
     let mut read = Box::pin(dispatch(&runner, "README.md"));
     tokio::select! { biased; _ = &mut read => panic!("expected a pending read"), _ = job => {} }
     drop(read);

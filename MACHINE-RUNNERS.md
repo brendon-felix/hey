@@ -1,12 +1,12 @@
-# Read-only machine runner pilot
+# Machine runners
 
-A machine runner lets an agent on a hosted `hey` server read a text file from a named machine, even
-when no interactive client from that machine is in the conversation. The runner is a separate
+A machine runner lets an agent on a hosted `hey` server read text files or, when explicitly enabled,
+run commands on a named machine, even when no interactive client from that machine is in the conversation. The runner is a separate
 macOS or Linux process. It polls the host for work; it does not join, follow, or share a conversation
 and does not need the host's conversation token or model credentials. The file contents it returns
 are visible to the requesting agent as tool output.
 
-The pilot is off unless the host starts with `--runner-registry`. Its only tool is
+The broker is off unless the host starts with `--runner-registry`. By default, the only tool is
 `runner_read`, which takes an enrolled runner name and a path relative to that runner's configured
 root, for example `{"runner":"build-mac","path":"reports/summary.txt"}`. It asks for approval by
 default, independently of the ordinary `read` permission. A read is limited to 32 KiB of UTF-8 from
@@ -15,9 +15,8 @@ hard-linked files are rejected. Use a dedicated root containing only files you i
 your home directory or a workspace with secrets. A runner that isn't polling (for example, because
 the machine is asleep) returns an unavailable error rather than queueing work for later.
 
-There is no arbitrary tool execution, shell access, or file writing through the runner. Windows
-runners and standalone local-agent controllers are not supported in this pilot: the controller
-must be a `hey --serve` host with the runner broker enabled.
+Windows runners and standalone local-agent controllers are not supported: the controller must
+be a `hey --serve` host with the runner broker enabled.
 
 ## Enroll one runner
 
@@ -67,6 +66,29 @@ must be a `hey --serve` host with the runner broker enabled.
    In a conversation on the enrolled host, ask the agent to read a known, non-sensitive file using
    `runner_read` and approve the call.
 
+## Enable non-interactive commands (optional)
+
+Upgrade both binaries, then set `allow_exec = true` in the runner's section of the **host
+registry** and at the top level of the **runner's local config**. Restart both processes. For
+HTTPS proxies, also preserve the `X-Hey-Runner-Exec` request header. Existing enrollments remain
+read-only by default; older runners can still read but cannot receive commands.
+
+`runner_exec` has its own confirmation rule and is unavailable in plan mode. For example:
+
+```json
+{"runner":"build-mac","command":"hostname; pwd","timeout_secs":10}
+```
+
+This runs `/bin/sh -c` without stdin, starting in the configured root. It returns an exit
+status and bounded output (up to 32 KiB including status). The timeout defaults to 30 seconds
+and accepts 1–120 seconds. Jobs are not queued or replayed. A lost response does not imply the
+command didn't run. This is not an interactive login or persistent background-process manager.
+
+**The root is a working directory, not a sandbox.** Commands can read and write anything the
+runner account can access and can use its network. A timeout is not a security boundary: processes
+that leave the original process group can survive it. Only enable this for a trusted host and use a
+dedicated, least-privilege OS account where possible. Don't run the runner as root.
+
 ## Run at login
 
 These examples start the runner as an ordinary user, not as root. Change the binary and config
@@ -111,7 +133,7 @@ Save as `~/.config/systemd/user/hey-machine-runner.service`:
 
 ```ini
 [Unit]
-Description=hey read-only machine runner
+Description=hey machine runner
 
 [Service]
 ExecStart=%h/.local/bin/hey --machine-runner %h/.config/hey/runner.toml

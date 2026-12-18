@@ -1,4 +1,4 @@
-//! Opt-in broker for conversation-independent, read-only machine runners.
+//! Opt-in broker for conversation-independent machine runners.
 //! Runner credentials are accepted only on the two runner endpoints.
 
 #[cfg(unix)]
@@ -25,6 +25,9 @@ use tokio::{sync::oneshot, time::timeout};
 
 const MAX_READ: usize = 32 * 1024;
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
+const EXEC_HEADER: &str = "x-hey-runner-exec";
+const MAX_COMMAND: usize = 8192;
+const MAX_EXEC_SECONDS: u64 = 120;
 const POLL_TIMEOUT: Duration = Duration::from_secs(20);
 static RUNNERS: OnceLock<Arc<Broker>> = OnceLock::new();
 
@@ -35,6 +38,10 @@ type ReadResult = std::result::Result<String, String>;
 pub struct Job {
     pub id: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -44,13 +51,19 @@ pub struct Report {
     pub result: ReadResult,
 }
 
+struct Poll {
+    tx: oneshot::Sender<Job>,
+    allow_exec: bool,
+}
+
 #[derive(Default)]
 struct Slot {
-    waiting: Option<oneshot::Sender<Job>>,
+    waiting: Option<Poll>,
     active: Option<(String, oneshot::Sender<ReadResult>)>,
 }
 
 struct Runner {
+    allow_exec: bool,
     token_file: PathBuf,
     token_digest: [u8; 32],
     slot: Mutex<Slot>,
@@ -63,6 +76,8 @@ type Broker = BTreeMap<String, Runner>;
 #[serde(deny_unknown_fields)]
 struct Enrollment {
     token_file: PathBuf,
+    #[serde(default)]
+    allow_exec: bool,
 }
 
 pub fn configure(path: &Path, conversation_token: &str) -> Result<()> {
@@ -92,6 +107,7 @@ pub fn configure(path: &Path, conversation_token: &str) -> Result<()> {
         enrolled.insert(
             name,
             Runner {
+                allow_exec: entry.allow_exec,
                 token_file: entry.token_file,
                 token_digest,
                 slot: Mutex::default(),
@@ -109,6 +125,15 @@ pub fn names() -> Vec<String> {
         .get()
         .into_iter()
         .flat_map(|b| b.keys().cloned())
+        .collect()
+}
+
+pub fn exec_names() -> Vec<String> {
+    RUNNERS
+        .get()
+        .into_iter()
+        .flat_map(|b| b.iter().filter(|(_, runner)| runner.allow_exec))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 
@@ -179,10 +204,13 @@ async fn next(
     let (tx, rx) = oneshot::channel();
     {
         let mut slot = runner.slot.lock().unwrap();
-        if slot.waiting.as_ref().is_some_and(|p| !p.is_closed()) || slot.active.is_some() {
+        if slot.waiting.as_ref().is_some_and(|p| !p.tx.is_closed()) || slot.active.is_some() {
             return StatusCode::CONFLICT.into_response();
         }
-        slot.waiting = Some(tx);
+        slot.waiting = Some(Poll {
+            tx,
+            allow_exec: headers.get(EXEC_HEADER).is_some_and(|value| value == "1"),
+        });
         runner.ready.notify_one();
     }
     let response = match timeout(POLL_TIMEOUT, rx).await {
@@ -228,12 +256,19 @@ async fn report(
     }
 }
 
-pub async fn read(name: &str, path: &str) -> Result<String> {
-    let runner = RUNNERS
+fn enrolled(name: &str) -> Result<&'static Runner> {
+    RUNNERS
         .get()
         .and_then(|b| b.get(name))
-        .context("runner is not enrolled on this host")?;
-    dispatch(runner, path).await
+        .context("runner is not enrolled on this host")
+}
+
+pub async fn read(name: &str, path: &str) -> Result<String> {
+    dispatch(enrolled(name)?, path).await
+}
+
+pub async fn exec(name: &str, command: &str, timeout_secs: u64) -> Result<String> {
+    dispatch_exec(enrolled(name)?, command, timeout_secs).await
 }
 
 async fn dispatch(runner: &Runner, path: &str) -> Result<String> {
@@ -241,6 +276,42 @@ async fn dispatch(runner: &Runner, path: &str) -> Result<String> {
         !path.is_empty() && path.len() <= 1024,
         "invalid runner path length"
     );
+    dispatch_job(runner, path, None, JOB_TIMEOUT).await
+}
+
+fn validate_exec(command: &str, timeout_secs: u64) -> Result<()> {
+    ensure!(
+        !command.trim().is_empty() && command.len() <= MAX_COMMAND && !command.contains('\0'),
+        "command must be nonempty, at most {MAX_COMMAND} bytes, and contain no NUL"
+    );
+    ensure!(
+        (1..=MAX_EXEC_SECONDS).contains(&timeout_secs),
+        "timeout_secs must be between 1 and {MAX_EXEC_SECONDS}"
+    );
+    Ok(())
+}
+
+async fn dispatch_exec(runner: &Runner, command: &str, timeout_secs: u64) -> Result<String> {
+    ensure!(
+        runner.allow_exec,
+        "command execution is disabled in the host registry"
+    );
+    validate_exec(command, timeout_secs)?;
+    dispatch_job(
+        runner,
+        "",
+        Some((command, timeout_secs)),
+        Duration::from_secs(timeout_secs) + JOB_TIMEOUT,
+    )
+    .await
+}
+
+async fn dispatch_job(
+    runner: &Runner,
+    path: &str,
+    exec: Option<(&str, u64)>,
+    deadline: Duration,
+) -> Result<String> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random)
         .map_err(|_| anyhow::anyhow!("could not generate runner job ID"))?;
@@ -252,11 +323,17 @@ async fn dispatch(runner: &Runner, path: &str) -> Result<String> {
             {
                 let mut slot = runner.slot.lock().unwrap();
                 ensure!(slot.active.is_none(), "runner is busy");
+                ensure!(
+                    exec.is_none() || !slot.waiting.as_ref().is_some_and(|p| !p.tx.is_closed() && !p.allow_exec),
+                    "command execution is not enabled by this runner (check runner version and config)"
+                );
                 if let Some(poll) = slot.waiting.take()
-                    && poll
+                    && poll.tx
                         .send(Job {
                             id: id.clone(),
                             path: path.into(),
+                            command: exec.map(|(command, _)| command.into()),
+                            timeout_secs: exec.map(|(_, secs)| secs),
                         })
                         .is_ok()
                 {
@@ -270,11 +347,20 @@ async fn dispatch(runner: &Runner, path: &str) -> Result<String> {
     .await
     .context("runner is not available; it may be offline or asleep")??;
     let _guard = ActiveJob { runner, id };
-    timeout(JOB_TIMEOUT, rx)
+    timeout(deadline, rx)
         .await
-        .context("runner timed out")?
+        .context(if exec.is_some() {
+            "runner command result was not received; the command may have run"
+        } else {
+            "runner timed out"
+        })?
         .context("runner disconnected")?
-        .map_err(|error| anyhow::anyhow!("runner refused read: {error}"))
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "runner refused {}: {error}",
+                if exec.is_some() { "command" } else { "read" }
+            )
+        })
 }
 
 #[cfg(test)]

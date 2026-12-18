@@ -286,7 +286,9 @@ impl Routes {
                 // The local output store and the runner broker are never lent.
                 if matches!(
                     tool.name.as_str(),
-                    crate::results::CONTINUE | crate::toolbox::RUNNER_READ
+                    crate::results::CONTINUE
+                        | crate::toolbox::RUNNER_READ
+                        | crate::toolbox::RUNNER_EXEC
                 ) {
                     return None;
                 }
@@ -460,7 +462,11 @@ mod tests {
 
     #[test]
     fn host_only_tools_cannot_be_lent_by_a_client() {
-        for name in [crate::results::CONTINUE, crate::toolbox::RUNNER_READ] {
+        for name in [
+            crate::results::CONTINUE,
+            crate::toolbox::RUNNER_READ,
+            crate::toolbox::RUNNER_EXEC,
+        ] {
             let routes = routes_with(&[name]);
             assert!(!routes.routable(name));
             assert_eq!(routes.target_of(name, "{}"), Ok(Target::Host));

@@ -29,6 +29,7 @@ const DIRECT: &[&str] = &[
     "read",
     "read_many",
     crate::toolbox::RUNNER_READ,
+    crate::toolbox::RUNNER_EXEC,
     "compare_images",
     crate::pdf_media::TOOL,
     "list",

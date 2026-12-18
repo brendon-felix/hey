@@ -102,7 +102,7 @@ use workbench::Workbench;
 #[derive(Parser, Debug)]
 #[command(version)]
 struct Args {
-    /// Run a read-only machine runner with this local enrollment file
+    /// Run a machine runner with this local enrollment file
     #[arg(long, value_name = "FILE", exclusive = true)]
     machine_runner: Option<PathBuf>,
 
