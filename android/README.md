@@ -14,7 +14,7 @@ Threads open at the newest 100 saved entries. As you scroll back, the app prefet
 
 In the conversation drawer, open **Server settings** and switch on **Conversation notifications**. Allow notifications when Android asks. When you leave hey, it can show an OS alert if a run starts waiting for input or finishes with an unseen result. Alerts don’t include conversation titles, messages, or tool arguments. Tapping one opens hey.
 
-These alerts are best-effort: hey follows activity for up to five minutes after you leave, and Android can suspend the app sooner. Old activity isn't replayed as alerts on reconnect. For alerts when hey is closed, use the host's [ntfy integration](../README.md#notifications); it does not require the hey Android app to stay connected.
+These alerts are best-effort: hey follows activity for up to five minutes after you leave, and Android can suspend the app sooner. Old activity isn't replayed as alerts on reconnect. For alerts when hey is closed, use the host's [ntfy integration](../GUIDE.md#notifications); it does not require the hey Android app to stay connected.
 
 ## Build and install
 

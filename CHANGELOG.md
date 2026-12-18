@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Shorten the README and move the full reference to the user guide.
 - Compact and continue when an assembled model request exceeds hey's local context budget, if summarizing older history makes it fit.
 - Use Copilot's reported model limits when available instead of falling back to a generic context budget.
 - Fix `install.nu` failing to find the built Windows installer when the bundle path contains backslashes.
