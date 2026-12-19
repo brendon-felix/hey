@@ -228,6 +228,7 @@ impl Host {
     pub async fn new(config: &Config, hosting: Hosting) -> Result<Self> {
         let sessions_dir = config.sessions.dir()?;
         let sessions = Sessions::open(sessions_dir.clone(), config.sessions.markdown_dir()?)?;
+        let outbox = outbox::Outbox::open(sessions_dir.join("outbox.json"), &sessions)?;
         let conf = Conf::build(config, None)?;
         let crew = Arc::new(Crew::new(config, sessions_dir.join("subagent-tasks")));
         Ok(Self {
@@ -254,9 +255,7 @@ impl Host {
             threads: Mutex::default(),
             activity: watch::Sender::default(),
             tasks: TaskTracker::new(),
-            outbox: Arc::new(Mutex::new(outbox::Outbox::open(
-                sessions_dir.join("outbox.json"),
-            )?)),
+            outbox: Arc::new(Mutex::new(outbox)),
             draining: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             wakes: Arc::new(Wakes::open(Some(sessions_dir.join("wakes")))),
@@ -958,6 +957,7 @@ impl Host {
             )
             .with_task(request.task)
             .with_goal(request.goal.clone())
+            .with_outbox_claim(claimed.and_then(|key| self.outbox_claim(&id, key)))
             .with_outbox(outbox::RunSteers {
                 store: self.outbox.clone(),
                 thread: id.clone(),
@@ -2012,13 +2012,13 @@ impl Host {
             |(messages, last_message_at)| (messages.len(), last_message_at),
         );
         let answered = matches!(ending, Ending::Answered) && !discarded;
+        self.finish_outbox_run(id, run);
         if !answered
             && !self.closing.load(Ordering::Acquire)
             && let Err(error) = self.pause_pending_follow_ups(id)
         {
             tracing::error!(%error, "could not pause queued replies after an incomplete turn");
         }
-        self.finish_outbox_steers(id, run.id().0, answered);
         run.emit(Event::End {
             ending,
             saved,
@@ -2136,6 +2136,11 @@ impl Host {
             )
             .await;
         if let Message::User { content } = &mut message {
+            if let Some((_, receipt)) = run.outbox_claim()
+                && let Some(UserContent::Text(text)) = content.first_mut()
+            {
+                *text = outbox::receipt_text(std::mem::take(&mut text.text), Some(receipt));
+            }
             content.extend(added.into_iter().map(UserContent::text));
         }
         let (mut stops, mut rounds) = (0, 0);
@@ -2331,9 +2336,6 @@ impl Host {
         thinking: Option<Thinking>,
         attempts: &mut Attempts,
     ) -> Result<(), Box<PromptError>> {
-        // Rewrites that never produced a committed result in the previous
-        // attempt must not acknowledge anything in this one.
-        run.clear_tool_steers();
         let runner = agent
             .prompt(message)
             .conversation(id.as_str())
@@ -2350,7 +2352,7 @@ impl Host {
                 attempts.reset();
             }
             steps
-                .events(run, item)
+                .events(item)
                 .into_iter()
                 .for_each(|event| run.emit(event));
         }

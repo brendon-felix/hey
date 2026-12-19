@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Confirm queued follow-ups and steering from the saved conversation, even if the answer stopped or the host restarted before clearing its queue.
 - Refresh Hey Desktop on macOS with system window corners, a flush sidebar, and a compact title bar that frosts on interaction or when content scrolls behind it.
 - Shorten the README and move the full reference to the user guide.
 - Compact and continue when an assembled model request exceeds hey's local context budget, if summarizing older history makes it fit.

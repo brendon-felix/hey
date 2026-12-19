@@ -1,6 +1,6 @@
 //! The host's write-ahead record for work accepted from an outbox client.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -8,14 +8,15 @@ use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
+use rig_core::message::{Fingerprint, Message, Native, Text, ToolResultContent, UserContent};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Ending, Event, RunRequest, Task};
+use crate::protocol::{Event, RunRequest, Task};
 
 use super::Host;
-use crate::sessions::{SessionId, ThreadOrigin};
+use crate::sessions::{SessionId, Sessions, ThreadOrigin};
 use crate::steer::Steer;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,10 +39,9 @@ pub(super) struct Item {
     pub id: String,
     #[serde(rename = "state")]
     pub delivery: Delivery,
-    // Tracks steering handed to the live run so it can be removed from
-    // the journal once the conversation is saved.
-    #[serde(skip)]
-    confirmed: bool,
+    // Host-generated, so retries and reused client IDs cannot match an older message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
     #[serde(flatten)]
     pub payload: Payload,
 }
@@ -50,6 +50,13 @@ pub(super) struct Item {
 pub(super) struct Queue {
     pub paused: bool,
     pub items: Vec<Item>,
+}
+
+fn new_receipt() -> Result<String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce)
+        .map_err(|error| anyhow::anyhow!("creating outbox receipt: {error}"))?;
+    Ok(nonce.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 impl Queue {
@@ -67,7 +74,7 @@ impl Queue {
         self.items.push(Item {
             id,
             delivery: Delivery::Pending,
-            confirmed: false,
+            receipt: Some(new_receipt()?),
             payload,
         });
         Ok(true)
@@ -92,23 +99,25 @@ impl Queue {
         self.items.len() != before
     }
 
-    fn finish_steers(&mut self, run: u64, answered: bool) {
-        self.items.retain_mut(|item| {
-            if !matches!(item.payload, Payload::Steer { run: target, .. } if target == run) {
-                return true;
-            }
-            if answered && item.confirmed {
-                return false;
-            }
-            item.confirmed = false;
-            item.delivery = Delivery::NeedsReview;
-            true
+    fn remove_saved(&mut self, receipts: &HashSet<String>) {
+        self.items.retain(|item| {
+            item.delivery == Delivery::Pending
+                || !item
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|key| receipts.contains(key))
         });
     }
 
-    pub fn complete_claim(&mut self, id: &str) {
-        self.items
-            .retain(|item| item.id != id || item.delivery != Delivery::Claimed);
+    fn finish_run(&mut self, run: u64, follow_up: Option<&str>, receipts: &HashSet<String>) {
+        self.remove_saved(receipts);
+        for item in &mut self.items {
+            if matches!(item.payload, Payload::Steer { run: target, .. } if target == run)
+                || (follow_up == Some(item.id.as_str()) && item.delivery == Delivery::Claimed)
+            {
+                item.delivery = Delivery::NeedsReview;
+            }
+        }
     }
 }
 
@@ -121,24 +130,39 @@ pub(super) struct Outbox {
 }
 
 impl Outbox {
-    pub fn open(path: PathBuf) -> Result<Self> {
+    pub fn open(path: PathBuf, sessions: &Sessions) -> Result<Self> {
         let mut threads: BTreeMap<SessionId, Queue> = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).context("invalid host outbox journal")?,
             Err(e) if e.kind() == ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e).context("reading host outbox journal"),
         };
         let mut changed = false;
-        for item in threads.values_mut().flat_map(|queue| &mut queue.items) {
-            // Old run IDs are never reassigned. Even untouched steering is
-            // retained for review, not injected into whatever run starts next.
-            if item.delivery == Delivery::Claimed
-                || item.delivery == Delivery::Pending
-                    && matches!(item.payload, Payload::Steer { .. })
+        for (id, queue) in &mut threads {
+            if queue
+                .items
+                .iter()
+                .any(|item| item.delivery != Delivery::Pending && item.receipt.is_some())
             {
-                item.delivery = Delivery::NeedsReview;
-                changed = true;
+                let before = queue.items.len();
+                queue.remove_saved(&saved_receipts(sessions, id));
+                changed |= before != queue.items.len();
+            }
+            for item in &mut queue.items {
+                // Old run IDs are never reassigned. Untouched steering is
+                // retained for review, not injected into another run.
+                if item.delivery == Delivery::Claimed
+                    || item.delivery == Delivery::Pending
+                        && matches!(item.payload, Payload::Steer { .. })
+                {
+                    item.delivery = Delivery::NeedsReview;
+                    changed = true;
+                } else if item.delivery == Delivery::Pending && item.receipt.is_none() {
+                    item.receipt = Some(new_receipt()?);
+                    changed = true;
+                }
             }
         }
+        threads.retain(|_, queue| queue.paused || !queue.items.is_empty());
         if changed {
             crate::fsio::write_atomic(&path, serde_json::to_vec(&threads)?)
                 .context("recovering host outbox journal")?;
@@ -199,9 +223,12 @@ pub(super) struct RunSteers {
 }
 
 impl RunSteers {
-    pub fn accept(&self, id: String, run: u64, message: Steer) -> Result<bool> {
+    pub fn accept(&self, id: String, run: u64, message: Steer) -> Result<Option<String>> {
         lock(&self.store).change(&self.thread, |q| {
-            q.enqueue(id, Payload::Steer { run, message })
+            if !q.enqueue(id, Payload::Steer { run, message })? {
+                return Ok(None);
+            }
+            Ok(q.items.last().and_then(|item| item.receipt.clone()))
         })
     }
 
@@ -209,26 +236,10 @@ impl RunSteers {
         lock(&self.store).change(&self.thread, |q| Ok(q.withdraw(id)))
     }
 
-    /// Record the claims whose handoff was observed by this run.
-    pub fn confirm(&self, run: u64, ids: &[String]) {
-        if !ids.is_empty()
-            && let Some(queue) = lock(&self.store).threads.get_mut(&self.thread)
-        {
-            for item in &mut queue.items {
-                if item.delivery == Delivery::Claimed
-                    && matches!(item.payload, Payload::Steer { run: target, .. } if target == run)
-                    && ids.contains(&item.id)
-                {
-                    item.confirmed = true;
-                }
-            }
-        }
-    }
-
     pub fn claim(&self, run: u64, messages: &[crate::steer::Steering]) -> Result<()> {
         let ids: Vec<_> = messages
             .iter()
-            .filter_map(|m| m.outbox_id.as_deref())
+            .filter_map(|m| m.outbox_entry.as_ref().map(|(id, _)| id.as_str()))
             .collect();
         if ids.is_empty() {
             return Ok(());
@@ -366,18 +377,32 @@ impl Host {
         }
     }
 
-    pub(super) fn finish_outbox_steers(&self, id: &SessionId, run: u64, answered: bool) {
-        let mut store = lock(&self.outbox);
-        if let Some(queue) = store.threads.get(id)
-            && queue.items.iter().any(
-                |item| matches!(item.payload, Payload::Steer { run: target, .. } if target == run),
-            )
-            && let Err(error) = store.change(id, |q| {
-                q.finish_steers(run, answered);
-                Ok(())
-            })
+    pub(super) fn outbox_claim(&self, thread: &SessionId, id: &str) -> Option<(String, String)> {
+        let store = lock(&self.outbox);
+        let item = store
+            .threads
+            .get(thread)?
+            .items
+            .iter()
+            .find(|item| item.id == id)?;
+        Some((item.id.clone(), item.receipt.clone()?))
+    }
+
+    pub(super) fn finish_outbox_run(&self, id: &SessionId, run: &super::Run) {
+        let run_id = run.id().0;
+        let follow_up = run.outbox_claim().map(|(id, _)| id);
+        let queue = lock(&self.outbox).get(id);
+        if follow_up.is_none()
+            && !queue.items.iter().any(|item| matches!(item.payload, Payload::Steer { run: target, .. } if target == run_id))
         {
-            tracing::error!(%error, "could not reconcile queued steering");
+            return;
+        }
+        let receipts = saved_receipts(&self.sessions, id);
+        if let Err(error) = lock(&self.outbox).change(id, |q| {
+            q.finish_run(run_id, follow_up, &receipts);
+            Ok(())
+        }) {
+            tracing::error!(%error, "could not reconcile queued messages");
         }
     }
 
@@ -458,7 +483,7 @@ impl Host {
             return;
         };
         let id = entry.id;
-        let (answered, started) = match self
+        let started = match self
             .start_with_claim(
                 thread.clone(),
                 *request,
@@ -470,25 +495,27 @@ impl Host {
             .await
         {
             Ok(mut events) => {
-                let mut answered = false;
                 while let Some(event) = events.next().await {
-                    if let Event::End { ending, .. } = event.event {
-                        answered = matches!(ending, Ending::Answered);
-                        break;
+                    if matches!(event.event, Event::End { .. }) {
+                        return; // The host has already reconciled the saved conversation.
                     }
                 }
-                (answered, true)
+                true
             }
             Err(error) => {
                 tracing::warn!(%error, "queued reply did not start");
-                (false, false)
+                false
             }
         };
+        let receipts = saved_receipts(&self.sessions, &thread);
         let mut store = lock(&self.outbox);
         if let Err(error) = store.change(&thread, |q| {
-            if answered {
-                q.complete_claim(&id);
-            } else if let Some(item) = q.items.iter_mut().find(|item| item.id == id) {
+            q.remove_saved(&receipts);
+            if let Some(item) = q
+                .items
+                .iter_mut()
+                .find(|item| item.id == id && item.delivery == Delivery::Claimed)
+            {
                 let draining =
                     self.draining.load(Ordering::Acquire) || self.closing.load(Ordering::Acquire);
                 item.delivery = if !started && (draining || q.paused) {
@@ -504,6 +531,63 @@ impl Host {
     }
 }
 
+// Rig's text blocks round-trip opaque native metadata. User and tool text
+// is sent from the canonical `text`, so the receipt is not part of the prompt.
+pub(crate) fn receipt_text(value: String, receipt: Option<&str>) -> Text {
+    let mut text = Text::new(value);
+    if let Some(receipt) = receipt {
+        text.native = Some(Native {
+            item: serde_json::json!({"hey_outbox_receipt": receipt}),
+            fingerprint: Fingerprint::of(&text.text),
+            baseline: None,
+            edited: false,
+            blob_slot: None,
+        });
+    }
+    text
+}
+
+fn saved_receipts(sessions: &Sessions, id: &SessionId) -> HashSet<String> {
+    match sessions.full_messages(id) {
+        Ok(messages) => messages
+            .iter()
+            .flat_map(receipts_in)
+            .map(str::to_owned)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(thread = id.as_str(), %error, "cannot verify outbox deliveries");
+            HashSet::new()
+        }
+    }
+}
+
+fn receipts_in(message: &Message) -> impl Iterator<Item = &str> {
+    fn receipt(text: &Text) -> Option<&str> {
+        text.native
+            .as_ref()?
+            .item
+            .get("hey_outbox_receipt")?
+            .as_str()
+    }
+    let Message::User { content } = message else {
+        return Vec::new().into_iter();
+    };
+    let mut receipts = Vec::new();
+    for part in content {
+        match part {
+            UserContent::Text(text) => receipts.extend(receipt(text)),
+            UserContent::ToolResult(result) => {
+                receipts.extend(result.content.iter().filter_map(|part| match part {
+                    ToolResultContent::Text(text) => receipt(text),
+                    _ => None,
+                }))
+            }
+            _ => (),
+        }
+    }
+    receipts.into_iter()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,8 +597,9 @@ mod tests {
         let nonce = getrandom::u64().expect("test directory nonce");
         let dir = std::env::temp_dir().join(format!("hey-outbox-test-{nonce}"));
         let path = dir.join("outbox.json");
+        let sessions = Sessions::open(dir.join("sessions"), None)?;
         let thread: SessionId = "20261216-061207708".parse().expect("test thread ID");
-        let mut store = Outbox::open(path.clone())?;
+        let mut store = Outbox::open(path.clone(), &sessions)?;
         let request: RunRequest =
             serde_json::from_value(serde_json::json!({"prompt": "next", "model": "test/model"}))?;
         for id in ["first", "second", "third"] {
@@ -541,15 +626,23 @@ mod tests {
             ["second", "third"],
             "a dispatched follow-up is not a waiting message"
         );
-        store.change(&thread, |queue| {
-            queue.complete_claim(&first.id);
-            Ok(())
-        })?;
-        let second = store
+        // Simulate an interrupted answer that saved the user's prompt, then
+        // a crash before the queue was updated. Identical wording in a
+        // different submission is not evidence of that submission's delivery.
+        let sent = Message::User {
+            content: vec![UserContent::Text(receipt_text(
+                "next".into(),
+                first.receipt.as_deref(),
+            ))],
+        };
+        assert!(sessions.append(&thread, 0, vec![sent])?);
+        let mut restored = Outbox::open(path.clone(), &sessions)?;
+        assert_eq!(restored.view(&thread).items[0].id, "second");
+        let second = restored
             .change(&thread, |queue| Ok(queue.claim_follow_up()))?
             .unwrap();
         assert_eq!(second.id, "second");
-        let mut restored = Outbox::open(path)?;
+        let mut restored = Outbox::open(path, &sessions)?;
         let view = restored.view(&thread);
         assert_eq!(view.items.len(), 2);
         assert_eq!(view.items[0].id, "second");
@@ -585,8 +678,9 @@ mod tests {
             getrandom::u64().expect("test directory nonce")
         ));
         let path = dir.join("outbox.json");
+        let sessions = Sessions::open(dir.join("sessions"), None)?;
         let thread: SessionId = "20261216-061207708".parse().expect("test thread ID");
-        let store = Arc::new(Mutex::new(Outbox::open(path.clone())?));
+        let store = Arc::new(Mutex::new(Outbox::open(path.clone(), &sessions)?));
         let run = Arc::new(
             super::super::Run::new("start".into(), "test/model".into(), 0, || {}).with_outbox(
                 RunSteers {
@@ -605,7 +699,7 @@ mod tests {
                 crate::steer::Steering {
                     prompt: "same text".into(),
                     context: None,
-                    outbox_id: None,
+                    outbox_entry: None,
                 },
             )
         };
@@ -629,9 +723,10 @@ mod tests {
         let agent = AgentBuilder::new(model)
             .dynamic_tools(vec![note])
             .default_max_turns(5)
+            .memory(sessions.store())
             .add_hook(crate::steer::Delivery(run.clone()))
             .build();
-        let mut stream = agent.prompt("start").stream();
+        let mut stream = agent.prompt("start").conversation(thread.as_str()).stream();
         let mut steps = super::super::run::Steps::default();
         while let Some(item) = stream.next().await {
             let item = item.expect("mock reply streams");
@@ -641,7 +736,7 @@ mod tests {
                     Delivery::Claimed
                 );
                 assert!(queue("second")?);
-                assert!(steps.events(&run, item).iter().any(|event| {
+                assert!(steps.events(item).iter().any(|event| {
                     matches!(event, Event::Steered { prompt } if prompt == "same text")
                 }));
                 break;
@@ -662,19 +757,25 @@ mod tests {
         assert!(lock(&store).view(&thread).items.is_empty());
         run.show_prompt_steers(&waiting);
 
-        let recovered = Outbox::open(path.clone())?.view(&thread);
-        assert_eq!(recovered.items.len(), 2);
-        assert!(
-            recovered
-                .items
-                .iter()
-                .all(|row| row.state == Delivery::NeedsReview)
-        );
+        let recovered = Outbox::open(path.clone(), &sessions)?.view(&thread);
+        assert_eq!(recovered.items.len(), 1);
+        assert_eq!(recovered.items[0].id, "second");
+        assert_eq!(recovered.items[0].state, Delivery::NeedsReview);
+
+        // Saving just the second steering prompt (as keep() does on an
+        // interrupted answer) is sufficient; no successful answer is needed.
+        let held = sessions.messages(&thread)?.len();
+        assert!(sessions.append(&thread, held, vec![crate::steer::message(waiting)])?);
         lock(&store).change(&thread, |q| {
-            q.finish_steers(run.id().0, true);
+            q.finish_run(run.id().0, None, &saved_receipts(&sessions, &thread));
             Ok(())
         })?;
-        assert!(Outbox::open(path)?.view(&thread).items.is_empty());
+        assert!(
+            Outbox::open(path, &sessions)?
+                .view(&thread)
+                .items
+                .is_empty()
+        );
         fs::remove_dir_all(dir)?;
         Ok(())
     }
@@ -686,8 +787,9 @@ mod tests {
             getrandom::u64().expect("test directory nonce")
         ));
         let path = dir.join("outbox.json");
+        let sessions = Sessions::open(dir.join("sessions"), None)?;
         let thread: SessionId = "20261216-061207708".parse().expect("test thread ID");
-        let mut store = Outbox::open(path.clone())?;
+        let mut store = Outbox::open(path.clone(), &sessions)?;
         for id in ["first", "second"] {
             store.change(&thread, |q| {
                 q.enqueue(
@@ -703,7 +805,7 @@ mod tests {
             })?;
         }
         assert!(store.change(&thread, |q| Ok(q.withdraw("second")))?);
-        let mut restored = Outbox::open(path)?;
+        let mut restored = Outbox::open(path, &sessions)?;
         let saved = restored.get(&thread);
         assert_eq!(saved.items.len(), 1);
         assert_eq!(saved.items[0].id, "first");
@@ -713,10 +815,6 @@ mod tests {
                 .change(&thread, |q| Ok(q.claim_follow_up()))?
                 .is_none()
         );
-        restored.change(&thread, |q| {
-            q.complete_claim("first");
-            Ok(())
-        })?;
         assert_eq!(restored.get(&thread).items.len(), 1);
         fs::remove_dir_all(dir)?;
         Ok(())

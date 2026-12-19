@@ -10,11 +10,11 @@
 use std::sync::Arc;
 
 use rig_agent::agent::{AgentHook, HookContext, OutcomeAction, OutcomeEvent};
-use rig_core::message::{Message, ToolResult, ToolResultContent, UserContent};
+use rig_core::message::{Message, Text, ToolResult, ToolResultContent, UserContent};
 use rig_core::tool::ToolOutput;
 use serde::{Deserialize, Serialize};
 
-use crate::host::Run;
+use crate::host::{Run, outbox::receipt_text};
 use crate::mention::is_context;
 use crate::protocol::Attachment;
 
@@ -37,12 +37,18 @@ pub struct Steering {
     pub prompt: String,
     /// What its mentions attach, as [`crate::mention::Context`] words it.
     pub context: Option<String>,
-    pub outbox_id: Option<String>,
+    /// The client ID and the host's unique receipt for this submission.
+    pub outbox_entry: Option<(String, String)>,
 }
 
 impl Steering {
-    fn texts(self, prompt: impl FnOnce(String) -> String) -> impl Iterator<Item = String> {
-        std::iter::once(prompt(self.prompt)).chain(self.context)
+    fn texts(self, prompt: impl FnOnce(String) -> String) -> impl Iterator<Item = Text> {
+        let receipt = self
+            .outbox_entry
+            .as_ref()
+            .map(|(_, receipt)| receipt.as_str());
+        std::iter::once(receipt_text(prompt(self.prompt), receipt))
+            .chain(self.context.map(Text::new))
     }
 }
 
@@ -51,7 +57,7 @@ pub fn message(waiting: Vec<Steering>) -> Message {
     let content = waiting
         .into_iter()
         .flat_map(|steering| steering.texts(|prompt| prompt))
-        .map(UserContent::text)
+        .map(UserContent::Text)
         .collect();
     Message::User { content }
 }
@@ -104,7 +110,7 @@ impl Waiting {
         };
         match waiting
             .iter()
-            .position(|steering| steering.outbox_id.is_none() && steering.prompt == prompt)
+            .position(|steering| steering.outbox_entry.is_none() && steering.prompt == prompt)
         {
             Some(at) => {
                 waiting.remove(at);
@@ -116,7 +122,8 @@ impl Waiting {
 
     pub fn withdraw_id(&mut self, id: &str) {
         if let Self::Open(waiting) = self {
-            waiting.retain(|steering| steering.outbox_id.as_deref() != Some(id));
+            waiting
+                .retain(|steering| !matches!(&steering.outbox_entry, Some((key, _)) if key == id));
         }
     }
 
@@ -136,25 +143,20 @@ pub struct Delivery(pub Arc<Run>);
 
 impl AgentHook for Delivery {
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
-        let (Some(result), Some(call)) = (event.tool_result(), event.call_id) else {
+        let Some(result) = event.tool_result().filter(|_| event.call_id.is_some()) else {
             return OutcomeAction::proceed();
         };
         let waiting = self.0.take_steers();
         if waiting.is_empty() {
             return OutcomeAction::proceed();
         }
-        let ids = waiting.iter().filter_map(|s| s.outbox_id.clone()).collect();
         let added = waiting
             .into_iter()
-            .flat_map(|steering| steering.texts(|prompt: String| block(&prompt)))
-            .map(ToolResultContent::text)
-            .collect::<Vec<_>>();
-        let content = result.output().as_content().iter().chain(&added).cloned();
+            .flat_map(|steering| steering.texts(|prompt| block(&prompt)))
+            .map(ToolResultContent::Text);
+        let content = result.output().as_content().iter().cloned().chain(added);
         match ToolOutput::content(content.collect()) {
-            Ok(output) => {
-                self.0.track_tool_steers(call.clone(), added, ids);
-                OutcomeAction::rewrite_tool_output(&event, output)
-            }
+            Ok(output) => OutcomeAction::rewrite_tool_output(&event, output),
             Err(_) => OutcomeAction::proceed(),
         }
     }
