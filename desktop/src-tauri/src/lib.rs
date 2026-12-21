@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::IpAddr, path::PathBuf, time::Duration};
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response, Url, header};
@@ -7,12 +7,15 @@ use serde_json::Value;
 use tauri::{Manager, State, ipc::Channel};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, oneshot, watch};
+
+use credentials::{Auth, Credentials};
 
 #[cfg(target_os = "macos")]
 mod chrome;
 mod credentials;
 mod window_actions;
+mod workos;
 
 type Reply<T> = Result<T, String>;
 
@@ -20,13 +23,22 @@ type Reply<T> = Result<T, String>;
 struct Remote {
     root: Url,
     http: Client,
+    workos: Option<Arc<workos::Session>>,
 }
 
 #[derive(Default)]
 struct Workspace {
     remote: Mutex<Option<Remote>>,
     streams: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    workos_login: Mutex<Option<WorkosLogin>>,
 }
+
+enum WorkosLogin {
+    Cancellable(watch::Sender<bool>),
+    Saving,
+}
+
+const WORKOS_CANCELLED: &str = "WorkOS sign-in cancelled.";
 
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -61,7 +73,7 @@ fn sensitive(value: &str) -> Reply<header::HeaderValue> {
 }
 
 impl Remote {
-    fn new(url: &str, token: &str, headers: HashMap<String, String>) -> Reply<Self> {
+    fn new(url: &str, token: Option<&str>, headers: HashMap<String, String>) -> Reply<Self> {
         let root = origin(url)?;
         let mut defaults = header::HeaderMap::new();
         for (name, value) in headers {
@@ -74,13 +86,15 @@ impl Remote {
             }
             defaults.insert(name, sensitive(&value)?);
         }
-        if token.trim().is_empty() {
-            return Err("A hey server token is required.".into());
+        if let Some(token) = token {
+            if token.trim().is_empty() {
+                return Err("A hey server token is required.".into());
+            }
+            defaults.insert(
+                header::AUTHORIZATION,
+                sensitive(&format!("Bearer {}", token.trim()))?,
+            );
         }
-        defaults.insert(
-            header::AUTHORIZATION,
-            sensitive(&format!("Bearer {}", token.trim()))?,
-        );
         defaults.insert("x-hey-protocol", header::HeaderValue::from_static("2"));
         let http = Client::builder()
             .default_headers(defaults)
@@ -89,12 +103,28 @@ impl Remote {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(error)?;
-        Ok(Self { root, http })
+        Ok(Self {
+            root,
+            http,
+            workos: None,
+        })
     }
 
-    fn request(&self, method: Method, path: &str, body: Option<Value>) -> Reply<RequestBuilder> {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Reply<RequestBuilder> {
         let url = api_url(&self.root, path)?;
-        let req = self.http.request(method.clone(), url);
+        let mut req = self.http.request(method.clone(), url);
+        if let Some(session) = &self.workos {
+            let token = session.access_token().await?;
+            req = req.header(
+                header::AUTHORIZATION,
+                sensitive(&format!("Bearer {token}"))?,
+            );
+        }
         Ok(match body {
             Some(mut body) => {
                 let run = if path.ends_with("/outbox") {
@@ -141,7 +171,7 @@ async fn checked(req: RequestBuilder) -> Reply<Response> {
         || status.is_redirection()
     {
         return Err(format!(
-            "{status}: check the server token and any proxy credentials."
+            "{status}: check the server token or WorkOS account and any proxy credentials."
         ));
     }
     if status == reqwest::StatusCode::UPGRADE_REQUIRED {
@@ -167,17 +197,8 @@ async fn checked(req: RequestBuilder) -> Reply<Response> {
     Err(format!("{status}{detail}"))
 }
 
-async fn install_remote(
-    state: &Workspace,
-    credentials: credentials::Credentials,
-    remember: bool,
-) -> Reply<Value> {
-    let remote = Remote::new(
-        &credentials.url,
-        &credentials.token,
-        credentials.headers.clone(),
-    )?;
-    let defaults = checked(remote.request(Method::GET, "/v1/defaults", None)?)
+async fn verify_remote(remote: &Remote) -> Reply<Value> {
+    let defaults = checked(remote.request(Method::GET, "/v1/defaults", None).await?)
         .await?
         .json::<Value>()
         .await
@@ -185,15 +206,14 @@ async fn install_remote(
     if defaults.get("model").and_then(Value::as_str).is_none() {
         return Err("This server did not return a hey model configuration.".into());
     }
+    Ok(defaults)
+}
+
+async fn activate_remote(state: &Workspace, remote: Remote, defaults: Value) -> Value {
     let url = remote.root.to_string();
-    if remember {
-        tauri::async_runtime::spawn_blocking(move || credentials::save(credentials))
-            .await
-            .map_err(error)??;
-    }
     *state.remote.lock().await = Some(remote);
     state.streams.lock().await.clear();
-    Ok(serde_json::json!({"url": url, "defaults": defaults}))
+    serde_json::json!({"url": url, "defaults": defaults})
 }
 
 #[tauri::command]
@@ -203,16 +223,134 @@ async fn connect(
     token: String,
     headers: HashMap<String, String>,
 ) -> Reply<Value> {
-    install_remote(
+    install_credentials(
         &state,
-        credentials::Credentials {
+        Credentials {
             url,
-            token,
             headers,
+            auth: Auth::Token { token },
         },
         true,
     )
     .await
+}
+
+async fn install_credentials(
+    state: &Workspace,
+    credentials: Credentials,
+    remember: bool,
+) -> Reply<Value> {
+    let token = match &credentials.auth {
+        Auth::Token { token } => Some(token.as_str()),
+        Auth::Workos { .. } => None,
+    };
+    let mut remote = Remote::new(&credentials.url, token, credentials.headers.clone())?;
+    if let Auth::Workos { workos } = &credentials.auth {
+        workos::validate(&remote.root, &workos.client_id)?;
+        remote.workos = Some(Arc::new(workos::Session::from_saved(credentials.clone())?));
+    }
+    let defaults = verify_remote(&remote).await?;
+    if remember {
+        tauri::async_runtime::spawn_blocking(move || credentials::save(credentials))
+            .await
+            .map_err(error)??;
+    }
+    Ok(activate_remote(state, remote, defaults).await)
+}
+
+#[tauri::command]
+async fn connect_workos(
+    state: State<'_, Workspace>,
+    url: String,
+    client_id: String,
+    headers: HashMap<String, String>,
+    on_prompt: Channel<workos::Prompt>,
+) -> Reply<Value> {
+    sign_in_workos(&state, url, client_id, headers, on_prompt).await
+}
+
+async fn sign_in_workos(
+    state: &Workspace,
+    url: String,
+    client_id: String,
+    headers: HashMap<String, String>,
+    on_prompt: Channel<workos::Prompt>,
+) -> Reply<Value> {
+    run_workos_login(
+        state,
+        async {
+            let mut remote = Remote::new(&url, None, headers.clone())?;
+            let session = Arc::new(
+                workos::Session::login(remote.root.clone(), client_id, headers, |prompt| {
+                    on_prompt
+                        .send(prompt)
+                        .map_err(|_| "Could not display the WorkOS sign-in code.".into())
+                })
+                .await?,
+            );
+            remote.workos = Some(Arc::clone(&session));
+            let defaults = verify_remote(&remote).await?;
+            Ok((remote, defaults, session))
+        },
+        async |(remote, defaults, session)| {
+            session.remember().await?;
+            Ok(activate_remote(state, remote, defaults).await)
+        },
+    )
+    .await
+}
+
+async fn run_workos_login<T, R>(
+    state: &Workspace,
+    prepare: impl std::future::Future<Output = Reply<T>>,
+    save_and_activate: impl AsyncFnOnce(T) -> Reply<R>,
+) -> Reply<R> {
+    let (send, mut cancel) = watch::channel(false);
+    {
+        let mut active = state.workos_login.lock().await;
+        if active.is_some() {
+            return Err("A WorkOS sign-in is already in progress.".into());
+        }
+        *active = Some(WorkosLogin::Cancellable(send));
+    }
+    let result = async {
+        let prepared = tokio::select! {
+            biased;
+            _ = cancel.changed() => Err(WORKOS_CANCELLED.into()),
+            result = prepare => result,
+        }?;
+        {
+            let mut active = state.workos_login.lock().await;
+            if *cancel.borrow() {
+                return Err(WORKOS_CANCELLED.into());
+            }
+            // Linearize cancel vs. save before the blocking keychain write.
+            // Once saving starts, finish saving and installing together.
+            *active = Some(WorkosLogin::Saving);
+        }
+        save_and_activate(prepared).await
+    }
+    .await;
+    *state.workos_login.lock().await = None;
+    result
+}
+
+async fn request_workos_cancel(state: &Workspace) -> Reply<()> {
+    match &*state.workos_login.lock().await {
+        Some(WorkosLogin::Cancellable(active)) => {
+            let _ = active.send(true);
+            Ok(())
+        }
+        Some(WorkosLogin::Saving) => {
+            Err("WorkOS sign-in is finishing; it is too late to cancel.".into())
+        }
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+async fn cancel_workos(state: State<'_, Workspace>) -> Reply<()> {
+    request_workos_cancel(&state).await
 }
 
 #[derive(Deserialize)]
@@ -227,6 +365,7 @@ struct Profile {
     url: String,
     token: Option<String>,
     token_file: Option<String>,
+    workos_client_id: Option<String>,
     #[serde(default)]
     headers: HashMap<String, String>,
 }
@@ -246,7 +385,16 @@ fn expand(value: &str) -> Reply<String> {
     Ok(expanded)
 }
 
-fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<credentials::Credentials> {
+enum CliConnection {
+    Token(Credentials),
+    Workos {
+        url: String,
+        client_id: String,
+        headers: HashMap<String, String>,
+    },
+}
+
+fn profile(config_dir: PathBuf, home: PathBuf, explicit: bool) -> Reply<CliConnection> {
     let path = config_dir.join("hey").join("hey.toml");
     let cfg: Config = toml::from_str(
         &std::fs::read_to_string(path).map_err(|_| "Couldn't read your hey CLI configuration.")?,
@@ -257,6 +405,28 @@ fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<credentials::Credentials
         .remotes
         .get(selected)
         .ok_or("No active remote in your hey CLI configuration.")?;
+    let headers = || {
+        profile
+            .headers
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), expand(value)?)))
+            .collect::<Reply<HashMap<_, _>>>()
+    };
+    if let Some(id) = &profile.workos_client_id {
+        if !explicit {
+            return Err("Use Connection settings to sign in to a WorkOS CLI remote.".into());
+        }
+        if profile.token.is_some() || profile.token_file.is_some() {
+            return Err(
+                "The CLI profile cannot combine WorkOS sign-in with a token or token file.".into(),
+            );
+        }
+        return Ok(CliConnection::Workos {
+            url: profile.url.clone(),
+            client_id: id.clone(),
+            headers: headers()?,
+        });
+    }
     let token = if let Some(token) = &profile.token {
         expand(token)?
     } else if let Some(location) = &profile.token_file {
@@ -278,31 +448,46 @@ fn profile(config_dir: PathBuf, home: PathBuf) -> Reply<credentials::Credentials
                 .into(),
         );
     };
-    let headers = profile
-        .headers
-        .iter()
-        .map(|(key, value)| Ok((key.clone(), expand(value)?)))
-        .collect::<Reply<HashMap<_, _>>>()?;
-    Ok(credentials::Credentials {
+    Ok(CliConnection::Token(Credentials {
         url: profile.url.clone(),
-        token,
-        headers,
-    })
+        headers: headers()?,
+        auth: Auth::Token { token },
+    }))
 }
 
-#[tauri::command]
-async fn connect_cli(
-    app: tauri::AppHandle,
-    state: State<'_, Workspace>,
-    remember: Option<bool>,
-) -> Reply<Value> {
+async fn cli_profile(app: tauri::AppHandle, explicit: bool) -> Reply<CliConnection> {
     let dir = app.path().config_dir().map_err(error)?;
     let dir = std::env::var_os("XDG_CONFIG_HOME").map_or(dir, PathBuf::from);
     let home = app.path().home_dir().map_err(error)?;
-    let remote = tauri::async_runtime::spawn_blocking(move || profile(dir, home))
+    tauri::async_runtime::spawn_blocking(move || profile(dir, home, explicit))
         .await
-        .map_err(error)??;
-    install_remote(&state, remote, remember.unwrap_or(false)).await
+        .map_err(error)?
+}
+
+#[tauri::command]
+async fn connect_cli(app: tauri::AppHandle, state: State<'_, Workspace>) -> Reply<Value> {
+    match cli_profile(app, false).await? {
+        CliConnection::Token(credentials) => install_credentials(&state, credentials, false).await,
+        CliConnection::Workos { .. } => {
+            Err("Use Connection settings to sign in to a WorkOS CLI remote.".into())
+        }
+    }
+}
+
+#[tauri::command]
+async fn import_cli(
+    app: tauri::AppHandle,
+    state: State<'_, Workspace>,
+    on_prompt: Channel<workos::Prompt>,
+) -> Reply<Value> {
+    match cli_profile(app, true).await? {
+        CliConnection::Token(credentials) => install_credentials(&state, credentials, true).await,
+        CliConnection::Workos {
+            url,
+            client_id,
+            headers,
+        } => sign_in_workos(&state, url, client_id, headers, on_prompt).await,
+    }
 }
 
 #[tauri::command]
@@ -311,7 +496,7 @@ async fn connect_saved(state: State<'_, Workspace>) -> Reply<Option<Value>> {
         .await
         .map_err(error)??;
     match saved {
-        Some(saved) => install_remote(&state, saved, false).await.map(Some),
+        Some(saved) => install_credentials(&state, saved, false).await.map(Some),
         None => Ok(None),
     }
 }
@@ -347,7 +532,7 @@ async fn api_request(
         "DELETE" => Method::DELETE,
         _ => return Err("Unsupported hey API method.".into()),
     };
-    let response = checked(remote(&state).await?.request(method, &path, body)?).await?;
+    let response = checked(remote(&state).await?.request(method, &path, body).await?).await?;
     if discard || response.status() == reqwest::StatusCode::NO_CONTENT {
         return Ok(Value::Null);
     }
@@ -415,12 +600,18 @@ async fn api_stream(
     on_event: Channel<Value>,
     first_only: bool,
 ) -> Reply<()> {
-    let req = remote(&state).await?.request(Method::GET, &path, None)?;
+    let remote = remote(&state).await?;
     let (send, mut cancel) = oneshot::channel();
     state.streams.lock().await.insert(id.clone(), send);
-    let result = tokio::select! {
-        _ = &mut cancel => Ok(()),
-        result = async { read_lines(checked(req).await?, on_event, first_only).await } => result,
+    // Finish any token refresh before honoring stream cancellation: WorkOS
+    // may already have rotated the credential when cancellation arrives.
+    let result = match remote.request(Method::GET, &path, None).await {
+        Ok(req) => tokio::select! {
+            biased;
+            _ = &mut cancel => Ok(()),
+            result = async { read_lines(checked(req).await?, on_event, first_only).await } => result,
+        },
+        Err(err) => Err(err),
     };
     state.streams.lock().await.remove(&id);
     result
@@ -514,7 +705,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             connect,
+            connect_workos,
+            cancel_workos,
             connect_cli,
+            import_cli,
             connect_saved,
             forget_saved_connection,
             api_request,
@@ -533,6 +727,54 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_during_host_verification_does_not_save_or_activate() {
+        let state = Workspace::default();
+        let (verifying, started) = oneshot::channel();
+        let sign_in = run_workos_login(
+            &state,
+            async {
+                verifying.send(()).unwrap();
+                std::future::pending::<Reply<()>>().await
+            },
+            async |()| -> Reply<()> { panic!("cancelled sign-in committed") },
+        );
+        let cancel = async {
+            started.await.unwrap();
+            request_workos_cancel(&state).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(sign_in, cancel);
+        assert_eq!(result.unwrap_err(), WORKOS_CANCELLED);
+        assert!(state.workos_login.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_reports_too_late_once_save_starts_and_prevents_overlapping_login() {
+        let state = Workspace::default();
+        let (saving, started) = oneshot::channel();
+        let (finish, release) = oneshot::channel();
+        let sign_in = run_workos_login(&state, async { Ok(()) }, async |()| {
+            saving.send(()).unwrap();
+            release.await.unwrap();
+            Ok("activated")
+        });
+        let cancel = async {
+            started.await.unwrap();
+            assert!(
+                request_workos_cancel(&state)
+                    .await
+                    .unwrap_err()
+                    .contains("too late")
+            );
+            let next = run_workos_login(&state, async { Ok(()) }, async |()| Ok(())).await;
+            assert!(next.unwrap_err().contains("already in progress"));
+            finish.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(sign_in, cancel);
+        assert_eq!(result.unwrap(), "activated");
+        assert!(state.workos_login.lock().await.is_none());
+    }
 
     #[test]
     fn requests_never_escape_the_selected_origin_or_api() {

@@ -31,8 +31,38 @@ use crate::{config, token};
 
 pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
     let token: Arc<str> = token::host(&config.token)?.into();
+    let workos = match &config.workos {
+        Some(policy) => {
+            anyhow::ensure!(
+                config.listen.ip().is_loopback(),
+                "WorkOS host auth requires a loopback listener behind HTTPS"
+            );
+            let policy = policy.clone();
+            let ready = Arc::new(tokio::sync::OnceCell::new());
+            let slot = Arc::downgrade(&ready);
+            tokio::spawn(async move {
+                while slot.strong_count() > 0 {
+                    match crate::workos_auth::Verifier::new(&policy).await {
+                        Ok(verifier) => {
+                            if let Some(ready) = slot.upgrade() {
+                                let _ = ready.set(verifier);
+                            }
+                            break;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "WorkOS host authentication unavailable; retrying");
+                            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        }
+                    }
+                }
+            });
+            Some(ready)
+        }
+        None => None,
+    };
+    let auth = Arc::new(HostAuth { token, workos });
     let app = routes()
-        .layer(middleware::from_fn_with_state(token, authorize))
+        .layer(middleware::from_fn_with_state(auth, authorize))
         .with_state(host);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
@@ -171,14 +201,25 @@ fn routes() -> Router<Arc<Host>> {
         )
 }
 
-async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
+struct HostAuth {
+    token: Arc<str>,
+    workos: Option<Arc<tokio::sync::OnceCell<crate::workos_auth::Verifier>>>,
+}
+
+async fn authorize(State(auth): State<Arc<HostAuth>>, request: Request, next: Next) -> Response {
     let presented = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     match presented {
-        Some(presented) if same(presented.as_bytes(), token.as_bytes()) => {
+        Some(presented) if same(presented.as_bytes(), auth.token.as_bytes()) => {
+            protocol(request, next).await
+        }
+        Some(presented)
+            if let Some(workos) = auth.workos.as_ref().and_then(|ready| ready.get())
+                && workos.permits(presented).await =>
+        {
             protocol(request, next).await
         }
         _ => (

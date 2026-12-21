@@ -79,6 +79,7 @@ mod ui;
 mod wake;
 mod web;
 mod workbench;
+mod workos_auth;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

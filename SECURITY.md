@@ -23,6 +23,11 @@ boundaries are these:
   shared bearer token (compared in constant time) and no TLS. Listen on
   127.0.0.1 or a private network (Tailscale, WireGuard, SSH tunnel), or put an
   HTTPS reverse proxy in front. Do not expose the port to the internet.
+- **Allowlisted WorkOS users are host operators.** When `[server.workos]` is
+  enabled behind an HTTPS reverse proxy, each approved WorkOS subject gets the
+  same host API access as a holder of the shared bearer. This is not a private
+  workspace or a restricted role. Use separate WorkOS application client IDs
+  for hosts that must not accept one another’s credentials.
 - **A client's machine is protected by its own rules.** When the host calls
   tools on a client, the client checks `[machines.NAME]` `allow` and
   `exclude` before touching a directory, and asks otherwise.

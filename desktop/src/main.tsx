@@ -1,6 +1,6 @@
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
 import { api, canSteer, defaultUrl, emptyDraft, historyRows, mergeAttachments, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
@@ -70,28 +70,45 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
 
-function ConnectionForm({ connect, connectCli, forget, working, error, onDirty }: { connect: (url: string, token: string, headers: Record<string, string>) => void; connectCli: () => void; forget: () => void; working: boolean; error: string; onDirty: (dirty: boolean) => void }) {
+type DevicePrompt = { verification_uri: string; user_code: string };
+type ConnectionCommand = 'connect' | 'connect_workos' | 'import_cli';
+
+function ConnectionForm({ connect, forget, working, error, prompt, openVerification, cancelSignIn, onDirty }: {
+  connect: (command: ConnectionCommand, args?: Record<string, unknown>) => void;
+  forget: () => void; working: boolean; error: string; prompt: DevicePrompt | null;
+  openVerification: (url: string) => void; cancelSignIn: () => void; onDirty: (dirty: boolean) => void;
+}) {
   const [initialUrl] = useState(() => stored('origin', defaultUrl));
   const [url, setUrl] = useState(initialUrl);
   const [token, setToken] = useState('');
+  const [workos, setWorkos] = useState(false);
+  const [clientId, setClientId] = useState('');
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
-  useLayoutEffect(() => { onDirty(url !== initialUrl || !!(token || id || secret)); });
+  useLayoutEffect(() => { onDirty(url !== initialUrl || workos || !!(token || clientId || id || secret)); });
   return <form className="form" onSubmit={event => {
     event.preventDefault();
     const headers: Record<string, string> = {};
     if (id.trim()) headers['CF-Access-Client-Id'] = id.trim();
     if (secret.trim()) headers['CF-Access-Client-Secret'] = secret.trim();
-    connect(url, token, headers);
+    if (workos) connect('connect_workos', { url, clientId: clientId.trim(), headers });
+    else connect('connect', { url, token, headers });
   }}>
-    <p className="muted">Use your existing hey CLI remote, or enter a server and token. Hey saves a successful connection in your system credential store so it can reconnect when you open the app.</p>
-    <button className="pill wide" type="button" disabled={working} onClick={connectCli}><Terminal size={16} /> Use my hey CLI remote</button>
+    <p className="muted">Use your existing hey CLI remote, or enter your server and choose how to sign in. Hey saves a successful connection in your system credential store.</p>
+    <button className="pill wide" type="button" disabled={working} onClick={() => connect('import_cli')}><Terminal size={16} /> Use my hey CLI remote</button>
     <div className="form-divider"><span>or connect manually</span></div>
-    <label>Server URL<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
-    <label>Server token<input type="password" required value={token} autoComplete="off" onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>
+    <label>Server URL<input type="url" required disabled={working} value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
+    <label className="check-setting"><input type="checkbox" checked={workos} disabled={working} onChange={event => setWorkos(event.target.checked)} /> Sign in with WorkOS</label>
+    {workos
+      ? <label>WorkOS client ID<input required disabled={working} value={clientId} autoComplete="off" onChange={event => setClientId(event.target.value)} placeholder="client_…" /></label>
+      : <label>Server token<input type="password" required disabled={working} value={token} autoComplete="off" onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>}
     <details className="proxy"><summary>Cloudflare Access service token</summary><label>Client ID<input value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label><label>Client secret<input type="password" value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label></details>
     {error && <div className="error" role="alert">{error}</div>}
-    <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : 'Connect'}</button>
+    {prompt ? <>
+      <p role="status">Enter <code>{prompt.user_code}</code> in your browser to finish signing in.</p>
+      <button className="pill primary wide" type="button" onClick={() => openVerification(prompt.verification_uri)}>Open WorkOS sign-in</button>
+      <button className="pill wide" type="button" onClick={cancelSignIn}>Cancel sign-in</button>
+    </> : <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : workos ? 'Start WorkOS sign-in' : 'Connect'}</button>}
     <button className="pill wide" type="button" disabled={working} onClick={forget}>Forget saved connection</button>
   </form>;
 }
@@ -102,6 +119,7 @@ function App() {
   connectionRef.current = connection;
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState('');
+  const [devicePrompt, setDevicePrompt] = useState<DevicePrompt | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [navigation, setNavigation] = useState<{ list: (string | null)[]; index: number }>({ list: [null], index: 0 });
   const [sidebar, setSidebar] = useState(stored('sidebar', 'open') === 'open');
@@ -226,19 +244,21 @@ function App() {
   useEffect(() => { store('sidebar', sidebar ? 'open' : 'closed'); }, [sidebar]);
   useEffect(() => { setQuickText(''); }, [sheet]);
 
-  async function connect(command: 'connect' | 'connect_cli' | 'startup', args?: Record<string, unknown>) {
+  async function connect(command: ConnectionCommand | 'startup', args?: Record<string, unknown>) {
     if (connectingRef.current) return;
     connectingRef.current = true;
     setConnecting(true); setConnectError('');
+    const onPrompt = command === 'connect_workos' || command === 'import_cli'
+      ? new Channel<DevicePrompt>(setDevicePrompt) : null;
     try {
       let config: Connection | null;
       if (command === 'startup') {
         config = await invoke<Connection | null>('connect_saved');
         if (!config) {
-          try { config = await invoke<Connection>('connect_cli', { remember: false }); }
+          try { config = await invoke<Connection>('connect_cli'); }
           catch { return; } // A CLI profile is optional and may depend on the launching shell.
         }
-      } else config = await invoke<Connection>(command, args);
+      } else config = await invoke<Connection>(command, onPrompt ? { ...args, onPrompt } : args);
       if (connection && connection.url !== config.url) {
         saveDrafts({}); setGoals({}); scrollPositions.current = {}; queuedFiles.current.clear();
         setSelected(null); setNavigation({ list: [null], index: 0 }); setNewPlan(false); setProjectFilter('');
@@ -252,7 +272,10 @@ function App() {
       setConnectError(messageOf(e));
       if (command === 'startup') setSheet({ type: 'connection', title: 'Connection settings' });
     }
-    finally { setConnecting(false); connectingRef.current = false; }
+    finally {
+      if (onPrompt) onPrompt.onmessage = () => {};
+      setDevicePrompt(null); setConnecting(false); connectingRef.current = false;
+    }
   }
   async function forgetConnection() {
     if (connectingRef.current) return;
@@ -816,7 +839,9 @@ function App() {
 
   function renderSheet(sh: Sheet) {
     const onDirty = (dirty: boolean) => { dirtySheet.current = dirty ? sh : null; };
-    if (sh.type === 'connection') return <ConnectionForm connect={(url, token, headers) => void connect('connect', { url, token, headers })} connectCli={() => void connect('connect_cli', { remember: true })} forget={() => void forgetConnection()} working={connecting} error={connectError} onDirty={onDirty} />;
+    if (sh.type === 'connection') return <ConnectionForm connect={(command, args) => void connect(command, args)} forget={() => void forgetConnection()} working={connecting} error={connectError} prompt={devicePrompt}
+      openVerification={url => { setConnectError(''); void invoke('open_link', { url }).catch(e => setConnectError(messageOf(e))); }}
+      cancelSignIn={() => void invoke('cancel_workos').catch(e => setConnectError(messageOf(e)))} onDirty={onDirty} />;
     if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
     if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} onDirty={onDirty} submit={(text) => void attempt(async () => {

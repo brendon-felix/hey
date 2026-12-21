@@ -48,6 +48,9 @@ test.beforeEach(async ({ page }, testInfo) => {
         { role: 'assistant', content: [{ type: 'text', text: 'A **formatted** response.' }] }],
     };
     const remote = { url: 'https://test.example/', defaults: { model: 'fake/everyday', thinking: null } };
+    let completeDeviceSignIn = () => {};
+    let cancelDeviceSignIn = () => {};
+    Object.defineProperty(window, 'heyCompleteDeviceSignIn', { value: () => completeDeviceSignIn() });
     const queue: { id: string; kind: string; prompt: string; state: string }[] = [];
     let paused = false;
     let alphaRunning = true;
@@ -73,11 +76,18 @@ test.beforeEach(async ({ page }, testInfo) => {
         if (command === 'desktop_shortcuts_ready') return Promise.resolve();
         if (command === 'desktop_window_action') { windowActions.push(args.action); return Promise.resolve(); }
         if (command === 'show_desktop_notification') { notifications.push(args.kind); return Promise.resolve(); }
-        if (command === 'connect_saved' || command === 'connect_cli' || command === 'forget_saved_connection') {
+        if (['connect_saved', 'connect_cli', 'import_cli', 'connect', 'connect_workos', 'cancel_workos', 'open_link', 'forget_saved_connection'].includes(command)) {
           requests.push({ method: 'IPC', path: command, body: args });
           if (command === 'connect_saved') return Promise.resolve(sessionStorage.getItem('mock-saved-connection') ? remote : null);
           if (command === 'forget_saved_connection') { sessionStorage.removeItem('mock-saved-connection'); return Promise.resolve(); }
-          if (args.remember) sessionStorage.setItem('mock-saved-connection', 'yes');
+          if (command === 'open_link') return Promise.resolve();
+          if (command === 'cancel_workos') { cancelDeviceSignIn(); return Promise.resolve(); }
+          if (command === 'connect_workos') return new Promise((resolve, reject) => {
+            completeDeviceSignIn = () => { sessionStorage.setItem('mock-saved-connection', 'yes'); resolve(remote); };
+            cancelDeviceSignIn = () => reject('WorkOS sign-in cancelled.');
+            callbacks.get(args.onPrompt.id)?.({ index: 0, message: { verification_uri: 'https://workos.example/activate', user_code: 'ABCD-EFGH' } });
+          });
+          if (command === 'import_cli' || command === 'connect') sessionStorage.setItem('mock-saved-connection', 'yes');
           return Promise.resolve(remote);
         }
         if (command === 'cancel_stream') { pending.get(args.id)?.(); return Promise.resolve(); }
@@ -179,12 +189,12 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
 test('imports a connection explicitly, restores it before the CLI, and can forget it', async ({ page }) => {
   const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved', 'connect_cli']);
-  expect((await requests())[1].body).toEqual({ remember: false });
+  expect((await requests())[1].body).toEqual({});
   const openSettings = () => page.getByRole('button', { name: 'test.example', exact: true }).click();
   await openSettings();
   await page.getByRole('button', { name: 'Use my hey CLI remote' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect((await requests()).at(-1).body).toEqual({ remember: true });
+  expect((await requests()).at(-1).path).toBe('import_cli');
   await page.reload();
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
@@ -194,6 +204,45 @@ test('imports a connection explicitly, restores it before the CLI, and can forge
   await page.reload();
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved', 'connect_cli']);
+});
+
+test('opts in to WorkOS, opens the device link, cancels and retries with Cloudflare headers', async ({ page }) => {
+  const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
+  await page.getByRole('button', { name: 'test.example', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Server token')).toBeVisible();
+  const optIn = dialog.getByRole('checkbox', { name: 'Sign in with WorkOS' });
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await expect(dialog.getByLabel('Server token')).toHaveCount(0);
+  await dialog.getByLabel('WorkOS client ID', { exact: true }).fill('client_Test');
+  await dialog.getByText('Cloudflare Access service token').click();
+  await dialog.getByLabel('Client ID', { exact: true }).fill('proxy-id');
+  await dialog.getByLabel('Client secret', { exact: true }).fill('proxy-secret');
+  const start = dialog.getByRole('button', { name: 'Start WorkOS sign-in' });
+  await start.click();
+  await expect(dialog.getByRole('status')).toContainText('ABCD-EFGH');
+  const request = (await requests()).at(-1);
+  expect(request.path).toBe('connect_workos');
+  expect(request.body).toMatchObject({
+    url: 'https://test.example/', clientId: 'client_Test',
+    headers: { 'CF-Access-Client-Id': 'proxy-id', 'CF-Access-Client-Secret': 'proxy-secret' },
+  });
+  expect(request.body).not.toHaveProperty('token');
+  await dialog.getByRole('button', { name: 'Open WorkOS sign-in' }).click();
+  expect((await requests()).at(-1)).toMatchObject({ path: 'open_link', body: { url: 'https://workos.example/activate' } });
+  await dialog.getByRole('button', { name: 'Cancel sign-in' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('WorkOS sign-in cancelled.');
+  await expect(dialog.getByRole('status')).toHaveCount(0);
+  await start.click();
+  await expect(dialog.getByRole('status')).toContainText('ABCD-EFGH');
+  await page.evaluate(() => (window as any).heyCompleteDeviceSignIn());
+  await expect(dialog).toHaveCount(0);
+  const stored = await page.evaluate(() => JSON.stringify(localStorage));
+  expect(stored).not.toMatch(/ABCD-EFGH|client_Test|proxy-secret/);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
 });
 
 test('inspect tool output and queue, steer, or interrupt without swapping threads', async ({ page }) => {

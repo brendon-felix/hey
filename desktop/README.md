@@ -44,7 +44,25 @@ imported. **Forget saved connection** removes the desktop credential entry
 without changing the CLI profile or interrupting the current session.
 
 The default address in the manual form is `https://hey.felixb.dev`. The same
-app can use any compatible trusted HTTPS origin (or HTTP on loopback).
+app can use any compatible trusted HTTPS origin (or HTTP on loopback for
+server-token connections).
+
+### Sign in with WorkOS (optional)
+
+For a host configured for WorkOS, check **Sign in with WorkOS**, enter the
+host's HTTPS URL and the same public `client_…` ID configured on the host,
+and start sign-in. Open the link in your browser and enter the displayed
+code. Your WorkOS account must be allowed by the host. You can also explicitly
+choose **Use my hey CLI remote** if the selected CLI profile has
+`workos_client_id`. Desktop never starts a new device sign-in automatically.
+
+If the host is behind Cloudflare Access, supply its service token as before.
+Those headers go only to the hey host, not to WorkOS. Desktop verifies the
+connection before saving it, keeps the WorkOS refresh token in the system
+credential store, and keeps access tokens in the native backend. If the saved
+session is no longer valid, sign in again from **Connection settings**.
+**Forget saved connection** removes the local credential but does not revoke
+the WorkOS session.
 
 ## Use
 

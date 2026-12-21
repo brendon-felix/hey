@@ -875,6 +875,7 @@ impl TryFrom<RawMcpServer> for McpServer {
 pub struct Remote {
     pub url: String,
     pub token: TokenSource,
+    pub workos_client_id: Option<String>,
     /// Sent with every request, for a proxy in front of the host that wants
     /// its own credentials, such as Cloudflare Access.
     pub headers: BTreeMap<String, String>,
@@ -886,6 +887,7 @@ struct RawRemote {
     url: String,
     token: Option<String>,
     token_file: Option<String>,
+    workos_client_id: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
 }
@@ -894,9 +896,13 @@ impl TryFrom<RawRemote> for Remote {
     type Error = &'static str;
 
     fn try_from(raw: RawRemote) -> Result<Self, Self::Error> {
+        if raw.workos_client_id.is_some() && (raw.token.is_some() || raw.token_file.is_some()) {
+            return Err("workos_client_id cannot be used with token or token_file");
+        }
         Ok(Self {
             url: raw.url,
             token: TokenSource::new(raw.token, raw.token_file)?,
+            workos_client_id: raw.workos_client_id,
             headers: raw.headers,
         })
     }
@@ -910,6 +916,7 @@ const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOS
 pub struct Server {
     pub listen: SocketAddr,
     pub token: TokenSource,
+    pub workos: Option<crate::workos_auth::Policy>,
 }
 
 impl Default for Server {
@@ -917,6 +924,7 @@ impl Default for Server {
         Self {
             listen: DEFAULT_LISTEN,
             token: TokenSource::Kept,
+            workos: None,
         }
     }
 }
@@ -927,6 +935,7 @@ struct RawServer {
     listen: SocketAddr,
     token: Option<String>,
     token_file: Option<String>,
+    workos: Option<crate::workos_auth::Policy>,
 }
 
 impl Default for RawServer {
@@ -935,6 +944,7 @@ impl Default for RawServer {
             listen: DEFAULT_LISTEN,
             token: None,
             token_file: None,
+            workos: None,
         }
     }
 }
@@ -943,9 +953,19 @@ impl TryFrom<RawServer> for Server {
     type Error = &'static str;
 
     fn try_from(raw: RawServer) -> Result<Self, Self::Error> {
+        if raw
+            .workos
+            .as_ref()
+            .is_some_and(|p| !crate::workos_auth::validate_policy(p))
+        {
+            return Err(
+                "server.workos requires a WorkOS client ID and a nonempty explicit user allowlist",
+            );
+        }
         Ok(Self {
             listen: raw.listen,
             token: TokenSource::new(raw.token, raw.token_file)?,
+            workos: raw.workos,
         })
     }
 }

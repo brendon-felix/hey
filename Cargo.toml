@@ -33,12 +33,13 @@ getrandom = "0.3"
 htmd = "0.5"
 http = "1"
 ignore = "0.4"
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
 keyring = "4"
 mime = "0.3"
 nu-ansi-term = "0.50"
 reedline = "0.53"
 regex = "1"
-reqwest = { version = "0.13", default-features = false, features = ["brotli", "charset", "gzip", "http2", "json", "query", "rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["brotli", "charset", "form", "gzip", "http2", "json", "query", "rustls", "stream"] }
 rig-agent = "0.46"
 rig-core = { version = "0.46", features = ["reqwest"] }
 rig-memory = { version = "0.46", features = ["fs"] }

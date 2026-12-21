@@ -36,6 +36,7 @@ pub struct Client {
     name: String,
     base: Url,
     token: String,
+    workos: Option<Arc<crate::workos_auth::Session>>,
     http: reqwest::Client,
     local: bool,
     markdown_dir: Option<std::path::PathBuf>,
@@ -80,6 +81,7 @@ impl Client {
         let mut client = Self {
             name: name.to_owned(),
             token: String::new(),
+            workos: None,
             http,
             local: false,
             markdown_dir: None,
@@ -96,6 +98,20 @@ impl Client {
             }),
             base,
         };
+        if let Some(id) = &remote.workos_client_id {
+            anyhow::ensure!(
+                client.base.scheme() == "https"
+                    && client.base.username().is_empty()
+                    && client.base.password().is_none(),
+                "WorkOS remotes require HTTPS without embedded credentials"
+            );
+            client.workos = Some(Arc::new(crate::workos_auth::Session::login(id).await?));
+            anyhow::ensure!(
+                client.accepted().await?,
+                "WorkOS account is not authorized for remote `{name}`"
+            );
+            return Ok(client);
+        }
         if let Some(token) = token::configured(&remote.token)? {
             client.token = token;
             if !client.accepted().await? {
@@ -144,6 +160,7 @@ impl Client {
             name: "local worker".into(),
             base,
             token: String::new(),
+            workos: None,
             http,
             local: true,
             markdown_dir: config.sessions.markdown_dir()?,
@@ -415,8 +432,9 @@ impl Client {
     ) -> Result<Option<Lines>> {
         let path = format!("v1/threads/{}/runs/{}", id.as_str(), run.0);
         let request = role.mark(self.get(&path)?.query(&[("after", after)]));
-        let response = request
-            .bearer_auth(&self.token)
+        let response = self
+            .authenticated(request)
+            .await?
             .send()
             .await
             .with_context(|| format!("cannot reach remote `{}`", self.name))?;
@@ -763,14 +781,19 @@ impl Client {
         self.check(response).await
     }
 
+    async fn authenticated(&self, request: RequestBuilder) -> Result<RequestBuilder> {
+        if let Some(session) = &self.workos {
+            Ok(request.bearer_auth(session.access_token().await?))
+        } else if self.local {
+            Ok(request)
+        } else {
+            Ok(request.bearer_auth(&self.token))
+        }
+    }
+
     /// Sends `request`, again while it fails without reaching the host.
     async fn send(&self, request: RequestBuilder) -> Result<Response> {
-        let request = if self.local {
-            request
-        } else {
-            request.bearer_auth(&self.token)
-        }
-        .build()?;
+        let request = self.authenticated(request).await?.build()?;
         let mut attempts = Attempts::new(Backoff::REQUEST);
         loop {
             let copy = request
@@ -1150,6 +1173,7 @@ mod tests {
             name: "test".into(),
             base: base.clone(),
             token: String::new(),
+            workos: None,
             http: reqwest::Client::new(),
             local: false,
             markdown_dir: None,
