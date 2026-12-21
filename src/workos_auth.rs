@@ -178,6 +178,7 @@ struct Device {
     device_code: String,
     user_code: String,
     verification_uri: String,
+    verification_uri_complete: Option<String>,
     expires_in: u64,
     interval: u64,
 }
@@ -221,10 +222,29 @@ impl Session {
                 && url.host().is_some(),
             "invalid WorkOS verification URL"
         );
-        eprintln!(
-            "Open {url} and enter code {} to sign in to this hey remote.",
-            device.user_code
-        );
+        let complete = device
+            .verification_uri_complete
+            .as_deref()
+            .and_then(|value| Url::parse(value).ok())
+            .filter(|complete| {
+                complete.origin() == url.origin()
+                    && complete.username().is_empty()
+                    && complete.password().is_none()
+                    && complete
+                        .query_pairs()
+                        .any(|(key, value)| key == "user_code" && value == device.user_code)
+            });
+        if let Some(complete) = complete {
+            eprintln!(
+                "Open {complete} and confirm code {} to sign in to this hey remote.",
+                device.user_code
+            );
+        } else {
+            eprintln!(
+                "Open {url} and enter code {} to sign in to this hey remote.",
+                device.user_code
+            );
+        }
         let deadline = Instant::now() + Duration::from_secs(device.expires_in.min(900));
         let mut interval = device.interval.clamp(1, 60);
         loop {

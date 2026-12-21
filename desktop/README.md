@@ -51,8 +51,9 @@ server-token connections).
 
 For a host configured for WorkOS, enter its HTTPS URL, select **Sign in with
 WorkOS**, and start sign-in. Desktop discovers the public client ID from the
-host; there is no ID to enter. Open the link in your browser and enter the
-displayed code. The host still needs to allow your WorkOS account explicitly.
+host; there is no ID to enter. Desktop opens your browser automatically so
+you can confirm the prefilled code. If needed, use **Open WorkOS sign-in**
+and **Copy code** in the app. The host still needs to allow your WorkOS account explicitly.
 You can also choose **Use my hey CLI remote** for a profile with `workos = true`
 (or the older `workos_client_id` setting). Desktop never starts a new device
 sign-in automatically.

@@ -44,6 +44,7 @@ fn http() -> Reply<Client> {
 struct Device {
     device_code: String,
     verification_uri: String,
+    verification_uri_complete: Option<String>,
     user_code: String,
     expires_in: u64,
     interval: u64,
@@ -52,6 +53,7 @@ struct Device {
 #[derive(Clone, Serialize)]
 pub(crate) struct Prompt {
     verification_uri: String,
+    prefilled: bool,
     user_code: String,
 }
 
@@ -66,8 +68,22 @@ impl Device {
                     && url.password().is_none()
             })
             .ok_or("WorkOS returned an invalid verification URL.")?;
+        let complete = self
+            .verification_uri_complete
+            .as_deref()
+            .and_then(|value| Url::parse(value).ok())
+            .filter(|complete| {
+                complete.origin() == url.origin()
+                    && complete.username().is_empty()
+                    && complete.password().is_none()
+                    && complete
+                        .query_pairs()
+                        .any(|(key, value)| key == "user_code" && value == self.user_code)
+            });
+        let prefilled = complete.is_some();
         Ok(Prompt {
-            verification_uri: url.into(),
+            verification_uri: complete.unwrap_or(url).into(),
+            prefilled,
             user_code: self.user_code.clone(),
         })
     }
@@ -366,6 +382,7 @@ mod tests {
         let mut device = Device {
             device_code: "private-device-code".into(),
             verification_uri: "https://example.com/activate".into(),
+            verification_uri_complete: None,
             user_code: "ABCD-EFGH".into(),
             expires_in: 600,
             interval: 5,
@@ -373,9 +390,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(device.prompt().unwrap()).unwrap(),
             serde_json::json!({
-                "verification_uri": "https://example.com/activate", "user_code": "ABCD-EFGH"
+                "verification_uri": "https://example.com/activate", "prefilled": false, "user_code": "ABCD-EFGH"
             })
         );
+        device.verification_uri_complete =
+            Some("https://example.com/activate?user_code=ABCD-EFGH".into());
+        assert!(device.prompt().unwrap().prefilled);
+        device.verification_uri_complete =
+            Some("https://other.example/activate?user_code=ABCD-EFGH".into());
+        assert!(!device.prompt().unwrap().prefilled);
         for url in [
             "http://example.com/activate",
             "https://user:password@example.com/",

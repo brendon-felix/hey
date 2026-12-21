@@ -85,7 +85,7 @@ test.beforeEach(async ({ page }, testInfo) => {
           if (command === 'connect_workos') return new Promise((resolve, reject) => {
             completeDeviceSignIn = () => { sessionStorage.setItem('mock-saved-connection', 'yes'); resolve(remote); };
             cancelDeviceSignIn = () => reject('WorkOS sign-in cancelled.');
-            callbacks.get(args.onPrompt.id)?.({ index: 0, message: { verification_uri: 'https://workos.example/activate', user_code: 'ABCD-EFGH' } });
+            callbacks.get(args.onPrompt.id)?.({ index: 0, message: { verification_uri: 'https://workos.example/activate?user_code=ABCD-EFGH', prefilled: true, user_code: 'ABCD-EFGH' } });
           });
           if (command === 'import_cli' || command === 'connect') sessionStorage.setItem('mock-saved-connection', 'yes');
           return Promise.resolve(remote);
@@ -210,27 +210,23 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
   await page.getByRole('button', { name: 'test.example', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Server token')).toBeVisible();
-  const optIn = dialog.getByRole('checkbox', { name: 'Sign in with WorkOS' });
-  await expect(optIn).not.toBeChecked();
-  await optIn.check();
-  await expect(dialog.getByLabel('Server token')).toHaveCount(0);
+  await expect(dialog.getByLabel('Server token')).not.toBeVisible();
   await expect(dialog.getByLabel('WorkOS client ID', { exact: true })).toHaveCount(0);
   await dialog.getByText('Cloudflare Access service token').click();
   await dialog.getByLabel('Client ID', { exact: true }).fill('proxy-id');
   await dialog.getByLabel('Client secret', { exact: true }).fill('proxy-secret');
-  const start = dialog.getByRole('button', { name: 'Start WorkOS sign-in' });
+  const start = dialog.getByRole('button', { name: 'Sign in with WorkOS' });
   await start.click();
   await expect(dialog.getByRole('status')).toContainText('ABCD-EFGH');
-  const request = (await requests()).at(-1);
+  const request = (await requests()).findLast((r: any) => r.path === 'connect_workos');
   expect(request.path).toBe('connect_workos');
   expect(request.body).toMatchObject({
     url: 'https://test.example/',
     headers: { 'CF-Access-Client-Id': 'proxy-id', 'CF-Access-Client-Secret': 'proxy-secret' },
   });
   expect(request.body).not.toHaveProperty('token');
-  await dialog.getByRole('button', { name: 'Open WorkOS sign-in' }).click();
-  expect((await requests()).at(-1)).toMatchObject({ path: 'open_link', body: { url: 'https://workos.example/activate' } });
+  await expect.poll(async () => (await requests()).at(-1)).toMatchObject({ path: 'open_link', body: { url: 'https://workos.example/activate?user_code=ABCD-EFGH' } });
+  await expect(dialog.getByRole('button', { name: 'Copy code' })).toBeVisible();
   await dialog.getByRole('button', { name: 'Cancel sign-in' }).click();
   await expect(dialog.getByRole('alert')).toHaveText('WorkOS sign-in cancelled.');
   await expect(dialog.getByRole('status')).toHaveCount(0);

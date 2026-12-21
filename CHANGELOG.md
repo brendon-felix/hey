@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Open WorkOS sign-in directly from Hey Desktop and use the prefilled confirmation link when available.
+
 - Add opt-in WorkOS device sign-in for CLI remotes, restricted to an explicit host-side user allowlist.
 - Sign in to Streamable HTTP MCP servers with OAuth using `hey --mcp-login` and remove local credentials with `hey --mcp-logout`.
 - Confirm queued follow-ups and steering from the saved conversation, even if the answer stopped or the host restarted before clearing its queue.

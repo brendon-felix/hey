@@ -70,7 +70,7 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
 
-type DevicePrompt = { verification_uri: string; user_code: string };
+type DevicePrompt = { verification_uri: string; prefilled: boolean; user_code: string };
 type ConnectionCommand = 'connect' | 'connect_workos' | 'import_cli';
 
 function ConnectionForm({ connect, forget, working, error, prompt, openVerification, cancelSignIn, onDirty }: {
@@ -81,31 +81,42 @@ function ConnectionForm({ connect, forget, working, error, prompt, openVerificat
   const [initialUrl] = useState(() => stored('origin', defaultUrl));
   const [url, setUrl] = useState(initialUrl);
   const [token, setToken] = useState('');
-  const [workos, setWorkos] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
-  useLayoutEffect(() => { onDirty(url !== initialUrl || workos || !!(token || id || secret)); });
+  useLayoutEffect(() => { onDirty(url !== initialUrl || !!(token || id || secret)); });
   return <form className="form" onSubmit={event => {
     event.preventDefault();
     const headers: Record<string, string> = {};
     if (id.trim()) headers['CF-Access-Client-Id'] = id.trim();
     if (secret.trim()) headers['CF-Access-Client-Secret'] = secret.trim();
-    if (workos) connect('connect_workos', { url, headers });
-    else connect('connect', { url, token, headers });
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    if (submitter?.getAttribute('value') === 'token') {
+      if (token) connect('connect', { url, token, headers });
+    } else {
+      setCopiedCode(false);
+      connect('connect_workos', { url, headers });
+    }
   }}>
     <p className="muted">Use your existing hey CLI remote, or enter your server and choose how to sign in. Hey saves a successful connection in your system credential store.</p>
     <button className="pill wide" type="button" disabled={working} onClick={() => connect('import_cli')}><Terminal size={16} /> Use my hey CLI remote</button>
     <div className="form-divider"><span>or connect manually</span></div>
     <label>Server URL<input type="url" required disabled={working} value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
-    <label className="check-setting"><input type="checkbox" checked={workos} disabled={working} onChange={event => setWorkos(event.target.checked)} /> Sign in with WorkOS</label>
-    {!workos && <label>Server token<input type="password" required disabled={working} value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>}
+
     <details className="proxy"><summary>Cloudflare Access service token</summary><label>Client ID<input value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label><label>Client secret<input type="password" value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label></details>
     {error && <div className="error" role="alert">{error}</div>}
     {prompt ? <>
-      <p role="status">Enter <code>{prompt.user_code}</code> in your browser to finish signing in.</p>
+      <p role="status">{prompt.prefilled ? 'Confirm this code in your browser:' : 'If your browser asks for a code, paste:'} <code>{prompt.user_code}</code></p>
+      <button className="pill wide" type="button" onClick={() => void copy(prompt.user_code).then(() => setCopiedCode(true), () => setCopiedCode(false))}>{copiedCode ? 'Code copied' : 'Copy code'}</button>
       <button className="pill primary wide" type="button" onClick={() => openVerification(prompt.verification_uri)}>Open WorkOS sign-in</button>
       <button className="pill wide" type="button" onClick={cancelSignIn}>Cancel sign-in</button>
-    </> : <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : workos ? 'Start WorkOS sign-in' : 'Connect'}</button>}
+    </> : <>
+      <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : 'Sign in with WorkOS'}</button>
+      <details className="proxy"><summary>Use a server token instead</summary>
+        <label>Server token<input type="password" disabled={working} value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>
+        <button className="pill wide" type="submit" value="token" disabled={working || !token}>Connect with server token</button>
+      </details>
+    </>}
     <button className="pill wide" type="button" disabled={working} onClick={forget}>Forget saved connection</button>
   </form>;
 }
@@ -246,7 +257,12 @@ function App() {
     connectingRef.current = true;
     setConnecting(true); setConnectError('');
     const onPrompt = command === 'connect_workos' || command === 'import_cli'
-      ? new Channel<DevicePrompt>(setDevicePrompt) : null;
+      ? new Channel<DevicePrompt>(prompt => {
+          setDevicePrompt(prompt);
+          void invoke('open_link', { url: prompt.verification_uri }).catch(() => {
+            if (connectingRef.current) inform('Browser did not open. Use Open WorkOS sign-in.', true);
+          });
+        }) : null;
     try {
       let config: Connection | null;
       if (command === 'startup') {
