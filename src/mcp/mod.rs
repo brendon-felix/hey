@@ -25,6 +25,7 @@ use crate::config::{McpServer, McpTransport, expand, expand_headers};
 use crate::permissions::Origin;
 
 pub mod deferred;
+pub(crate) mod oauth;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -68,15 +69,24 @@ async fn connect(server: &str, config: &McpServer) -> Result<Connected> {
     let discover = ClientLifecycleMode::Discover {
         preferred_versions: vec![ProtocolVersion::V_2026_07_28],
     };
-    let connection = match open(config, discover).await {
+    let connection = match open(server, config, discover).await {
         Ok(connection) => connection,
-        Err(_) => open(config, ClientLifecycleMode::Initialize).await?,
+        Err(error) if error.chain().any(|e| e.is::<AuthRequiredError>()) => {
+            return Err(explain_sign_in(server, error));
+        }
+        Err(_) => open(server, config, ClientLifecycleMode::Initialize)
+            .await
+            .map_err(|error| explain_sign_in(server, error))?,
     };
     finish(server, config, connection).await
 }
 
 /// Starts the server and connects with the given lifecycle.
-async fn open(config: &McpServer, lifecycle: ClientLifecycleMode) -> Result<McpConnection> {
+async fn open(
+    name: &str,
+    config: &McpServer,
+    lifecycle: ClientLifecycleMode,
+) -> Result<McpConnection> {
     let mut client = ClientConfig::default();
     if matches!(lifecycle, ClientLifecycleMode::Initialize) {
         // `initialize` cannot name 2026-07-28, which has no handshake.
@@ -108,15 +118,37 @@ async fn open(config: &McpServer, lifecycle: ClientLifecycleMode) -> Result<McpC
                 .map_err(initialize_error)?
                 .into()
         }
-        McpTransport::Http { url, headers } => {
-            let config = StreamableHttpClientTransportConfig::with_uri(expand(url)?)
-                .custom_headers(expand_headers(headers)?);
-            let transport = StreamableHttpClientTransport::from_config(config);
-            let client = client
-                .serve_with_lifecycle(transport, lifecycle)
-                .await
-                .map_err(initialize_error);
-            client.map_err(explain_sign_in)?.into()
+        McpTransport::Http {
+            url,
+            headers,
+            oauth,
+            ..
+        } => {
+            if *oauth {
+                let url = oauth::endpoint(url)?;
+                let http = oauth::authenticated(name, &url, headers).await?;
+                let config = StreamableHttpClientTransportConfig::with_uri(url.as_str())
+                    .custom_headers(expand_headers(headers)?);
+                client
+                    .serve_with_lifecycle(
+                        StreamableHttpClientTransport::with_client(http, config),
+                        lifecycle,
+                    )
+                    .await
+                    .map_err(initialize_error)?
+                    .into()
+            } else {
+                let config = StreamableHttpClientTransportConfig::with_uri(expand(url)?)
+                    .custom_headers(expand_headers(headers)?);
+                client
+                    .serve_with_lifecycle(
+                        StreamableHttpClientTransport::from_config(config),
+                        lifecycle,
+                    )
+                    .await
+                    .map_err(initialize_error)?
+                    .into()
+            }
         }
     };
     Ok(connection)
@@ -299,13 +331,12 @@ fn initialize_error(error: ClientInitializeError) -> anyhow::Error {
     }
 }
 
-/// A server that answers 401 wants an OAuth sign-in, which hey cannot do;
-/// say how to connect with a key instead.
-fn explain_sign_in(error: anyhow::Error) -> anyhow::Error {
+/// Explain the opt-in sign-in flow without printing challenge details.
+fn explain_sign_in(name: &str, error: anyhow::Error) -> anyhow::Error {
     if error.chain().any(|cause| cause.is::<AuthRequiredError>()) {
         anyhow::anyhow!(
-            "the server requires a sign-in, which hey does not support yet; \
-             set `headers = {{ Authorization = \"Bearer ${{YOUR_KEY_VAR}}\" }}` instead"
+            "MCP server requires authorization; enable `oauth = true` and run `hey --mcp-login {name}`, \
+             or check the configured Authorization header"
         )
     } else {
         error

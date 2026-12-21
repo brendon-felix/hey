@@ -47,7 +47,8 @@ pub fn init(config: &config::Log) -> Result<WorkerGuard> {
         Err(_) => EnvFilter::try_new(&config.filter).context("invalid `log.filter`")?,
     };
     tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        // The SDK's OAuth diagnostics can include provider response bodies.
+        .with_env_filter(filter.add_directive("rmcp::transport::auth=off".parse()?))
         .with_writer(writer)
         .with_ansi(false)
         .with_span_events(FmtSpan::CLOSE)

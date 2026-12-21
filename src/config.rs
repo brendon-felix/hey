@@ -767,6 +767,8 @@ pub enum McpTransport {
     Http {
         url: String,
         headers: BTreeMap<String, String>,
+        oauth: bool,
+        oauth_scopes: Vec<String>,
     },
 }
 
@@ -785,6 +787,10 @@ struct RawMcpServer {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    #[serde(default)]
+    oauth: bool,
+    #[serde(default)]
+    oauth_scopes: Vec<String>,
     tools: Option<BTreeSet<String>>,
     #[serde(default)]
     deferred: bool,
@@ -804,6 +810,28 @@ impl TryFrom<RawMcpServer> for McpServer {
 
     fn try_from(raw: RawMcpServer) -> Result<Self, Self::Error> {
         let local_only = !raw.args.is_empty() || !raw.env.is_empty();
+        if raw.oauth && raw.url.is_none() {
+            return Err("`oauth` requires a remote server (`url`)");
+        }
+        if !raw.oauth_scopes.is_empty() && !raw.oauth {
+            return Err("`oauth_scopes` requires `oauth = true`");
+        }
+        if raw.oauth_scopes.iter().any(|scope| {
+            scope.is_empty()
+                || !scope
+                    .bytes()
+                    .all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~'))
+        }) {
+            return Err("each `oauth_scopes` entry must be one OAuth scope token");
+        }
+        if raw.oauth
+            && raw
+                .headers
+                .keys()
+                .any(|h| h.eq_ignore_ascii_case("authorization"))
+        {
+            return Err("`oauth` cannot be combined with a static Authorization header");
+        }
         let transport = match (raw.command, raw.url) {
             (Some(_), Some(_)) => Err("set either `command` or `url`, not both"),
             (None, None) => Err("set `command` for a local server or `url` for a remote one"),
@@ -821,6 +849,8 @@ impl TryFrom<RawMcpServer> for McpServer {
             (None, Some(url)) => Ok(McpTransport::Http {
                 url,
                 headers: raw.headers,
+                oauth: raw.oauth,
+                oauth_scopes: raw.oauth_scopes,
             }),
         }?;
         match (raw.transport, &transport) {
@@ -1167,6 +1197,35 @@ mod tests {
         assert!(error("[tools]\ndefault = \"maybe\"").contains("unknown variant"));
         assert!(error("thinking = \"huge\"").contains("unknown variant"));
         assert!(error("[server]\ntoken = \"t\"\ntoken_file = \"f\"").contains("not both"));
+    }
+
+    #[test]
+    fn mcp_oauth_requires_http_and_cannot_override_a_static_token() {
+        let config = Config::parse(
+            "[on.fermi.mcp_servers.workos]\nurl = 'https://mcp.workos.com/mcp'\noauth = true\noauth_scopes = ['docs:read']",
+            "fermi", "linux",
+        ).unwrap();
+        assert!(matches!(&config.mcp_servers["workos"].transport,
+            McpTransport::Http { oauth: true, oauth_scopes, .. } if oauth_scopes == &["docs:read"]));
+        for (fields, message) in [
+            ("command = 'tool'\noauth = true", "requires a remote server"),
+            (
+                "url = 'https://example.com'\noauth_scopes = ['read']",
+                "requires `oauth = true`",
+            ),
+            (
+                "url = 'https://example.com'\noauth = true\noauth_scopes = ['read write']",
+                "one OAuth scope token",
+            ),
+            (
+                "url = 'https://example.com'\noauth = true\nheaders = { aUtHoRiZaTiOn = 'Bearer x' }",
+                "static Authorization header",
+            ),
+        ] {
+            let error =
+                toml::from_str::<Config>(&format!("[mcp_servers.x]\n{fields}")).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
     }
 
     #[test]

@@ -337,8 +337,12 @@ enabled = true
 # remote one is reached over streamable HTTP. Values may use `~` and `$VAR`,
 # which keeps secrets out of this file. An optional `type` ("stdio"/"local"
 # or "http"/"remote") is accepted, so entries copied from other clients work.
-# Servers that only offer an OAuth sign-in are not supported yet; give them an
-# API key through `headers`.
+# HTTP servers can opt into OAuth with `oauth = true` (off by default),
+# optionally setting `oauth_scopes` to the scopes to request at sign-in.
+# OAuth cannot be combined with a static `Authorization` header. Sign in with
+# `hey --mcp-login SERVER` and clear credentials with `hey --mcp-logout SERVER`;
+# both commands run locally, so run them on the host as the service account
+# when using `hey --serve`. See GUIDE.md for browser access over SSH.
 #
 # The model sees the server's name and a short summary. It looks up the tools
 # it needs with `tool_search` and invokes them with `mcp_call`. `tools` limits
@@ -359,6 +363,11 @@ enabled = true
 # url = "https://example.com/mcp"
 # headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
 # tools = ["search", "fetch"]
+#
+# [mcp_servers.oauth_docs]
+# url = "https://example.com/mcp"
+# oauth = true
+# oauth_scopes = ["docs:read"]
 
 # Remote hosts, keyed by name: machines running `hey --serve`. With a remote,
 # the agent runs there, with that machine's model keys, tools, MCP servers,

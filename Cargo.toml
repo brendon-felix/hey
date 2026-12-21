@@ -46,6 +46,7 @@ rig-reqwest = "0.46"
 rig-rmcp = "0.46"
 rig-tools = "0.46"
 rmcp = { version = "3.12", features = [
+    "auth",
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",

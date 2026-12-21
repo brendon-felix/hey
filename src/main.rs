@@ -186,6 +186,18 @@ struct Args {
     )]
     login: Option<Login>,
 
+    /// Sign in to an OAuth MCP server on this machine
+    #[arg(long, value_name = "SERVER", conflicts_with_all = ["mcp_logout", "login", "serve", "remote", "machine_runner", "local_worker", "stop_local", "check_config", "interactive", "message", "resume", "threads", "memories", "print", "json", "yes", "plan", "acp", "background"])]
+    mcp_login: Option<String>,
+
+    /// Remove locally stored OAuth credentials for an MCP server
+    #[arg(long, value_name = "SERVER", conflicts_with_all = ["login", "serve", "remote", "machine_runner", "local_worker", "stop_local", "check_config", "interactive", "message", "resume", "threads", "memories", "print", "json", "yes", "plan", "acp", "background"])]
+    mcp_logout: Option<String>,
+
+    /// Bind the OAuth loopback callback to a specific port (for SSH forwarding)
+    #[arg(long, requires = "mcp_login", value_name = "PORT")]
+    mcp_callback_port: Option<u16>,
+
     /// Answer MESSAGE (or stdin) without the terminal: print only the
     /// final reply, and decline tool calls that would ask
     #[arg(long, short = 'P', conflicts_with_all = ["threads", "memories", "interactive", "serve", "login"])]
@@ -260,6 +272,14 @@ async fn run(args: Args) -> Result<ExitCode> {
         render::screen::to_stderr();
     }
     let config = Config::load(args.config.as_deref())?;
+    if let Some(name) = args.mcp_login.as_deref() {
+        mcp::oauth::login(&config, name, args.mcp_callback_port.unwrap_or(0)).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(name) = args.mcp_logout.as_deref() {
+        mcp::oauth::logout(&config, name).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.check_config {
         match &config.file {
             Some(file) if file.exists() => println!("config OK: {}", file.display()),

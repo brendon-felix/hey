@@ -76,6 +76,8 @@ hey --serve                           # be a remote host
 hey --acp                             # be an ACP agent for an editor, on stdin and stdout
 hey --check-config                    # validate the config and exit
 hey --login copilot                   # sign in to GitHub Copilot
+hey --mcp-login SERVER                # sign in to an HTTP MCP server with OAuth
+hey --mcp-logout SERVER               # clear local OAuth credentials for that server
 hey -P summarize @CHANGELOG.md        # print the reply alone, for scripts
 ```
 
@@ -790,8 +792,8 @@ image_search = "allow"
 ### MCP servers
 
 A server is local (`command`, `args`, `env`) or remote (`url`, `headers`). Entries copied from
-other clients may keep their `type` key. Remote servers that only offer an OAuth sign-in are not
-supported yet; most also accept an API key, for example Firecrawl:
+other clients may keep their `type` key. For HTTP servers that accept an API key, set it in
+`headers`, for example:
 
 ```toml
 [mcp_servers.firecrawl]
@@ -799,6 +801,39 @@ url = "https://mcp.firecrawl.dev/v2/mcp"
 headers = { Authorization = "Bearer ${FIRECRAWL_API_KEY}" }
 tools = ["firecrawl_search", "firecrawl_scrape"]
 ```
+
+#### OAuth for HTTP servers
+
+Set `oauth = true` on the server and, if needed, list the scopes to request at sign-in.
+Do not set a static `Authorization` header on the same entry.
+
+```toml
+[mcp_servers.docs]
+url = "https://example.com/mcp"
+oauth = true
+# oauth_scopes = ["docs:read"]
+```
+
+Run `hey --mcp-login docs`, then open the URL it prints in your browser. By default, hey listens
+for the callback on an automatically chosen port on `127.0.0.1`. Login and logout always run on
+the machine where you invoke them, even if a hey remote is configured. If the agent runs on a
+host, run these commands on that host as the account running `hey --serve`.
+
+To use a browser on your own machine while signing in on the host, forward a free port over SSH
+and use the same port for the callback. For example, run the first command on your machine, then
+run the second in the resulting SSH session:
+
+```bash
+ssh -L 127.0.0.1:8765:127.0.0.1:8765 fermi
+hey --mcp-login docs --mcp-callback-port 8765
+```
+
+Hey stores credentials in the host account's private hey data directory and refreshes them
+automatically. Tool calls never prompt for sign-in or request additional scopes. Run
+`hey --mcp-logout docs` to clear local credentials; this does not revoke the grant at the OAuth
+provider.
+
+#### Tools, prompts and resources
 
 Stock hey loads its common built-ins directly and discovers other built-ins and all MCP tools
 on demand. The model sees each MCP server's name and a short summary, not its inventory.
