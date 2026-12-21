@@ -404,13 +404,14 @@ listen = "127.0.0.1:7700"
 # the token is generated in the data directory's hey/server-token.
 # token_file = "~/Sync/hey-token"
 
-# Optional human sign-in for CLI clients, in addition to the existing host token.
+# Optional human sign-in for Desktop and CLI, in addition to the existing host token.
 # Requires a loopback listener behind HTTPS and exact WorkOS user IDs, not emails.
 # [server.workos]
 # client_id = "client_123"
 # allowed_subjects = ["user_123"]
-# On a CLI client, put workos_client_id = "client_123" under [remotes.NAME]
-# instead of token or token_file. The interactive CLI keeps its session in memory.
+# Desktop discovers the public client ID from the selected HTTPS host on sign-in.
+# On a CLI client, set workos = true under [remotes.NAME] instead of token or
+# token_file. The interactive CLI keeps its session in memory.
 
 # One file for every machine. A host (`hey --serve`) and its clients can read
 # the same file: each ignores what it does not use ([server] on a client,

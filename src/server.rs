@@ -61,9 +61,7 @@ pub async fn serve(host: Arc<Host>, config: &config::Server) -> Result<()> {
         None => None,
     };
     let auth = Arc::new(HostAuth { token, workos });
-    let app = routes()
-        .layer(middleware::from_fn_with_state(auth, authorize))
-        .with_state(host);
+    let app = remote_routes(routes(), auth, config.workos.as_ref()).with_state(host);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
@@ -122,6 +120,33 @@ async fn local_project(
             .ok()
             .flatten(),
     )
+}
+
+fn remote_routes<S: Clone + Send + Sync + 'static>(
+    protected: Router<S>,
+    auth: Arc<HostAuth>,
+    workos_policy: Option<&crate::workos_auth::Policy>,
+) -> Router<S> {
+    let workos_client_id = workos_policy.map(|policy| policy.client_id.clone());
+    // Add discovery after guarding the existing routes: clients need the public
+    // ID before they can authenticate, even while the verifier is starting up.
+    protected
+        .layer(middleware::from_fn_with_state(auth, authorize))
+        .route(
+            "/v1/auth/workos",
+            get(move || async move {
+                let result = match workos_client_id {
+                    Some(client_id) => Json(WorkosDiscovery { client_id }).into_response(),
+                    None => StatusCode::NOT_FOUND.into_response(),
+                };
+                ([(header::CACHE_CONTROL, "no-store")], result)
+            }),
+        )
+}
+
+#[derive(Serialize)]
+struct WorkosDiscovery {
+    client_id: String,
 }
 
 fn routes() -> Router<Arc<Host>> {
@@ -1023,4 +1048,106 @@ fn kept_open(
         };
         Some((line, lines))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn workos_discovery_is_public_without_opening_protected_routes() {
+        let auth = Arc::new(HostAuth {
+            token: "test-host-token".into(),
+            // Discovery is available while verification keys are still loading.
+            workos: Some(Arc::new(tokio::sync::OnceCell::new())),
+        });
+        let policy = crate::workos_auth::Policy {
+            client_id: "client_Public123".into(),
+            allowed_subjects: ["user_Private123".into()].into(),
+        };
+        let app = remote_routes(
+            Router::new().route("/v1/defaults", get(|| async { StatusCode::NO_CONTENT })),
+            auth,
+            Some(&policy),
+        );
+        let (base, _server) = serve_test(app).await;
+        let client = reqwest::Client::new();
+
+        let discovery = client
+            .get(format!("{base}/v1/auth/workos"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(discovery.status(), StatusCode::OK);
+        assert_eq!(discovery.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            discovery.headers()[header::CONTENT_TYPE],
+            "application/json"
+        );
+        assert_eq!(
+            discovery.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"client_id": "client_Public123"}),
+        );
+
+        let protected = client.get(format!("{base}/v1/defaults"));
+        let unauthenticated = protected
+            .try_clone()
+            .unwrap()
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauthenticated.headers()[header::WWW_AUTHENTICATE],
+            "Bearer"
+        );
+
+        let authenticated = protected.bearer_auth("test-host-token");
+        let wrong_protocol = authenticated
+            .try_clone()
+            .unwrap()
+            .header(PROTOCOL_HEADER, "0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_protocol.status(), StatusCode::UPGRADE_REQUIRED);
+        assert_eq!(
+            wrong_protocol.headers()[PROTOCOL_HEADER],
+            PROTOCOL_VERSION.to_string()
+        );
+
+        let allowed = authenticated
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            allowed.headers()[PROTOCOL_HEADER],
+            PROTOCOL_VERSION.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn workos_discovery_returns_uncacheable_not_found_when_disabled() {
+        let auth = Arc::new(HostAuth {
+            token: "test-host-token".into(),
+            workos: None,
+        });
+        let (base, _server) = serve_test(remote_routes(Router::new(), auth, None)).await;
+        let response = reqwest::get(format!("{base}/v1/auth/workos"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+
+    async fn serve_test(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, server)
+    }
 }

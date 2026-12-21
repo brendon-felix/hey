@@ -98,14 +98,15 @@ impl Client {
             }),
             base,
         };
-        if let Some(id) = &remote.workos_client_id {
-            anyhow::ensure!(
-                client.base.scheme() == "https"
-                    && client.base.username().is_empty()
-                    && client.base.password().is_none(),
-                "WorkOS remotes require HTTPS without embedded credentials"
-            );
-            client.workos = Some(Arc::new(crate::workos_auth::Session::login(id).await?));
+        if remote.workos || remote.workos_client_id.is_some() {
+            let id = match &remote.workos_client_id {
+                Some(id) => {
+                    ensure_workos_https(&client.base)?;
+                    id.clone()
+                }
+                None => client.discover_workos().await?,
+            };
+            client.workos = Some(Arc::new(crate::workos_auth::Session::login(&id).await?));
             anyhow::ensure!(
                 client.accepted().await?,
                 "WorkOS account is not authorized for remote `{name}`"
@@ -234,6 +235,20 @@ impl Client {
             &why,
         )?
         .with_context(|| format!("no token entered for remote `{name}`"))
+    }
+
+    async fn discover_workos(&self) -> Result<String> {
+        // This is an explicit opt-in, not a reaction to an auth challenge.
+        // Send the configured proxy headers, but no hey bearer token. The
+        // client's no-redirect policy keeps the request on the configured origin.
+        let response = self
+            .http
+            .get(workos_discovery_url(&self.base)?)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .with_context(|| format!("cannot reach remote `{}` for WorkOS discovery", self.name))?;
+        read_workos_discovery(response, &self.name).await
     }
 
     /// Whether the host accepts the token.
@@ -846,6 +861,62 @@ impl Client {
     }
 }
 
+fn ensure_workos_https(url: &Url) -> Result<()> {
+    anyhow::ensure!(
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        "WorkOS remotes require HTTPS without embedded credentials"
+    );
+    Ok(())
+}
+
+fn workos_discovery_url(base: &Url) -> Result<Url> {
+    ensure_workos_https(base)?;
+    Ok(base.join("/v1/auth/workos")?)
+}
+
+async fn read_workos_discovery(mut response: Response, name: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Discovery {
+        client_id: String,
+    }
+
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND || refused_token(&response) {
+        bail!(
+            "remote `{name}` does not offer WorkOS discovery; check its WorkOS configuration and hey version"
+        );
+    }
+    if status.is_redirection() || status == StatusCode::UNAUTHORIZED {
+        bail!(
+            "remote `{name}` answered {status} during WorkOS discovery; \
+             if it is behind a sign-in proxy, give its credentials in `headers` in `[remotes.{name}]`"
+        );
+    }
+    anyhow::ensure!(
+        status == StatusCode::OK,
+        "remote `{name}` answered {status} during WorkOS discovery"
+    );
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("could not read WorkOS discovery from remote `{name}`"))?
+    {
+        anyhow::ensure!(
+            chunk.len() <= 4096 - body.len(),
+            "remote `{name}` sent an oversized WorkOS discovery response"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    let discovery: Discovery = serde_json::from_slice(&body)
+        .with_context(|| format!("remote `{name}` sent an unreadable WorkOS discovery response"))?;
+    anyhow::ensure!(
+        crate::workos_auth::client_id(&discovery.client_id),
+        "remote `{name}` sent an invalid WorkOS client ID"
+    );
+    Ok(discovery.client_id)
+}
+
 fn call_path(id: &SessionId, call: CallId) -> String {
     format!("v1/threads/{}/calls/{call}", id.as_str())
 }
@@ -1111,6 +1182,76 @@ mod tests {
 
     use super::*;
     use crate::protocol::{Ending, RunOptions};
+
+    #[test]
+    fn workos_discovery_uses_the_https_origin_root() {
+        let base = Url::parse("https://hey.example.com:8443/prefix/?query#fragment").unwrap();
+        let discovery = workos_discovery_url(&base).unwrap();
+        assert_eq!(discovery.origin(), base.origin());
+        assert_eq!(
+            discovery.as_str(),
+            "https://hey.example.com:8443/v1/auth/workos"
+        );
+        for url in [
+            "http://hey.example.com",
+            "https://user:password@hey.example.com",
+        ] {
+            assert!(workos_discovery_url(&Url::parse(url).unwrap()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn workos_discovery_accepts_only_a_valid_success_response() {
+        use axum::response::Redirect;
+
+        let app = Router::new()
+            .route(
+                "/valid",
+                get(|| async { r#"{"client_id":"client_example"}"# }),
+            )
+            .route(
+                "/invalid",
+                get(|| async { r#"{"client_id":"https://example.com"}"# }),
+            )
+            .route("/malformed", get(|| async { "<html>not hey</html>" }))
+            .route("/large", get(|| async { " ".repeat(4097) }))
+            .route("/redirect", get(|| async { Redirect::temporary("/valid") }))
+            .route(
+                "/old",
+                get(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        [(header::WWW_AUTHENTICATE, "Bearer")],
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .build()
+            .unwrap();
+        let get = |path| http.get(format!("{base}/{path}")).send();
+        let id = read_workos_discovery(get("valid").await.unwrap(), "test")
+            .await
+            .unwrap();
+        assert_eq!(id, "client_example");
+        for (path, message) in [
+            ("invalid", "invalid WorkOS client ID"),
+            ("malformed", "unreadable WorkOS discovery"),
+            ("large", "oversized WorkOS discovery"),
+            ("redirect", "sign-in proxy"),
+            ("old", "does not offer WorkOS discovery"),
+            ("missing", "does not offer WorkOS discovery"),
+        ] {
+            let error = read_workos_discovery(get(path).await.unwrap(), "test")
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
 
     const RUN: RunId = RunId(9);
 

@@ -875,6 +875,8 @@ impl TryFrom<RawMcpServer> for McpServer {
 pub struct Remote {
     pub url: String,
     pub token: TokenSource,
+    /// Discover the WorkOS client ID from this remote over HTTPS.
+    pub workos: bool,
     pub workos_client_id: Option<String>,
     /// Sent with every request, for a proxy in front of the host that wants
     /// its own credentials, such as Cloudflare Access.
@@ -887,6 +889,8 @@ struct RawRemote {
     url: String,
     token: Option<String>,
     token_file: Option<String>,
+    #[serde(default)]
+    workos: bool,
     workos_client_id: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
@@ -896,12 +900,21 @@ impl TryFrom<RawRemote> for Remote {
     type Error = &'static str;
 
     fn try_from(raw: RawRemote) -> Result<Self, Self::Error> {
-        if raw.workos_client_id.is_some() && (raw.token.is_some() || raw.token_file.is_some()) {
-            return Err("workos_client_id cannot be used with token or token_file");
+        if raw.workos && raw.workos_client_id.is_some() {
+            return Err("set either `workos = true` or `workos_client_id`, not both");
+        }
+        if raw.token.is_some() || raw.token_file.is_some() {
+            if raw.workos {
+                return Err("workos = true cannot be used with token or token_file");
+            }
+            if raw.workos_client_id.is_some() {
+                return Err("workos_client_id cannot be used with token or token_file");
+            }
         }
         Ok(Self {
             url: raw.url,
             token: TokenSource::new(raw.token, raw.token_file)?,
+            workos: raw.workos,
             workos_client_id: raw.workos_client_id,
             headers: raw.headers,
         })
@@ -1302,6 +1315,45 @@ mod tests {
         assert_eq!(config.thinking, None);
         assert_eq!(config.editor.mode, EditMode::Vi);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remote_workos_discovery_is_explicit_and_exclusive() {
+        let parse = |fields| {
+            toml::from_str::<Remote>(&format!("url = 'https://work.example.com'\n{fields}"))
+        };
+        let default = parse("").unwrap();
+        assert!(!default.workos && default.workos_client_id.is_none());
+        let bearer = parse("workos = false\ntoken = 'bearer'").unwrap();
+        assert!(!bearer.workos);
+        assert_eq!(bearer.token, TokenSource::Value("bearer".into()));
+        let discover = parse("workos = true\nheaders = { CF-Access-Client-Id = 'id' }").unwrap();
+        assert!(discover.workos && discover.workos_client_id.is_none());
+        assert_eq!(discover.headers["CF-Access-Client-Id"], "id");
+        let explicit = parse("workos_client_id = 'client_example'").unwrap();
+        assert!(!explicit.workos);
+        assert_eq!(explicit.workos_client_id.as_deref(), Some("client_example"));
+        for (fields, message) in [
+            (
+                "workos = true\ntoken = 'bearer'",
+                "cannot be used with token",
+            ),
+            (
+                "workos = true\ntoken_file = 'file'",
+                "cannot be used with token",
+            ),
+            (
+                "workos_client_id = 'client_example'\ntoken = 'bearer'",
+                "cannot be used with token",
+            ),
+            (
+                "workos = true\nworkos_client_id = 'client_example'",
+                "not both",
+            ),
+        ] {
+            let error = parse(fields).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
     }
 
     #[test]

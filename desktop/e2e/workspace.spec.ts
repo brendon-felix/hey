@@ -215,7 +215,7 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   await expect(optIn).not.toBeChecked();
   await optIn.check();
   await expect(dialog.getByLabel('Server token')).toHaveCount(0);
-  await dialog.getByLabel('WorkOS client ID', { exact: true }).fill('client_Test');
+  await expect(dialog.getByLabel('WorkOS client ID', { exact: true })).toHaveCount(0);
   await dialog.getByText('Cloudflare Access service token').click();
   await dialog.getByLabel('Client ID', { exact: true }).fill('proxy-id');
   await dialog.getByLabel('Client secret', { exact: true }).fill('proxy-secret');
@@ -225,7 +225,7 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   const request = (await requests()).at(-1);
   expect(request.path).toBe('connect_workos');
   expect(request.body).toMatchObject({
-    url: 'https://test.example/', clientId: 'client_Test',
+    url: 'https://test.example/',
     headers: { 'CF-Access-Client-Id': 'proxy-id', 'CF-Access-Client-Secret': 'proxy-secret' },
   });
   expect(request.body).not.toHaveProperty('token');

@@ -27,7 +27,7 @@ pub(crate) fn validate(root: &Url, id: &str) -> Reply<()> {
         .strip_prefix("client_")
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
     {
-        return Err("Enter the WorkOS client ID configured for this hey host (client_…).".into());
+        return Err("The hey host did not provide a valid WorkOS client ID.".into());
     }
     Ok(())
 }

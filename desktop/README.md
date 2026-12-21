@@ -49,12 +49,13 @@ server-token connections).
 
 ### Sign in with WorkOS (optional)
 
-For a host configured for WorkOS, check **Sign in with WorkOS**, enter the
-host's HTTPS URL and the same public `client_…` ID configured on the host,
-and start sign-in. Open the link in your browser and enter the displayed
-code. Your WorkOS account must be allowed by the host. You can also explicitly
-choose **Use my hey CLI remote** if the selected CLI profile has
-`workos_client_id`. Desktop never starts a new device sign-in automatically.
+For a host configured for WorkOS, enter its HTTPS URL, select **Sign in with
+WorkOS**, and start sign-in. Desktop discovers the public client ID from the
+host; there is no ID to enter. Open the link in your browser and enter the
+displayed code. The host still needs to allow your WorkOS account explicitly.
+You can also choose **Use my hey CLI remote** for a profile with `workos = true`
+(or the older `workos_client_id` setting). Desktop never starts a new device
+sign-in automatically.
 
 If the host is behind Cloudflare Access, supply its service token as before.
 Those headers go only to the hey host, not to WorkOS. Desktop verifies the

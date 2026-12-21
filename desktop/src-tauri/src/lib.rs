@@ -258,21 +258,57 @@ async fn install_credentials(
     Ok(activate_remote(state, remote, defaults).await)
 }
 
+async fn discover_workos(remote: &Remote) -> Reply<String> {
+    if remote.root.scheme() != "https" {
+        return Err("WorkOS sign-in requires an HTTPS server URL.".into());
+    }
+    let url = api_url(&remote.root, "/v1/auth/workos")?;
+    let mut res = remote
+        .http
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| error(e.without_url()))?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("This server does not offer WorkOS sign-in.".into());
+    }
+    if res.status() != reqwest::StatusCode::OK {
+        return Err(format!(
+            "WorkOS discovery failed ({}). Check the server and proxy settings.",
+            res.status()
+        ));
+    }
+    #[derive(Deserialize)]
+    struct Discovery {
+        client_id: String,
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| error(e.without_url()))? {
+        if chunk.len() > 4096 - body.len() {
+            return Err("Invalid WorkOS discovery response from the server.".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let discovery: Discovery = serde_json::from_slice(&body)
+        .map_err(|_| "Invalid WorkOS discovery response from the server.")?;
+    workos::validate(&remote.root, &discovery.client_id)?;
+    Ok(discovery.client_id)
+}
+
 #[tauri::command]
 async fn connect_workos(
     state: State<'_, Workspace>,
     url: String,
-    client_id: String,
     headers: HashMap<String, String>,
     on_prompt: Channel<workos::Prompt>,
 ) -> Reply<Value> {
-    sign_in_workos(&state, url, client_id, headers, on_prompt).await
+    sign_in_workos(&state, url, headers, on_prompt).await
 }
 
 async fn sign_in_workos(
     state: &Workspace,
     url: String,
-    client_id: String,
     headers: HashMap<String, String>,
     on_prompt: Channel<workos::Prompt>,
 ) -> Reply<Value> {
@@ -280,6 +316,7 @@ async fn sign_in_workos(
         state,
         async {
             let mut remote = Remote::new(&url, None, headers.clone())?;
+            let client_id = discover_workos(&remote).await?;
             let session = Arc::new(
                 workos::Session::login(remote.root.clone(), client_id, headers, |prompt| {
                     on_prompt
@@ -365,6 +402,8 @@ struct Profile {
     url: String,
     token: Option<String>,
     token_file: Option<String>,
+    #[serde(default)]
+    workos: bool,
     workos_client_id: Option<String>,
     #[serde(default)]
     headers: HashMap<String, String>,
@@ -389,7 +428,6 @@ enum CliConnection {
     Token(Credentials),
     Workos {
         url: String,
-        client_id: String,
         headers: HashMap<String, String>,
     },
 }
@@ -412,7 +450,7 @@ fn profile(config_dir: PathBuf, home: PathBuf, explicit: bool) -> Reply<CliConne
             .map(|(key, value)| Ok((key.clone(), expand(value)?)))
             .collect::<Reply<HashMap<_, _>>>()
     };
-    if let Some(id) = &profile.workos_client_id {
+    if profile.workos || profile.workos_client_id.is_some() {
         if !explicit {
             return Err("Use Connection settings to sign in to a WorkOS CLI remote.".into());
         }
@@ -423,7 +461,6 @@ fn profile(config_dir: PathBuf, home: PathBuf, explicit: bool) -> Reply<CliConne
         }
         return Ok(CliConnection::Workos {
             url: profile.url.clone(),
-            client_id: id.clone(),
             headers: headers()?,
         });
     }
@@ -482,11 +519,9 @@ async fn import_cli(
 ) -> Reply<Value> {
     match cli_profile(app, true).await? {
         CliConnection::Token(credentials) => install_credentials(&state, credentials, true).await,
-        CliConnection::Workos {
-            url,
-            client_id,
-            headers,
-        } => sign_in_workos(&state, url, client_id, headers, on_prompt).await,
+        CliConnection::Workos { url, headers } => {
+            sign_in_workos(&state, url, headers, on_prompt).await
+        }
     }
 }
 

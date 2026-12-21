@@ -82,16 +82,15 @@ function ConnectionForm({ connect, forget, working, error, prompt, openVerificat
   const [url, setUrl] = useState(initialUrl);
   const [token, setToken] = useState('');
   const [workos, setWorkos] = useState(false);
-  const [clientId, setClientId] = useState('');
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
-  useLayoutEffect(() => { onDirty(url !== initialUrl || workos || !!(token || clientId || id || secret)); });
+  useLayoutEffect(() => { onDirty(url !== initialUrl || workos || !!(token || id || secret)); });
   return <form className="form" onSubmit={event => {
     event.preventDefault();
     const headers: Record<string, string> = {};
     if (id.trim()) headers['CF-Access-Client-Id'] = id.trim();
     if (secret.trim()) headers['CF-Access-Client-Secret'] = secret.trim();
-    if (workos) connect('connect_workos', { url, clientId: clientId.trim(), headers });
+    if (workos) connect('connect_workos', { url, headers });
     else connect('connect', { url, token, headers });
   }}>
     <p className="muted">Use your existing hey CLI remote, or enter your server and choose how to sign in. Hey saves a successful connection in your system credential store.</p>
@@ -99,9 +98,7 @@ function ConnectionForm({ connect, forget, working, error, prompt, openVerificat
     <div className="form-divider"><span>or connect manually</span></div>
     <label>Server URL<input type="url" required disabled={working} value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
     <label className="check-setting"><input type="checkbox" checked={workos} disabled={working} onChange={event => setWorkos(event.target.checked)} /> Sign in with WorkOS</label>
-    {workos
-      ? <label>WorkOS client ID<input required disabled={working} value={clientId} autoComplete="off" onChange={event => setClientId(event.target.value)} placeholder="client_…" /></label>
-      : <label>Server token<input type="password" required disabled={working} value={token} autoComplete="off" onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>}
+    {!workos && <label>Server token<input type="password" required disabled={working} value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>}
     <details className="proxy"><summary>Cloudflare Access service token</summary><label>Client ID<input value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label><label>Client secret<input type="password" value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label></details>
     {error && <div className="error" role="alert">{error}</div>}
     {prompt ? <>

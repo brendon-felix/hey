@@ -19,7 +19,7 @@ pub struct Policy {
     pub allowed_subjects: BTreeSet<String>,
 }
 
-fn client_id(id: &str) -> bool {
+pub(crate) fn client_id(id: &str) -> bool {
     id.strip_prefix("client_")
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
