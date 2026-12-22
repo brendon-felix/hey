@@ -451,6 +451,17 @@ fn adapt_completion(request: &mut Request<Bytes>) {
         changed |= fill_properties(tools);
         if responses {
             changed |= object_gateway_arguments(tools);
+            if let Some(tools) = tools.as_array_mut() {
+                for tool in tools.iter_mut().filter(|tool| is_mcp_function(tool)) {
+                    if tool["type"] == "function"
+                        && let Some(schema) = tool.get_mut("parameters")
+                        && allow_untyped_dictionary_values(schema)
+                    {
+                        tool["strict"] = Value::Bool(false);
+                        changed = true;
+                    }
+                }
+            }
         }
     }
     if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
@@ -467,8 +478,149 @@ fn adapt_completion(request: &mut Request<Bytes>) {
         }
     }
     if changed && let Ok(bytes) = serde_json::to_vec(&body) {
-        *request.body_mut() = Bytes::from(bytes);
+        set_body(request, bytes);
     }
+}
+
+fn set_body(request: &mut Request<Bytes>, bytes: Vec<u8>) {
+    request.headers_mut().remove(http::header::CONTENT_LENGTH);
+    *request.body_mut() = Bytes::from(bytes);
+}
+
+fn is_mcp_function(function: &Value) -> bool {
+    function["name"]
+        .as_str()
+        .is_some_and(|name| name.starts_with(crate::mcp::PREFIX))
+}
+
+/// JSON Schema's empty dictionary value schema means `true`, but Responses
+/// rejects the object spelling because it has no `type`. Walk schema positions
+/// only, not example values or property names.
+fn allow_untyped_dictionary_values(schema: &mut Value) -> bool {
+    let Some(schema) = schema.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(values) = schema.get_mut("additionalProperties")
+        && values.as_object().is_some_and(|map| map.is_empty())
+    {
+        *values = Value::Bool(true);
+        changed = true;
+    }
+    for key in [
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+    ] {
+        if let Some(map) = schema.get_mut(key).and_then(Value::as_object_mut) {
+            for child in map.values_mut() {
+                changed |= allow_untyped_dictionary_values(child);
+            }
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf", "prefixItems", "items"] {
+        if let Some(items) = schema.get_mut(key).and_then(Value::as_array_mut) {
+            for child in items {
+                changed |= allow_untyped_dictionary_values(child);
+            }
+        }
+    }
+    for key in [
+        "items",
+        "additionalProperties",
+        "contains",
+        "not",
+        "if",
+        "then",
+        "else",
+    ] {
+        if let Some(child) = schema.get_mut(key) {
+            changed |= allow_untyped_dictionary_values(child);
+        }
+    }
+    changed
+}
+
+/// Drop only the named MCP function from an automatically chosen tool set.
+/// Keep the transcript and `mcp_call` gateway, including its permission checks.
+fn omit_rejected_mcp(request: &mut Request<Bytes>, error: &http_client::Error) -> Option<String> {
+    if error.non_success_status()? != http::StatusCode::BAD_REQUEST {
+        return None;
+    }
+    let path = request.uri().path();
+    let responses = path.ends_with("/responses");
+    if !responses && !path.ends_with("/chat/completions") {
+        return None;
+    }
+    let reply: Value = serde_json::from_str(error.non_success_body()?).ok()?;
+    let (name, _) = reply["error"]["message"]
+        .as_str()?
+        .strip_prefix("Invalid schema for function '")?
+        .split_once("':")?;
+    let mut body: Value = serde_json::from_slice(request.body()).ok()?;
+    if body
+        .get("tool_choice")
+        .is_some_and(|choice| !choice.is_null() && choice != "auto")
+    {
+        return None;
+    }
+    let tools = body["tools"].as_array_mut()?;
+    let index = tools.iter().position(|tool| {
+        let function = if responses { tool } else { &tool["function"] };
+        tool["type"] == "function" && is_mcp_function(function) && function["name"] == name
+    })?;
+    tools.remove(index);
+    for tool in tools.iter_mut().filter(|tool| tool["type"] == "function") {
+        let function = if responses {
+            tool
+        } else if let Some(function) = tool.get_mut("function") {
+            function
+        } else {
+            continue;
+        };
+        if function["name"] == crate::mcp::deferred::CALL
+            && let Some(description) = function["description"].as_str()
+        {
+            function["description"] = format!(
+                "{description}\nThe direct alias `{name}` is unavailable. Use this gateway with the server and tool from its discovery result instead."
+            ).into();
+        }
+    }
+    if tools.is_empty() {
+        let body = body.as_object_mut()?;
+        body.remove("tools");
+        body.remove("tool_choice");
+        body.remove("parallel_tool_calls");
+    }
+    set_body(request, serde_json::to_vec(&body).ok()?);
+    Some(name.to_owned())
+}
+
+/// Retry a rejected request before rig sees a response or can dispatch tools.
+#[allow(clippy::result_large_err)] // Keep the transport's original status, headers, and body.
+async fn send_completion<T, Send, Sent>(
+    mut request: Request<Bytes>,
+    mut send: Send,
+) -> http_client::Result<T>
+where
+    Send: FnMut(Request<Bytes>) -> Sent,
+    Sent: Future<Output = http_client::Result<T>>,
+{
+    const MAX_SCHEMA_RETRIES: usize = 4;
+    for _ in 0..MAX_SCHEMA_RETRIES {
+        match send(request.clone()).await {
+            Err(error) => match omit_rejected_mcp(&mut request, &error) {
+                Some(tool) => {
+                    tracing::warn!(%tool, "Copilot rejected an MCP schema; retrying without its direct definition")
+                }
+                None => return Err(error),
+            },
+            ok => return ok,
+        }
+    }
+    send(request).await
 }
 
 /// The Responses strict schema closes all argument objects, so the
@@ -560,7 +712,7 @@ impl HttpClientExt for Session {
             let mut request = request;
             adapt_completion(&mut request);
             let request = session.sign(request).await?;
-            session.http.send(request).await
+            send_completion(request, |request| session.http.send(request)).await
         }
     }
 
@@ -590,7 +742,7 @@ impl HttpClientExt for Session {
             let mut request = request;
             adapt_completion(&mut request);
             let request = self.sign(request).await?;
-            self.http.send_streaming(request).await
+            send_completion(request, |request| self.http.send_streaming(request)).await
         }
     }
 }
@@ -741,6 +893,117 @@ mod tests {
         );
         assert_eq!(sent["tools"][1], body["tools"][1]);
         assert_eq!(adapted("/chat/completions", body.clone()), body);
+    }
+
+    #[test]
+    fn responses_accept_unconstrained_mcp_dictionary_values() {
+        let body = json!({"tools":[{
+            "type":"function", "name":"mcp__workos__query_3d030aeea03577860a20da31",
+            "strict":false, "parameters":{
+                "type":"object", "properties":{
+                    "variables":{"type":"object", "properties":{}, "additionalProperties":{}},
+                    "typed":{"type":"object", "properties":{}, "additionalProperties":{"type":"string"}}
+                },
+                "additionalProperties":false
+            }
+        }]});
+        let sent = adapted("/responses", body.clone());
+        let mut expected = body.clone();
+        expected["tools"][0]["parameters"]["properties"]["variables"]["additionalProperties"] =
+            json!(true);
+        assert_eq!(sent, expected);
+        assert_eq!(adapted("/chat/completions", body.clone()), body);
+    }
+
+    fn invalid_schema(name: &str, status: http::StatusCode) -> http_client::Error {
+        http_client::Error::non_success_with_details(
+            status,
+            http::HeaderMap::new(),
+            json!({"error":{
+                "message": format!("Invalid schema for function '{name}': At schema path /properties/variables/additionalProperties, schema must specify a type"),
+                "code":"invalid_request_body"
+            }}).to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn rejected_mcp_schemas_retry_the_same_completion_with_the_gateway() {
+        let input = json!([{"role":"user","content":"look up the organization"}]);
+        let body = json!({"input":input,"tools":[
+            {"type":"function","name":"mcp__workos__query"},
+            {"type":"function","name":"mcp__other__find"},
+            {"type":"function","name":"read"},
+            {"type":"function","name":"mcp_call","description":"Call a discovered tool."}
+        ]});
+        let request = Request::post("/responses")
+            .header(http::header::CONTENT_LENGTH, body.to_string().len())
+            .body(Bytes::from(body.to_string()))
+            .unwrap();
+        let mut sent = Vec::new();
+        let reply = send_completion(request, |request| {
+            let response = match sent.len() {
+                0 => Err(invalid_schema(
+                    "mcp__workos__query",
+                    http::StatusCode::BAD_REQUEST,
+                )),
+                1 => Err(invalid_schema(
+                    "mcp__other__find",
+                    http::StatusCode::BAD_REQUEST,
+                )),
+                _ => Ok("continued"),
+            };
+            if !sent.is_empty() {
+                assert!(!request.headers().contains_key(http::header::CONTENT_LENGTH));
+            }
+            sent.push(serde_json::from_slice::<Value>(request.body()).unwrap());
+            std::future::ready(response)
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply, "continued");
+        assert_eq!(sent.len(), 3);
+        assert!(sent.iter().all(|body| body["input"] == input));
+        assert_eq!(sent[1]["tools"][0]["name"], "mcp__other__find");
+        assert_eq!(sent[2]["tools"][0], body["tools"][2]);
+        let gateway = &sent[2]["tools"][1];
+        assert_eq!(gateway["name"], "mcp_call");
+        let description = gateway["description"].as_str().unwrap();
+        assert!(
+            description.contains("mcp__workos__query") && description.contains("mcp__other__find")
+        );
+        assert_eq!(sent[2]["tools"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn schema_retry_does_not_remove_builtins_or_override_tool_choice() {
+        let body = json!({"tools":[
+            {"type":"function","function":{"name":"mcp__workos__query"}},
+            {"type":"function","function":{"name":"read"}}
+        ]});
+        let original = Request::post("/chat/completions")
+            .body(Bytes::from(body.to_string()))
+            .unwrap();
+        for (name, status) in [
+            ("read", http::StatusCode::BAD_REQUEST),
+            ("mcp__missing", http::StatusCode::BAD_REQUEST),
+            ("mcp__workos__query", http::StatusCode::TOO_MANY_REQUESTS),
+        ] {
+            let mut request = original.clone();
+            assert!(omit_rejected_mcp(&mut request, &invalid_schema(name, status)).is_none());
+            assert_eq!(request.body(), original.body());
+        }
+        let error = invalid_schema("mcp__workos__query", http::StatusCode::BAD_REQUEST);
+        let mut required = body.clone();
+        required["tool_choice"] = json!("required");
+        let mut request = original.clone().map(|_| Bytes::from(required.to_string()));
+        assert!(omit_rejected_mcp(&mut request, &error).is_none());
+        let mut request = original;
+        assert_eq!(
+            omit_rejected_mcp(&mut request, &error).as_deref(),
+            Some("mcp__workos__query")
+        );
+        let sent: Value = serde_json::from_slice(request.body()).unwrap();
+        assert_eq!(sent["tools"], json!([body["tools"][1]]));
     }
 
     #[test]

@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Keep Copilot replies going when it rejects an MCP tool schema: normalize open dictionaries and retry rejected direct tools through the existing gateway.
+
 - Open WorkOS sign-in directly from Hey Desktop and use the prefilled confirmation link when available.
 
 - Add opt-in WorkOS device sign-in for CLI remotes, restricted to an explicit host-side user allowlist.
