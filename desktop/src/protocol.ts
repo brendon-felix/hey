@@ -36,11 +36,12 @@ export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: 
 export interface SavedMessage { role: string; content: Block[] }
 export interface Block { type: string; text?: string; id?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string }
 export interface Ask { kind: string; question?: string; choices?: string[]; plan?: string; name?: string; agent?: string; machine?: string; path?: string }
+interface Duration { secs: number; nanos: number }
 export interface Event {
   event: string; at?: number; run?: string; id?: number; ask?: Ask; action?: Record<string, unknown>;
   text?: string; name?: string; args?: string; machine?: string; call?: unknown; result?: Block;
   prompt?: string; on?: boolean; summary?: string; agent?: string; label?: string; step?: Event;
-  ending?: { outcome: string; error?: string }; saved?: number; tokens?: number;
+  ending?: { outcome: string; error?: string }; error?: string | null; duration?: Duration; saved?: number; tokens?: number;
 }
 
 export function newThreadId(now = new Date(), random = crypto.randomUUID()) {
@@ -85,8 +86,9 @@ export async function readFiles(files: FileList | File[]): Promise<Attachment[]>
 }
 
 export type Part =
-  | { kind: 'text' | 'thought' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
-  | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string }
+  | { kind: 'text' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
+  | { kind: 'thought'; text: string; closed?: boolean; duration?: Duration }
+  | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string; parts?: Part[] }
   | { kind: 'image'; src: string; alt: string }
   | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string };
 export type Row = { key: string; index: number; role: 'user' | 'assistant' | 'summary'; text?: string; parts?: Part[]; images?: string[] };
@@ -102,21 +104,41 @@ function addResult(parts: Part[], result: Block): Part[] {
   return parts.map((p, i) => p.kind === 'tool' && i === index ? { ...p, result } : p);
 }
 
+function closeLastPart(parts: Part[]): Part[] {
+  const last = parts.at(-1);
+  return (last?.kind === 'text' || last?.kind === 'thought') && !last.closed
+    ? [...parts.slice(0, -1), { ...last, closed: true }]
+    : parts;
+}
+
 export function applyEvent(run: Run, e: Event): Run {
   if (e.at != null && e.at <= run.cursor && e.event !== 'began') return run;
-  const next = { ...run, cursor: Math.max(run.cursor, e.at ?? 0) };
-  const push = (part: Part) => { next.parts = [...run.parts, part]; };
+  return reduceEvent({ ...run, cursor: Math.max(run.cursor, e.at ?? 0) }, e);
+}
+
+function reduceEvent(run: Run, e: Event): Run {
+  const next = { ...run };
+  const push = (part: Part) => { next.parts = [...closeLastPart(run.parts), part]; };
+  const replaceLast = (part: Part) => { next.parts = [...run.parts.slice(0, -1), part]; };
   const last = run.parts.at(-1);
   switch (e.event) {
     case 'began': next.id = e.run; break;
-    case 'text':
-      next.status = 'Responding';
-      if (last?.kind === 'text' && !last.closed) next.parts = [...run.parts.slice(0, -1), { ...last, text: last.text + (e.text ?? '') }];
-      else push({ kind: 'text', text: e.text ?? '' });
+    case 'text': case 'reasoning': {
+      const kind = e.event === 'text' ? 'text' : 'thought';
+      const text = e.text ?? '';
+      next.status = kind === 'text' ? 'Responding' : 'Thinking';
+      if (last?.kind === kind && !last.closed) replaceLast({ ...last, text: last.text + text });
+      else push({ kind, text });
       break;
-    case 'part_end': if (last?.kind === 'text') next.parts = [...run.parts.slice(0, -1), { ...last, closed: true }]; break;
-    case 'reasoning': next.status = 'Thinking'; break;
-    case 'thought': push({ kind: 'thought', text: 'Thought through the request' }); break;
+    }
+    case 'part_end': if (last?.kind === 'text') next.parts = closeLastPart(run.parts); break;
+    case 'thought': {
+      const open = last?.kind === 'thought' && !last.closed;
+      const part: Part = { kind: 'thought', text: open ? last.text : '', closed: true, ...(e.duration && { duration: e.duration }) };
+      if (open) replaceLast(part);
+      else push(part);
+      break;
+    }
     case 'tool_call_start': next.status = `Preparing ${e.name ?? 'an action'}`; break;
     case 'tool_call': next.status = `Running ${e.name ?? 'an action'}`; push({ kind: 'tool', name: e.name ?? 'Tool', id: stringify(e.call), args: parse(e.args), machine: e.machine }); break;
     case 'output': {
@@ -128,13 +150,32 @@ export function applyEvent(run: Run, e: Event): Run {
     case 'notice': case 'steered': case 'compacted': case 'attached':
       push({ kind: { notice: 'notice', steered: 'steer', compacted: 'summary', attached: 'notice' }[e.event] as 'notice' | 'steer' | 'summary', text: e.text ?? e.prompt ?? e.summary ?? `Attached ${e.name}` }); break;
     case 'agent_started': push({ kind: 'agent', id: e.agent ?? '', label: e.label ?? 'Subagent' }); break;
-    case 'agent_ended': next.parts = run.parts.map(p => p.kind === 'agent' && p.id === e.agent ? { ...p, done: true } : p); break;
+    case 'agent': case 'agent_ended': {
+      const index = run.parts.findLastIndex(p => p.kind === 'agent' && p.id === e.agent);
+      const agent = run.parts[index];
+      if (agent?.kind !== 'agent') break;
+      let updated: typeof agent;
+      if (e.event === 'agent_ended') {
+        updated = { ...agent, done: true, ...(e.error != null && { error: e.error }) };
+        if (agent.parts) updated.parts = closeLastPart(agent.parts);
+      } else {
+        if (!e.step) break;
+        // A step has no watch cursor of its own. Its transcript and control events belong only to this card.
+        const parts = agent.parts ?? [];
+        const child = reduceEvent({ cursor: -1, prompt: '', parts, approvals: {}, status: '' }, e.step);
+        if (child.parts === parts) break;
+        updated = { ...agent, parts: child.parts };
+      }
+      next.parts = [...run.parts];
+      next.parts[index] = updated;
+      break;
+    }
     case 'approval': if (e.id != null && e.ask) next.approvals = { ...run.approvals, [e.id]: e.ask }; break;
     case 'decided': if (e.id != null) { next.approvals = { ...run.approvals }; delete next.approvals[e.id]; } break;
     case 'context': next.tokens = e.tokens; break;
     case 'end':
       next.end = e.ending ?? { outcome: 'answered' }; next.approvals = {};
-      if (last?.kind === 'text' && !last.closed) next.parts = [...run.parts.slice(0, -1), { ...last, closed: true }];
+      next.parts = closeLastPart(run.parts);
       break;
   }
   return next;
@@ -162,7 +203,7 @@ export function historyRows(messages: SavedMessage[], start = 0): Row[] {
       for (const b of blocks) {
         if (b.type === 'text' && b.text) parts.push({ kind: 'text', text: b.text, closed: true });
         if (b.type === 'image') { const src = imageUrl(b); if (src) parts.push({ kind: 'image', src, alt: 'Response image' }); }
-        if (b.type === 'reasoning') parts.push({ kind: 'thought', text: 'Thought through the request' });
+        if (b.type === 'reasoning') parts.push({ kind: 'thought', text: b.text ?? '', closed: true });
         if (b.type === 'toolcall' && b.function) parts.push({ kind: 'tool', name: b.function.name, id: stringify(b.id), args: b.function.arguments });
       }
     }

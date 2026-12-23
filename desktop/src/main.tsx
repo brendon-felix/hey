@@ -1016,7 +1016,7 @@ function App() {
       </div></div></>}
     </main>
     {menu && <Menu popup={menu} close={() => setMenu(null)} vimEnabled={vimEnabled} />}
-    {sheet && <Dialog title={sheet.title} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
+    {sheet && <Dialog title={sheet.title} review={sheet.type === 'tool' || sheet.type === 'data'} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
     {exitRequest && <Dialog title={exitRequest === 'quit' ? 'Quit Hey?' : 'Close Hey?'} close={() => setExitRequest(null)}>
       <p>Unsaved work in this window will be lost.</p>
       <div className="dialog-buttons"><button type="button" className="pill" data-dialog-autofocus onClick={() => setExitRequest(null)}>Cancel</button>

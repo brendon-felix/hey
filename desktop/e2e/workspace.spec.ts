@@ -45,7 +45,7 @@ test.beforeEach(async ({ page }, testInfo) => {
         ].join('\n') }] }],
       alpha: [{ role: 'user', content: [{ type: 'text', text: 'Previous alpha prompt' }] }],
       beta: [{ role: 'user', content: [{ type: 'text', text: 'Beta prompt' }] },
-        { role: 'assistant', content: [{ type: 'text', text: 'A **formatted** response.' }] }],
+        { role: 'assistant', content: [{ type: 'reasoning', text: 'Saved reasoning text.' }, { type: 'text', text: 'A **formatted** response.' }] }],
     };
     const remote = { url: 'https://test.example/', defaults: { model: 'fake/everyday', thinking: null } };
     let completeDeviceSignIn = () => {};
@@ -239,6 +239,59 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   await page.reload();
   await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
+});
+
+test('expand saved reasoning and grouped live activity; inspect wrapped output', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+  await page.getByText('1 reasoning block', { exact: true }).click();
+  const saved = page.getByText('Saved reasoning text.', { exact: true });
+  await expect(saved).toBeHidden();
+  await page.getByText('Reasoning', { exact: true }).click();
+  await expect(saved).toBeVisible();
+
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  const line = '  '.concat('LongUnbrokenToken'.repeat(65));
+  await page.evaluate(line => {
+    const emit = (window as any).heyAlphaEvent;
+    emit({ event: 'part_end' });
+    emit({ event: 'reasoning', text: 'Live reasoning' });
+    emit({ event: 'reasoning', text: ' is readable.' });
+    emit({ event: 'thought' });
+    emit({ event: 'tool_call', name: 'shell', args: '{"command":"example one"}', call: 'one' });
+    emit({ event: 'output', text: (line + '\n').repeat(25) });
+    emit({ event: 'tool_result', result: { call_id: 'one', content: [{ type: 'text', text: line }] } });
+    emit({ event: 'tool_call', name: 'shell', args: '{"command":"example two"}', call: 'two' });
+    emit({ event: 'agent_started', agent: 'reader', label: 'Review files' });
+    emit({ event: 'agent', agent: 'reader', step: { event: 'tool_call', name: 'read', args: '{"path":"README.md"}' } });
+    emit({ event: 'agent_ended', agent: 'reader' });
+  }, line);
+  await page.getByText('2 commands · 1 subagent · 1 reasoning block', { exact: true }).click();
+  const tool = page.getByRole('button', { name: /shell.*example one/ });
+  await expect(tool).toBeHidden();
+  await page.getByText('2 commands', { exact: true }).click();
+  await expect(tool).toBeVisible();
+  await page.getByText('Review files', { exact: true }).click();
+  await page.getByText('1 action', { exact: true }).click();
+  await expect(page.getByRole('button', { name: /read.*README.md/ })).toBeVisible();
+  await page.getByText('Reasoning', { exact: true }).click();
+  await expect(page.getByText('Live reasoning is readable.')).toBeVisible();
+  await tool.click();
+  const dialog = page.getByRole('dialog', { name: 'shell' });
+  const output = dialog.locator('pre').first();
+  await expect(output).toHaveCSS('white-space', 'pre-wrap');
+  expect(await output.textContent()).toBe((line + '\n').repeat(25));
+  expect((await dialog.boundingBox())!.width).toBeGreaterThan(900);
+  await page.setViewportSize({ width: 640, height: 600 });
+  expect((await dialog.boundingBox())!.width).toBeLessThan(640);
+  const body = dialog.locator('.dialog-body');
+  expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true);
+  expect(await output.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(tool).toBeFocused();
 });
 
 test('inspect tool output and queue, steer, or interrupt without swapping threads', async ({ page }) => {
@@ -506,6 +559,7 @@ test('native quit protects an attachment-only draft', async ({ page }) => {
 test('native quit only warns about changed connection fields', async ({ page }) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Connection settings' }).click();
+  await page.getByText('Use a server token instead', { exact: true }).click();
   const token = page.getByLabel('Server token');
   await token.fill('unsaved-token');
   const quit = () => page.evaluate(() => (window as any).heyDesktopEvent('quit'));

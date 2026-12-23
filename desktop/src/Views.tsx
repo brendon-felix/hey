@@ -73,6 +73,56 @@ export const RichText = memo(function RichText({ source, complete = true }: { so
     urlTransform={(url, key, node) => key === 'src' && node.tagName === 'img' ? imageSource(url) : defaultUrlTransform(url)} components={richComponents}>{bracketMath(source)}</Markdown></div></CompleteReply.Provider>;
 });
 
+type ToolPart = Extract<Part, { kind: 'tool' }>;
+const toolCategory = (part: ToolPart) => isShell(part.name) ? 'command' : isFileChange(part.name) ? 'file change' : 'action';
+const toolIcons = { command: Terminal, 'file change': FileText, action: Code2 };
+const counted = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
+type ActivityItem = { start: number; tools: ToolPart[] } | { start: number; part: Exclude<Part, ToolPart> };
+
+function ToolRow({ part, inspect }: { part: ToolPart; inspect: (part: Part) => void }) {
+  const Icon = toolIcons[toolCategory(part)];
+  const detail = [toolLabel(part), part.machine].filter(Boolean).join(' · ');
+  return <button type="button" className="action-row" onClick={() => inspect(part)}>
+    <Icon /><strong>{part.name.replaceAll('_', ' ')}</strong><span title={detail}>{detail}</span><ChevronRight />
+  </button>;
+}
+
+function ActivityList({ parts, inspect }: { parts: Part[]; inspect: (part: Part) => void }) {
+  // Group only adjacent tools of the same kind; don't move calls across reasoning or other actions.
+  const items: ActivityItem[] = [];
+  parts.forEach((part, start) => {
+    const last = items.at(-1);
+    if (part.kind !== 'tool') items.push({ start, part });
+    else if (last && 'tools' in last && toolCategory(last.tools[0]) === toolCategory(part)) last.tools.push(part);
+    else items.push({ start, tools: [part] });
+  });
+  return <div className="action-list">{items.map(item => {
+    if ('tools' in item) {
+      const [first] = item.tools;
+      if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={inspect} />;
+      const category = toolCategory(first);
+      const Icon = toolIcons[category];
+      return <details className="activity-branch" key={item.start}><summary><ChevronRight /><Icon /><strong>{counted(item.tools.length, category)}</strong></summary>
+        <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={inspect} />)}</div>
+      </details>;
+    }
+    const { part } = item;
+    if (part.kind === 'thought') return <details className="activity-branch" key={item.start}><summary><ChevronRight /><CircleHelp /><strong>Reasoning</strong>
+      <span>{part.closed ? (!part.text.trim() && 'No text recorded') : 'Thinking…'}</span></summary>
+      <div className="thought-content">{part.text.trim() ? <><div className="thought-copy"><CopyButton value={part.text} label="Copy reasoning" /></div><div className="thought-text">{part.text}</div></>
+        : <p className="muted">{part.closed ? 'The model did not provide readable reasoning for this block.' : 'Waiting for reasoning text…'}</p>}</div>
+    </details>;
+    if (part.kind === 'agent') return <details className="activity-branch" key={item.start}><summary><ChevronRight /><Layers3 /><strong>{part.label}</strong>
+      <span className={part.error ? 'action-error' : ''}>{part.error ? 'Failed' : part.done ? 'Finished' : 'In progress'}</span></summary>
+      <div className="action-list agent-activity">{part.error && <p className="action-error">{part.error}</p>}
+        {!!part.parts?.length && <ReplyParts parts={part.parts} inspect={inspect} />}
+        <button type="button" className="action-row" onClick={() => inspect(part)}><FileText /><strong>View subagent details</strong><span /><ChevronRight /></button>
+      </div>
+    </details>;
+    return null;
+  })}</div>;
+}
+
 export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: Part) => void }) {
   const groups: { start: number; parts: Part[]; activity: boolean }[] = [];
   parts.forEach((part, start) => {
@@ -84,17 +134,15 @@ export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: 
   return <>{groups.map(({ start, parts: batch, activity }) => {
     const part = batch[0];
     if (activity) {
-      const calls = batch.filter(p => p.kind === 'tool');
-      const agents = batch.filter(p => p.kind === 'agent');
-      const commands = calls.filter(p => isShell(p.name)).length;
-      const changes = calls.filter(p => isFileChange(p.name)).length;
-      const count = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
-      const label = [count(commands, 'command'), count(changes, 'file change'), count(calls.length - commands - changes, 'action'), count(agents.length, 'subagent')].filter(Boolean).join(' · ') || 'Reasoning';
-      return <details className="activity-group" key={start}><summary><ChevronRight size={13} /><Layers3 size={15} />{label}</summary>
-        <div className="action-list">{batch.map((p, i) => p.kind === 'tool' ? <button className="action-row" key={i} onClick={() => inspect(p)}>
-          {isShell(p.name) ? <Terminal /> : isFileChange(p.name) ? <FileText /> : <Code2 />}<strong>{p.name.replaceAll('_', ' ')}</strong><span>{toolLabel(p)}</span><ChevronRight /></button>
-          : p.kind === 'agent' ? <button className="action-row" key={i} onClick={() => inspect(p)}><Layers3 /><strong>{p.label}</strong><span>{p.done ? 'Finished' : 'In progress'}</span><ChevronRight /></button>
-          : <div className="action-row muted" key={i}><CircleHelp />{p.kind === 'thought' ? p.text : ''}</div>)}</div></details>;
+      const totals = { command: 0, 'file change': 0, action: 0, subagent: 0, 'reasoning block': 0 };
+      for (const p of batch) {
+        if (p.kind === 'tool') totals[toolCategory(p)]++;
+        else if (p.kind === 'agent') totals.subagent++;
+        else if (p.kind === 'thought') totals['reasoning block']++;
+      }
+      const label = Object.entries(totals).map(([name, count]) => counted(count, name)).filter(Boolean).join(' · ');
+      return <details className="activity-group" key={start}><summary><ChevronRight /><Layers3 /><strong>{label}</strong></summary>
+        <ActivityList parts={batch} inspect={inspect} /></details>;
     }
     if (part.kind === 'text') return <RichText key={start} source={part.text} complete={part.closed === true} />;
     if (part.kind === 'image') return <TranscriptImage key={start} src={part.src} alt={part.alt} />;
@@ -142,7 +190,7 @@ export function ApprovalCard({ ask, answer, busy }: { ask: Ask; answer: (decisio
   </section>;
 }
 
-export function Dialog({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+export function Dialog({ title, children, close, review = false }: { title: string; children: ReactNode; close: () => void; review?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = ref.current;
@@ -152,11 +200,11 @@ export function Dialog({ title, children, close }: { title: string; children: Re
     element?.querySelector<HTMLElement>('[data-dialog-autofocus], [data-vim-autofocus] .cm-content')?.focus();
     return () => { element?.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
-  return <dialog ref={ref} className="dialog frosted" aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => {
+  return <dialog ref={ref} className={`dialog frosted${review ? ' review-dialog' : ''}`} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => {
     if (event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
-  }}><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header><div className="dialog-body">{children}</div></dialog>;
+  }}><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header><div className="dialog-body" tabIndex={review ? 0 : undefined}>{children}</div></dialog>;
 }
 
 export function QueueIcon({ running, sending, hasDraft }: { running: boolean; sending: boolean; hasDraft: boolean }) {

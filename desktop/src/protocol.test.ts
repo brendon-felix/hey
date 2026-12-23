@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { applyEvent, canSteer, historyRows, mergeAttachments, newThreadId, readFiles, replyText, toolResult } from './protocol';
-import type { Run } from './protocol';
+import type { Event, Run } from './protocol';
+
+const emptyRun = (): Run => ({ cursor: -1, prompt: '', approvals: {}, parts: [], status: 'Waiting' });
 
 test('timeline keeps a full-width run ID, skips replayed events, and matches tool results', () => {
   const id = '18446744073709551615';
@@ -22,6 +24,94 @@ test('timeline keeps a full-width run ID, skips replayed events, and matches too
   assert.equal(toolResult(tool.result), 'clean');
   run = applyEvent(run, { event: 'end', at: 7, ending: { outcome: 'answered' } });
   assert.deepEqual(run.approvals, {});
+});
+
+test('reasoning chunks stay in one part until Thought, including a timing-only fallback', () => {
+  const duration = { secs: 1, nanos: 250_000_000 };
+  let run = applyEvent(emptyRun(), { event: 'reasoning', at: 1, text: 'First, ' });
+  assert.equal(run.status, 'Thinking');
+  assert.deepEqual(run.parts, [{ kind: 'thought', text: 'First, ' }]);
+  run = applyEvent(run, { event: 'reasoning', at: 2, text: 'check the repo.' });
+  run = applyEvent(run, { event: 'thought', at: 3, duration });
+  run = applyEvent(run, { event: 'thought', at: 4, duration });
+  run = applyEvent(run, { event: 'reasoning', at: 5, text: 'One last check.' });
+  run = applyEvent(run, { event: 'end', at: 6, ending: { outcome: 'interrupted' } });
+  assert.deepEqual(run.parts, [
+    { kind: 'thought', text: 'First, check the repo.', closed: true, duration },
+    { kind: 'thought', text: '', closed: true, duration },
+    { kind: 'thought', text: 'One last check.', closed: true },
+  ]);
+  assert.equal(replyText(run.parts), '');
+});
+
+test('saved reasoning keeps its payload and stays separate from the reply', () => {
+  const [row] = historyRows([{ role: 'assistant', content: [
+    { type: 'reasoning', text: 'Check the lockfile.\n\nThen run the tests.' },
+    { type: 'reasoning' },
+    { type: 'text', text: 'The tests passed.' },
+  ] }]);
+  assert.deepEqual(row.parts, [
+    { kind: 'thought', text: 'Check the lockfile.\n\nThen run the tests.', closed: true },
+    { kind: 'thought', text: '', closed: true },
+    { kind: 'text', text: 'The tests passed.', closed: true },
+  ]);
+  assert.equal(replyText(row.parts), 'The tests passed.');
+});
+
+test('agent steps update only the matching card in order and use the outer replay cursor', () => {
+  const events: Event[] = [
+    { event: 'began', at: 0, run: 'root' },
+    { event: 'agent_started', at: 1, agent: 'a', label: 'Review' },
+    { event: 'agent_started', at: 2, agent: 'b', label: 'Build' },
+    { event: 'agent', at: 3, agent: 'a', step: { event: 'reasoning', text: 'Read ' } },
+    { event: 'agent', at: 4, agent: 'b', step: { event: 'text', text: 'Built.' } },
+    { event: 'agent', at: 5, agent: 'a', step: { event: 'reasoning', text: 'the docs.' } },
+    { event: 'agent', at: 6, agent: 'a', step: { event: 'thought' } },
+    { event: 'agent', at: 7, agent: 'unknown', step: { event: 'text', text: 'Do not show' } },
+    { event: 'agent', at: 8, agent: 'a', step: { event: 'tool_call', name: 'shell', args: '{}', call: 'check' } },
+    { event: 'agent', at: 9, agent: 'a', step: { event: 'output', text: 'Running' } },
+    { event: 'agent', at: 9, agent: 'a', step: { event: 'output', text: 'duplicate' } },
+    { event: 'agent', at: 10, agent: 'a', step: { event: 'tool_result', result: { type: 'toolresult', id: 'check', content: [{ text: 'ok' }] } } },
+    { event: 'agent', at: 11, agent: 'a', step: { event: 'notice', at: 999, text: 'One issue.' } },
+    { event: 'agent', at: 12, agent: 'a', step: { event: 'end', ending: { outcome: 'failed', error: 'failed' } } },
+    { event: 'agent_ended', at: 13, agent: 'a', error: 'Review failed' },
+    { event: 'agent_ended', at: 14, agent: 'b', error: null },
+    { event: 'text', at: 15, text: 'Parent reply.' },
+  ];
+  const run = events.reduce(applyEvent, emptyRun());
+  assert.equal(run.cursor, 15);
+  assert.equal(run.id, 'root');
+  assert.equal(run.end, undefined);
+  assert.equal(replyText(run.parts), 'Parent reply.');
+  const [review, build] = run.parts;
+  assert.equal(review.kind, 'agent');
+  assert.equal(review.done, true);
+  assert.equal(review.error, 'Review failed');
+  assert.deepEqual(review.parts?.map(p => p.kind), ['thought', 'tool', 'notice']);
+  const [thought, tool] = review.parts ?? [];
+  assert.deepEqual(thought, { kind: 'thought', text: 'Read the docs.', closed: true });
+  assert.equal(tool.kind, 'tool');
+  assert.equal(tool.output, 'Running');
+  assert.equal(toolResult(tool.result), 'ok');
+  assert.deepEqual(build, { kind: 'agent', id: 'b', label: 'Build', done: true, parts: [{ kind: 'text', text: 'Built.', closed: true }] });
+});
+
+test('agent steps can carry another agent timeline and a reused ID targets the latest card', () => {
+  const step = (step: Event): Event => ({ event: 'agent', agent: 'outer', step });
+  const events: Event[] = [
+    { event: 'agent_started', agent: 'outer' },
+    step({ event: 'agent_started', agent: 'inner', label: 'First task' }),
+    step({ event: 'agent', agent: 'inner', step: { event: 'text', text: 'First answer' } }),
+    step({ event: 'agent_ended', agent: 'inner' }),
+    step({ event: 'agent_started', agent: 'inner', label: 'Second task' }),
+    step({ event: 'agent', agent: 'inner', step: { event: 'text', text: 'Second answer' } }),
+  ];
+  const [outer] = events.reduce(applyEvent, emptyRun()).parts;
+  assert.equal(outer.kind, 'agent');
+  assert.deepEqual(outer.parts, [
+    { kind: 'agent', id: 'inner', label: 'First task', done: true, parts: [{ kind: 'text', text: 'First answer', closed: true }] },
+    { kind: 'agent', id: 'inner', label: 'Second task', parts: [{ kind: 'text', text: 'Second answer' }] },
+  ]);
 });
 
 test('saved tool results stay with the assistant and edit targets use absolute history offsets', () => {
