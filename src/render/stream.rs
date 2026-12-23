@@ -1207,7 +1207,12 @@ impl Stream {
             {
                 continue;
             }
-            let rows = call.rows(self.preview_width(), height, self.preview_due(call.started));
+            let rows = call.rows(
+                self.preview_width(),
+                height,
+                self.preview_due(call.started),
+                self.style.highlight,
+            );
             if compact {
                 return rows;
             }

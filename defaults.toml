@@ -49,7 +49,7 @@ interactive = false
 # base_url = "http://localhost:11434/v1"
 
 [display]
-# Highlight Markdown and code in responses.
+# Highlight Markdown and code in responses and live file previews.
 syntax_highlighting = true
 # Theme for responses, the prompt, input and menus; `/theme` lists and
 # previews them, and saves the one picked here.

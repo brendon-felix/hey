@@ -295,7 +295,7 @@ impl Call {
     /// At most `height` rows, none wider than `width` columns, starting
     /// with a blank one as the line the call prints does. The line names
     /// the call by its one-line arguments; longer ones show in the box.
-    pub fn rows(&self, width: usize, height: usize, preview: bool) -> Vec<String> {
+    pub fn rows(&self, width: usize, height: usize, preview: bool, highlight: bool) -> Vec<String> {
         let mut args = parse_partial_arguments(&self.args);
         let machine = args.remove(route::ARG);
         args.retain(|_, value| !value.as_str().is_some_and(|text| text.contains('\n')));
@@ -313,36 +313,44 @@ impl Call {
             && room > 0
             && let Some(text) = writing(&self.args).filter(|text| text.contains('\n'))
         {
-            rows.extend(boxed(&text, width, room.min(ROWS)));
+            rows.extend(boxed(
+                &text,
+                width,
+                room.min(ROWS),
+                self.preview_code(&args, highlight),
+            ));
         }
         rows.truncate(height);
         rows
+    }
+
+    fn preview_code(&self, args: &serde_json::Map<String, serde_json::Value>, on: bool) -> Code {
+        let path = args.get("path").and_then(serde_json::Value::as_str);
+        Code::new(path, on && super::tool::shows_changes(&self.name))
     }
 }
 
 /// `text` in a box `width` columns wide, its last `height` rows at most,
 /// over how many lines it leaves out.
-fn boxed(text: &str, width: usize, height: usize) -> Vec<String> {
-    let text = text.replace('\t', "    ").replace('\r', "");
-    let rows: Vec<(usize, &str)> = text
-        .lines()
-        .enumerate()
-        .flat_map(|(at, line)| {
-            wrap::rows(line, inner(width))
-                .into_iter()
-                .map(move |row| (at, &line[wrap::trimmed(line, &row)]))
-        })
-        .collect();
-    let shown = &rows[rows.len().saturating_sub(height)..];
-    let left_out = match shown.first().map_or(0, |&(at, _)| at) {
+fn boxed(text: &str, width: usize, height: usize, mut code: Code) -> Vec<String> {
+    let mut rows = VecDeque::new();
+    for (at, line) in text.lines().enumerate() {
+        // Highlight from the beginning so multiline tokens are still colored
+        // correctly when only the tail of the text fits in the box.
+        for painted in code.wrapped(line, inner(width)) {
+            let width = display_width(&painted);
+            rows.push_back((at, Row { painted, width }));
+            if rows.len() > height {
+                rows.pop_front();
+            }
+        }
+    }
+    let left_out = match rows.front().map_or(0, |(at, _)| *at) {
         0 => String::new(),
         1 => "1 more line".to_owned(),
         lines => format!("{lines} more lines"),
     };
-    let shown = shown
-        .iter()
-        .map(|(_, row)| Row::new(&[(row, Style::new())]));
-    framed("", shown, &left_out, width)
+    framed("", rows.into_iter().map(|(_, row)| row), &left_out, width)
 }
 
 /// The text of the string value raw JSON arguments end in, as far as it
@@ -488,9 +496,36 @@ mod tests {
     }
 
     #[test]
+    fn streaming_file_changes_pick_a_syntax_from_incomplete_arguments() {
+        for (name, json) in [
+            (
+                "write",
+                r#"{"path":"src/main.rs","content":"fn main() {\n    let x = 1"#,
+            ),
+            (
+                "edit",
+                r#"{"path":"src/main.rs","edits":[{"new_text":"fn main() {\n    let x = 1"#,
+            ),
+        ] {
+            let mut call = Call::new(name.into());
+            call.push(json);
+            let args = parse_partial_arguments(&call.args);
+            assert!(call.preview_code(&args, true).is_on());
+            assert!(!call.preview_code(&args, false).is_on());
+            let rows = call.rows(40, 8, true, true);
+            assert_eq!(rows.len(), 6);
+            assert!(rows[2..].iter().all(|row| display_width(row) == 40));
+        }
+        let args = parse_partial_arguments(r#"{"path":"src/main.rs"}"#);
+        assert!(!Call::new("read".into()).preview_code(&args, true).is_on());
+        let args = parse_partial_arguments(r#"{"content":"a\nb"#);
+        assert!(!Call::new("write".into()).preview_code(&args, true).is_on());
+    }
+
+    #[test]
     fn boxes_the_last_rows_within_the_width() {
         yansi::disable();
-        let rows = boxed("one\ntwo\nthree", 20, 2);
+        let rows = boxed("one\ntwo\nthree", 20, 2, Code::new(None, false));
         assert_eq!(
             rows,
             [
@@ -502,7 +537,7 @@ mod tests {
         );
         assert!(rows.iter().all(|row| display_width(row) == 20));
         assert!(
-            boxed("a\nb\nc", 8, 1)
+            boxed("a\nb\nc", 8, 1, Code::new(None, false))
                 .iter()
                 .all(|row| display_width(row) == 8)
         );
