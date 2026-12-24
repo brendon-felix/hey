@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path as RoutePath, State},
@@ -21,14 +21,18 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout, timeout_at},
+};
 
 const MAX_READ: usize = 32 * 1024;
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a job waits for the runner to poll.
+/// How long a job waits for an idle runner to poll.
 const AVAILABLE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a job waits for the ones before it.
-const TURN_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a job waits for a runner that has others running. A runner stops
+/// polling when it is full, and older ones while they run any job.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(60);
 const EXEC_HEADER: &str = "x-hey-runner-exec";
 const MAX_COMMAND: usize = 8192;
 const MAX_EXEC_SECONDS: u64 = 120;
@@ -63,16 +67,16 @@ struct Poll {
 #[derive(Default)]
 struct Slot {
     waiting: Option<Poll>,
-    active: Option<(String, oneshot::Sender<ReadResult>)>,
+    /// Jobs handed to the runner and not yet reported, by ID.
+    active: BTreeMap<String, oneshot::Sender<ReadResult>>,
 }
 
 struct Runner {
     allow_exec: bool,
     token_file: PathBuf,
     token_digest: [u8; 32],
-    /// Held by the job being run; others wait here in order.
-    turn: tokio::sync::Mutex<()>,
     slot: Mutex<Slot>,
+    /// Wakes one waiting job for each poll.
     ready: tokio::sync::Notify,
 }
 
@@ -116,7 +120,6 @@ pub fn configure(path: &Path, conversation_token: &str) -> Result<()> {
                 allow_exec: entry.allow_exec,
                 token_file: entry.token_file,
                 token_digest,
-                turn: tokio::sync::Mutex::default(),
                 slot: Mutex::default(),
                 ready: tokio::sync::Notify::new(),
             },
@@ -211,7 +214,7 @@ async fn next(
     let (tx, rx) = oneshot::channel();
     {
         let mut slot = runner.slot.lock().unwrap();
-        if slot.waiting.as_ref().is_some_and(|p| !p.tx.is_closed()) || slot.active.is_some() {
+        if slot.waiting.as_ref().is_some_and(|p| !p.tx.is_closed()) {
             return StatusCode::CONFLICT.into_response();
         }
         slot.waiting = Some(Poll {
@@ -251,11 +254,9 @@ async fn report(
     if report.result.as_ref().map_or_else(|e| e.len(), |s| s.len()) > MAX_READ {
         return StatusCode::PAYLOAD_TOO_LARGE;
     }
-    let mut slot = runner.slot.lock().unwrap();
-    if !slot.active.as_ref().is_some_and(|(id, _)| id == &report.id) {
+    let Some(tx) = runner.slot.lock().unwrap().active.remove(&report.id) else {
         return StatusCode::CONFLICT;
-    }
-    let (_, tx) = slot.active.take().expect("checked active job");
+    };
     if tx.send(report.result).is_ok() {
         StatusCode::NO_CONTENT
     } else {
@@ -323,39 +324,55 @@ async fn dispatch_job(
     getrandom::fill(&mut random)
         .map_err(|_| anyhow::anyhow!("could not generate runner job ID"))?;
     let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let _turn = timeout(TURN_TIMEOUT, runner.turn.lock())
-        .await
-        .context("runner is busy with another job; this one did not run")?;
     let (tx, rx) = oneshot::channel();
-    timeout(AVAILABLE_TIMEOUT, async {
-        loop {
-            let ready = runner.ready.notified();
+    let started = Instant::now();
+    let mut limit = AVAILABLE_TIMEOUT;
+    loop {
+        let ready = runner.ready.notified();
+        {
+            let mut slot = runner.slot.lock().unwrap();
+            if exec.is_some()
+                && slot
+                    .waiting
+                    .as_ref()
+                    .is_some_and(|p| !p.tx.is_closed() && !p.allow_exec)
             {
-                let mut slot = runner.slot.lock().unwrap();
-                ensure!(slot.active.is_none(), "runner is busy");
-                ensure!(
-                    exec.is_none() || !slot.waiting.as_ref().is_some_and(|p| !p.tx.is_closed() && !p.allow_exec),
+                // The poll is still there for another job: pass the wakeup on.
+                runner.ready.notify_one();
+                bail!(
                     "command execution is not enabled by this runner (check runner version and config)"
                 );
-                if let Some(poll) = slot.waiting.take()
-                    && poll.tx
-                        .send(Job {
-                            id: id.clone(),
-                            path: path.into(),
-                            command: exec.map(|(command, _)| command.into()),
-                            timeout_secs: exec.map(|(_, secs)| secs),
-                        })
-                        .is_ok()
-                {
-                    slot.active = Some((id.clone(), tx));
-                    break Ok(());
-                }
             }
-            ready.await;
+            if let Some(poll) = slot.waiting.take()
+                && poll
+                    .tx
+                    .send(Job {
+                        id: id.clone(),
+                        path: path.into(),
+                        command: exec.map(|(command, _)| command.into()),
+                        timeout_secs: exec.map(|(_, secs)| secs),
+                    })
+                    .is_ok()
+            {
+                slot.active.insert(id.clone(), tx);
+                break;
+            }
+            if !slot.active.is_empty() {
+                limit = BUSY_TIMEOUT;
+            }
         }
-    })
-    .await
-    .context("runner is not available; it may be offline or asleep")??;
+        if timeout_at(started + limit, ready).await.is_err() {
+            ensure!(
+                limit != BUSY_TIMEOUT,
+                "runner is busy with other jobs; this one did not run"
+            );
+            // Others may have taken every poll since this job last looked.
+            ensure!(
+                !runner.slot.lock().unwrap().active.is_empty(),
+                "runner is not available; it may be offline or asleep"
+            );
+        }
+    }
     let _guard = ActiveJob { runner, id };
     timeout(deadline, rx)
         .await
@@ -383,9 +400,6 @@ struct ActiveJob<'a> {
 
 impl Drop for ActiveJob<'_> {
     fn drop(&mut self) {
-        let mut slot = self.runner.slot.lock().unwrap();
-        if slot.active.as_ref().is_some_and(|(id, _)| *id == self.id) {
-            slot.active = None;
-        }
+        self.runner.slot.lock().unwrap().active.remove(&self.id);
     }
 }

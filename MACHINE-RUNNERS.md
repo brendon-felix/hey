@@ -109,8 +109,11 @@ read-only by default; older runners can still read but cannot receive commands.
 This runs `/bin/sh -c` on Unix or the built-in Windows PowerShell on Windows, without stdin
 or shell profiles, starting in the configured root. It returns an exit status and bounded output
 (up to 32 KiB including status). On Windows, use PowerShell syntax, e.g. `hostname; Get-Location`. The timeout defaults to 30 seconds
-and accepts 1–120 seconds. A runner does one job at a time; another waits up to 60 seconds for its
-turn, then fails without running. Jobs are never replayed. A lost response does not imply the
+and accepts 1–120 seconds. A runner does up to 16 jobs at once, so conversations don't wait for each
+other's; when it is full, another waits up to 60 seconds, then fails without running. Commands
+running together share the root and can affect each other's files. Running jobs at once needs this
+version of hey on both the host and the runner; if either is older, they run one at a time. Jobs are
+never replayed. A lost response does not imply the
 command didn't run. This is not an interactive login or persistent background-process manager.
 
 Commands get the runner account's basic environment, not the runner process's own. On Unix that is

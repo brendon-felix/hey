@@ -12,7 +12,6 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
             allow_exec: true,
             token_file: file.clone(),
             token_digest: Sha256::digest(&token).into(),
-            turn: tokio::sync::Mutex::default(),
             slot: Mutex::default(),
             ready: tokio::sync::Notify::new(),
         },
@@ -128,7 +127,6 @@ async fn cancelling_a_read_releases_the_slot_without_replaying() {
         allow_exec: false,
         token_file: PathBuf::new(),
         token_digest: [0; 32],
-        turn: tokio::sync::Mutex::default(),
         slot: Mutex::default(),
         ready: tokio::sync::Notify::new(),
     };
@@ -148,36 +146,79 @@ async fn cancelling_a_read_releases_the_slot_without_replaying() {
     tokio::select! { biased; _ = &mut read => panic!("expected a pending read"), _ = job => {} }
     drop(read);
     let slot = runner.slot.lock().unwrap();
-    assert!(slot.active.is_none());
+    assert!(slot.active.is_empty());
     assert!(slot.waiting.is_none());
 }
 
 #[tokio::test]
-async fn a_second_job_waits_for_the_first() {
+async fn jobs_run_at_the_same_time_and_match_out_of_order_reports() {
     let runner = Runner {
         allow_exec: false,
         token_file: PathBuf::new(),
         token_digest: [0; 32],
-        turn: tokio::sync::Mutex::default(),
         slot: Mutex::default(),
         ready: tokio::sync::Notify::new(),
     };
     let worker = async {
-        for _ in 0..2 {
+        let mut jobs = Vec::new();
+        // Take every job before reporting any.
+        for _ in 0..3 {
             let (tx, job) = oneshot::channel();
             runner.slot.lock().unwrap().waiting = Some(Poll {
                 tx,
                 allow_exec: false,
             });
             runner.ready.notify_one();
-            let job = job.await.unwrap();
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let (id, tx) = runner.slot.lock().unwrap().active.take().unwrap();
-            assert_eq!(id, job.id);
+            jobs.push(job.await.unwrap());
+        }
+        assert_eq!(runner.slot.lock().unwrap().active.len(), 3);
+        for job in jobs.into_iter().rev() {
+            let tx = runner.slot.lock().unwrap().active.remove(&job.id).unwrap();
             tx.send(Ok(job.path)).unwrap();
         }
     };
-    let (first, second, ()) = tokio::join!(dispatch(&runner, "a"), dispatch(&runner, "b"), worker);
-    assert_eq!(first.unwrap(), "a");
-    assert_eq!(second.unwrap(), "b");
+    let (a, b, c, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            dispatch(&runner, "a"),
+            dispatch(&runner, "b"),
+            dispatch(&runner, "c"),
+            worker
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(a.unwrap(), "a");
+    assert_eq!(b.unwrap(), "b");
+    assert_eq!(c.unwrap(), "c");
+}
+
+#[tokio::test]
+async fn a_job_outwaits_a_runner_that_does_not_poll_while_busy() {
+    let runner = Runner {
+        allow_exec: false,
+        token_file: PathBuf::new(),
+        token_digest: [0; 32],
+        slot: Mutex::default(),
+        ready: tokio::sync::Notify::new(),
+    };
+    let (tx, _rx) = oneshot::channel();
+    runner.slot.lock().unwrap().active.insert("long".into(), tx);
+    let worker = async {
+        tokio::time::sleep(AVAILABLE_TIMEOUT + Duration::from_secs(1)).await;
+        let (tx, job) = oneshot::channel();
+        {
+            let mut slot = runner.slot.lock().unwrap();
+            slot.active.remove("long");
+            slot.waiting = Some(Poll {
+                tx,
+                allow_exec: false,
+            });
+        }
+        runner.ready.notify_one();
+        let job = job.await.unwrap();
+        let tx = runner.slot.lock().unwrap().active.remove(&job.id).unwrap();
+        tx.send(Ok(job.path)).unwrap();
+    };
+    let (read, ()) = tokio::join!(dispatch(&runner, "a"), worker);
+    assert_eq!(read.unwrap(), "a");
 }

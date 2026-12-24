@@ -33,6 +33,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::Deserialize;
+use tokio::task::{JoinError, JoinSet};
 use url::Host;
 
 use super::{EXEC_HEADER, Job, MAX_COMMAND, MAX_READ, Report, token_valid, valid_name};
@@ -43,6 +44,8 @@ const TOKEN_LIMIT: usize = 4 * 1024;
 const JOB_LIMIT: usize = 16 * 1024;
 // A command byte can require up to six bytes when escaped in JSON.
 const EXEC_JOB_LIMIT: usize = MAX_COMMAND * 6 + 1024;
+/// How many jobs run at once.
+const MAX_JOBS: usize = 16;
 const IDLE_PAUSE: Duration = Duration::from_millis(250);
 // Keep this below the broker's AVAILABLE_TIMEOUT, so a runner whose network
 // has recovered is back before the broker gives up on it.
@@ -72,68 +75,42 @@ pub async fn run(path: &Path) -> Result<()> {
         .map_err(|_| anyhow!("could not initialize machine runner"))??;
     let (next, report) = endpoints(&config.url, &config.name)?;
     let http = http_client()?;
-    let reader = Arc::new(reader);
-    let mut backoff = Duration::from_secs(1);
+    let worker = Arc::new(Worker {
+        http,
+        report,
+        auth,
+        reader,
+        allow_exec: config.allow_exec,
+    });
     tracing::info!(name = %config.name, "machine runner started");
+    let mut jobs = JoinSet::new();
+    let stopped = serve(&worker, &next, &mut jobs).await;
+    // Polling has stopped for good, but let running jobs finish and report.
+    while jobs.join_next().await.is_some() {}
+    stopped
+}
+
+/// Poll for jobs and run each in its own task, so a long one doesn't hold up
+/// the others. Returns only on a permanent rejection.
+async fn serve(worker: &Arc<Worker>, next: &Url, jobs: &mut JoinSet<Result<()>>) -> Result<()> {
+    let mut backoff = Duration::from_secs(1);
     loop {
+        while let Some(done) = jobs.try_join_next() {
+            finished(done)?;
+        }
+        // When full, leave further jobs with the broker.
+        while jobs.len() >= MAX_JOBS {
+            if let Some(done) = jobs.join_next().await {
+                finished(done)?;
+            }
+        }
         let started = tokio::time::Instant::now();
-        match poll(&http, &next, &auth, config.allow_exec).await {
+        // Never cancel a poll: the broker may already have handed it a job.
+        match poll(&worker.http, next, &worker.auth, worker.allow_exec).await {
             Ok(Some(job)) => {
                 backoff = Duration::from_secs(1);
-                // The ID comes from the broker. Don't let arbitrary text (or
-                // control characters) supplied in its place get into logs.
-                let id = job.id.clone();
-                let log_id = if loggable_id(&id) {
-                    id.as_str()
-                } else {
-                    "<invalid>"
-                };
-                let reader = Arc::clone(&reader);
-                let allow_exec = config.allow_exec;
-                let result =
-                    tokio::task::spawn_blocking(move || perform(&reader, &job, allow_exec))
-                        .await
-                        .unwrap_or(Err("runner job failed"))
-                        .map_err(str::to_owned);
-                tracing::info!(
-                    job = log_id,
-                    success = result.is_ok(),
-                    "machine runner job finished"
-                );
-                let report_result = http
-                    .post(report.clone())
-                    .header(AUTHORIZATION, auth.clone())
-                    .timeout(Duration::from_secs(10))
-                    .json(&Report {
-                        id: id.clone(),
-                        result,
-                    })
-                    .send()
-                    .await;
-                match report_result {
-                    Ok(response) if response.status() == StatusCode::NO_CONTENT => {
-                        tracing::debug!(job = log_id, "machine runner report accepted");
-                    }
-                    Ok(response) if is_permanent(response.status()) => {
-                        bail!(
-                            "machine runner report rejected (HTTP {})",
-                            response.status()
-                        );
-                    }
-                    Ok(response) => {
-                        tracing::warn!(job = log_id, status = %response.status(), "machine runner report not accepted");
-                        tokio::time::sleep(backoff).await;
-                    }
-                    Err(_) => {
-                        // The broker may have processed this report even if the
-                        // response was lost. Don't replay it without a contract.
-                        tracing::warn!(
-                            job = log_id,
-                            "machine runner report delivery not confirmed"
-                        );
-                        tokio::time::sleep(backoff).await;
-                    }
-                }
+                let worker = Arc::clone(worker);
+                jobs.spawn(async move { worker.run(job).await });
             }
             Ok(None) => {
                 backoff = Duration::from_secs(1);
@@ -147,10 +124,88 @@ pub async fn run(path: &Path) -> Result<()> {
             }
             Err(PollError::Retry(reason)) => {
                 tracing::warn!(reason, "machine runner poll failed; retrying");
-                tokio::time::sleep(backoff).await;
+                // An older broker refuses polls while a job runs, so also
+                // retry as soon as one finishes.
+                tokio::select! {
+                    () = tokio::time::sleep(backoff) => {}
+                    Some(done) = jobs.join_next() => finished(done)?,
+                }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         }
+    }
+}
+
+fn finished(done: Result<Result<()>, JoinError>) -> Result<()> {
+    done.unwrap_or_else(|_| {
+        tracing::warn!("machine runner job task failed");
+        Ok(())
+    })
+}
+
+/// What every job needs.
+struct Worker {
+    http: Client,
+    report: Url,
+    auth: HeaderValue,
+    reader: Reader,
+    allow_exec: bool,
+}
+
+impl Worker {
+    /// Perform one job and report its result. Fails only if the broker
+    /// permanently rejects the report.
+    async fn run(self: Arc<Self>, job: Job) -> Result<()> {
+        // The ID comes from the broker. Don't let arbitrary text (or
+        // control characters) supplied in its place get into logs.
+        let id = job.id.clone();
+        let log_id = if loggable_id(&id) {
+            id.as_str()
+        } else {
+            "<invalid>"
+        };
+        let worker = Arc::clone(&self);
+        let result =
+            tokio::task::spawn_blocking(move || perform(&worker.reader, &job, worker.allow_exec))
+                .await
+                .unwrap_or(Err("runner job failed"))
+                .map_err(str::to_owned);
+        tracing::info!(
+            job = log_id,
+            success = result.is_ok(),
+            "machine runner job finished"
+        );
+        let response = self
+            .http
+            .post(self.report.clone())
+            .header(AUTHORIZATION, self.auth.clone())
+            .timeout(Duration::from_secs(10))
+            .json(&Report {
+                id: id.clone(),
+                result,
+            })
+            .send()
+            .await;
+        match response {
+            Ok(response) if response.status() == StatusCode::NO_CONTENT => {
+                tracing::debug!(job = log_id, "machine runner report accepted");
+            }
+            Ok(response) if is_permanent(response.status()) => {
+                bail!(
+                    "machine runner report rejected (HTTP {})",
+                    response.status()
+                );
+            }
+            Ok(response) => {
+                tracing::warn!(job = log_id, status = %response.status(), "machine runner report not accepted");
+            }
+            Err(_) => {
+                // The broker may have processed this report even if the
+                // response was lost. Don't replay it without a contract.
+                tracing::warn!(job = log_id, "machine runner report delivery not confirmed");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -726,6 +781,62 @@ mod tests {
         assert_eq!(auth, format!("Bearer {token}"));
         assert_eq!(report.id, "job-1");
         assert_eq!(report.result.as_deref(), Ok("hello"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn runs_jobs_from_the_broker_at_the_same_time() {
+        use super::super::{Runner, dispatch, dispatch_exec, endpoints};
+        use sha2::{Digest, Sha256};
+        use std::collections::BTreeMap;
+
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("root")).unwrap();
+        fs::write(tmp.path().join("root/text"), "hello").unwrap();
+        let token_file = tmp.path().join("token");
+        let token = "a".repeat(64);
+        fs::write(&token_file, &token).unwrap();
+        fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let broker = Arc::new(BTreeMap::from([(
+            "my-mac".to_owned(),
+            Runner {
+                allow_exec: true,
+                token_file,
+                token_digest: Sha256::digest(&token).into(),
+                slot: Default::default(),
+                ready: Default::default(),
+            },
+        )]));
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = endpoints(broker.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let path = tmp.path().join("config.toml");
+        fs::write(
+            &path,
+            format!(
+                "url = 'http://{addr}'\nname = 'my-mac'\ntoken_file = 'token'\nroot = 'root'\nallow_exec = true\n"
+            ),
+        )
+        .unwrap();
+        let client = tokio::spawn(async move { run(&path).await });
+        let runner = &broker["my-mac"];
+        // Each command ends only once the other has started.
+        let meet = |mine: &str, other: &str| {
+            format!("touch {mine}; until [ -e {other} ]; do sleep 0.05; done; printf {mine}")
+        };
+        let (a, b) = (meet("a", "b"), meet("b", "a"));
+        let (a, b, read) = tokio::join!(
+            dispatch_exec(runner, &a, 10),
+            dispatch_exec(runner, &b, 10),
+            dispatch(runner, "text"),
+        );
+        assert_eq!(a.unwrap(), "status: exit code 0\noutput:\na");
+        assert_eq!(b.unwrap(), "status: exit code 0\noutput:\nb");
+        assert_eq!(read.unwrap(), "hello");
+        client.abort();
         server.abort();
     }
 
