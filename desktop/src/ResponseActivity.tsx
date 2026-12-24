@@ -76,7 +76,11 @@ function ToolRow({ part, inspect, live }: { part: ToolPart; inspect: Inspect; li
   const detail = toolLabel(part);
   const outcome = toolOutcome(part);
   const status = outcome?.label ?? (live ? 'In progress' : 'No result');
-  return <button type="button" className="action-row" data-tool-category={category} aria-haspopup="dialog" onClick={() => inspect(part)}>
+  return <button type="button" className="action-row" data-tool-category={category} aria-haspopup="dialog" onClick={event => {
+    // WebKit does not always focus a button when clicked.
+    event.currentTarget.focus({ preventScroll: true });
+    inspect(part);
+  }}>
     <Icon className="action-icon" aria-hidden /><strong>{part.name.replaceAll('_', ' ')}</strong>
     <span className="action-target" title={detail}>{detail}</span>
     {part.machine && <small className="action-machine" title={part.machine}>{part.machine}</small>}

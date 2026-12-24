@@ -16,7 +16,7 @@ import { isActivity, liveActivityLabel, ResponseActivity, type ActivityPart } fr
 import './Response.css';
 
 export { copy, CopyButton } from './ResponseActions';
-export function IconButton({ label, children, onClick, className = '', disabled = false }: { label: string; children: ReactNode; onClick: () => void; className?: string; disabled?: boolean }) {
+export function IconButton({ label, children, onClick, className = '', disabled = false }: { label: string; children: ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void; className?: string; disabled?: boolean }) {
   return <button type="button" className={`icon-button ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 

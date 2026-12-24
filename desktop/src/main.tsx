@@ -930,7 +930,7 @@ function App() {
         <div className="history-arrows glass"><IconButton label="Back" disabled={navigation.index === 0} onClick={() => navigate(-1)}><ArrowLeft /></IconButton><IconButton label="Forward" disabled={navigation.index >= navigation.list.length - 1} onClick={() => navigate(1)}><ArrowRight /></IconButton></div>
         <div className="toolbar-title" data-tauri-drag-region>{selected ? thread?.title ?? 'Conversation' : 'Hey'}</div>
         <span className="toolbar-fill" data-tauri-drag-region />
-        {selected && <IconButton label="Conversation tasks" className="glass" onClick={() => setSheet({ type: 'tasks', title: 'Conversation tasks' })}><ClipboardList /></IconButton>}
+        {selected && <IconButton label="Conversation tasks" className="glass" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setSheet({ type: 'tasks', title: 'Conversation tasks' }); }}><ClipboardList /></IconButton>}
         {selected && running && <span className="running-indicator"><i /> <span>{view?.run?.status ?? 'Working'}</span></span>}
         <SettingsButton open={() => { const btn = document.activeElement as HTMLElement | null; const b = btn?.getBoundingClientRect(); setMenu({ x: b ? b.right - 220 : innerWidth - 240, y: b ? b.bottom + 6 : 54, items: [
           { label: currentPlan ? 'Leave plan mode' : 'Enter plan mode', icon: <Layers3 />, run: () => void attempt(() => togglePlan()) },
