@@ -191,7 +191,8 @@ pub async fn run(shared: &Shared, key: &str, text: &str) -> Result<Outcome> {
                 Some(goal) => format!("Goal: {goal}"),
                 None => "Goal cleared.".into(),
             };
-            with(shared, key, |session| session.goal = goal)?;
+            let thread = thread(shared, key)?;
+            shared.backend.set_goal(&thread, goal).await?;
             said(told)
         }
         "model" => said(model(shared, key, argument).await?),

@@ -32,10 +32,10 @@ internal data class ThreadSummary(val id: String, val title: String, val status:
     }
 }
 
-internal data class ThreadActivity(val run: ULong?, val status: String, val archived: Boolean)
+internal data class ThreadActivity(val run: ULong?, val status: String, val archived: Boolean, val goal: String? = null)
 
 internal fun JsonObject.activities() = mapNotNull { (id, value) ->
-    value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived")) }
+    value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived"), it.text("goal")) }
 }.toMap()
 
 internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList(),
@@ -70,6 +70,8 @@ internal data class Transcript(
     val live: Run? = null,
     val ending: String? = null,
     val planning: Boolean = false,
+    /** The goal the host keeps for this conversation. */
+    val goal: String? = null,
     val historyKeys: List<String> = emptyList(),
     /** The outbox items this conversation shows. */
     val queued: Set<String> = emptySet(),
@@ -140,7 +142,7 @@ internal data class Transcript(
                 history, line["running"].obj()?.let { Run(prompt = it.text("prompt")?.takeUnless { text ->
                     text.isWakePrompt() || text.isPlanReminder() || isAttachmentContext(text)
                 }.orEmpty()) },
-                planning = line.flag("plan"), historyKeys = keys,
+                planning = line.flag("plan"), goal = line.text("goal"), historyKeys = keys,
                 queued = saved.queuedItems() + setOfNotNull(line["running"].obj()?.text("queued")),
             )
         }
@@ -188,6 +190,10 @@ internal data class Transcript(
                     status = run.afterPartStatus()))
             }
             "plan" -> copy(live = next, planning = line.flag("on"))
+            "client" -> {
+                val action = line["action"].obj()
+                if (action?.text("action") == "set_goal") copy(live = next, goal = action.text("goal")) else copy(live = next)
+            }
             "approval" -> {
                 val id = line.number("id") ?: throw WireException()
                 val ask = line["ask"].requiredObject()

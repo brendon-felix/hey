@@ -44,9 +44,9 @@ use crate::permissions::Permissions;
 use crate::preamble::{Hosting, Setting, Submission};
 use crate::protocol::{
     Activities, Activity, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult,
-    ClientInfo, Decision, Defaults, EditLatest, EditTarget, Ending, Event, FollowerId, LatestEdit,
-    Logged, Machine, ModelInfo, Models, Revision, RunId, RunRequest, Snapshot, Task, ThreadInfo,
-    ThreadStatus, Tools, Undone,
+    ClientAction, ClientInfo, Decision, Defaults, EditLatest, EditTarget, Ending, Event,
+    FollowerId, LatestEdit, Logged, Machine, ModelInfo, Models, Revision, RunId, RunRequest,
+    Snapshot, Task, ThreadInfo, ThreadStatus, Tools, Undone,
 };
 use crate::render;
 use crate::results::ResultLimit;
@@ -132,7 +132,7 @@ pub struct Host {
 struct Thread {
     seen: Seen,
     permissions: Arc<Permissions>,
-    /// Plan mode and the todo list.
+    /// Plan mode, the goal and the todo list.
     notes: Arc<Notes>,
     /// Read as the thread's first answer here started and kept, for the
     /// same reason.
@@ -153,6 +153,12 @@ struct Thread {
 struct Ended {
     run: Arc<Run>,
     at: Instant,
+}
+
+/// A blank goal is none.
+fn tidy_goal(goal: Option<String>) -> Option<String> {
+    goal.map(|goal| goal.trim().to_owned())
+        .filter(|goal| !goal.is_empty())
 }
 
 /// What a thread is doing: its run's state while it has one, else what
@@ -817,6 +823,7 @@ impl Host {
         let thread = self.thread(&mut threads, id);
         let run = thread.run.clone();
         let plan = thread.notes.planning();
+        let goal = thread.notes.goal();
         let (mut messages, last_message_at) = match &run {
             Some(_) => (self.sessions.messages(id)?, thread.before_run_message_at),
             None => self.sessions.timed_messages(id)?,
@@ -830,6 +837,7 @@ impl Host {
                 messages,
                 running: run.as_ref().map(|run| run.running()),
                 plan,
+                goal,
                 origin: self
                     .sessions
                     .marks()
@@ -991,6 +999,10 @@ impl Host {
                 "this continuation was superseded"
             )));
         }
+        // Only clients that keep the goal themselves send one.
+        if let Some(goal) = tidy_goal(request.goal.take()) {
+            thread.notes.set_goal(Some(goal));
+        }
         // Whether a tool call waits shows in the activity, as it changes.
         let host = Arc::downgrade(self);
         let asking = move || {
@@ -1010,7 +1022,7 @@ impl Host {
                 asking,
             )
             .with_task(request.task)
-            .with_goal(request.goal.clone())
+            .with_goal(thread.notes.goal())
             .with_outbox_claim(claimed.and_then(|key| self.outbox_claim(&id, key)))
             .with_outbox(outbox::RunSteers {
                 store: self.outbox.clone(),
@@ -1257,14 +1269,20 @@ impl Host {
         true
     }
 
-    /// Sets or clears the current answer's goal; false when the thread is
-    /// not answering.
-    pub fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> bool {
-        let Some(run) = self.run(id) else {
-            return false;
-        };
-        run.set_goal(goal);
-        true
+    /// Sets or clears the goal of thread `id`, for the answer in progress, if
+    /// any, and those after it, telling every client.
+    pub fn set_goal(&self, id: &SessionId, goal: Option<String>) {
+        let goal = tidy_goal(goal);
+        let mut threads = self.lock();
+        let thread = self.thread(&mut threads, id);
+        thread.notes.set_goal(goal.clone());
+        if let Some(run) = &thread.run {
+            run.set_goal(goal.clone());
+            run.emit(Event::Client {
+                action: ClientAction::SetGoal { goal },
+            });
+        }
+        self.publish(&threads);
     }
 
     /// Has the model answering in thread `id` handed `steer` as soon as it
@@ -2497,6 +2515,7 @@ impl Host {
                 run: thread.last,
                 status: status(thread.run.as_deref(), mark(id)),
                 archived: mark(id).archived,
+                goal: thread.notes.goal(),
             };
             (id.clone(), activity)
         });
@@ -2512,6 +2531,7 @@ impl Host {
                     run: None,
                     status: status(None, mark),
                     archived: mark.archived,
+                    goal: None,
                 };
                 (id.clone(), activity)
             });

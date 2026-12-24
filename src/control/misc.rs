@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{Context, ENTER_PLAN, GOAL, INIT, UNDO, failed, invalid};
-use crate::protocol::{ClientAction, Event};
+use crate::protocol::Event;
 
 const UNDO_GUIDANCE: &str = "Puts back the files that earlier answers of this conversation \
 changed, newest answer first, as the user's `/undo` does, leaving the conversation as it is. \
@@ -230,10 +230,7 @@ impl Tool for Goal {
             }),
             GoalAction::Clear => {
                 let had = run.goal().is_some();
-                run.set_goal(None);
-                // The terminal keeps it for the user's next messages; where none
-                // does, the run's own is what counted.
-                _ = self.ctx.terminal(ClientAction::SetGoal { goal: None });
+                self.ctx.host()?.set_goal(&self.ctx.thread, None);
                 Ok(match had {
                     true => {
                         "The goal is cleared; this answer is no longer judged against it.".into()
@@ -247,10 +244,9 @@ impl Tool for Goal {
                     .map(|condition| condition.trim().to_owned())
                     .filter(|condition| !condition.is_empty())
                     .ok_or_else(|| invalid("`set` needs a `condition`"))?;
-                run.set_goal(Some(condition.clone()));
-                _ = self.ctx.terminal(ClientAction::SetGoal {
-                    goal: Some(condition.clone()),
-                });
+                self.ctx
+                    .host()?
+                    .set_goal(&self.ctx.thread, Some(condition.clone()));
                 Ok(format!(
                     "The goal is set: {condition}. It is judged when you end your reply; until it \
                      is met you are sent back to work, up to the host's limit."

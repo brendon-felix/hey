@@ -114,14 +114,18 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   }, [connection, reload]);
 
   const observed = selected ? activity[selected]?.run : undefined;
-  const seen = useRef<{ thread: string | null; run: string | undefined }>({ thread: null, run: undefined });
+  const observedGoal = selected ? activity[selected]?.goal : undefined;
+  const seen = useRef<{ thread: string | null; run: string | undefined; goal: string | undefined }>({ thread: null, run: undefined, goal: undefined });
   useEffect(() => {
-    if (selected === seen.current.thread && observed && observed !== seen.current.run && observed !== follow.current?.run.id) {
+    const newRun = observed && observed !== seen.current.run && observed !== follow.current?.run.id;
+    // A followed run tells of its goal itself. The snapshot decides, as the activity leaves out threads not loaded.
+    const newGoal = observedGoal !== seen.current.goal && !follow.current;
+    if (selected === seen.current.thread && (newRun || newGoal)) {
       // An explicit refresh already reads the latest snapshot.
       if (manual.current?.read?.id !== selected) refreshThread({});
     }
-    seen.current = { thread: selected, run: observed ?? undefined };
-  }, [selected, observed]);
+    seen.current = { thread: selected, run: observed ?? undefined, goal: observedGoal };
+  }, [selected, observed, observedGoal]);
 
   useEffect(() => {
     setQueue(undefined); setQueueSupported(undefined); deliveredItems.current = [];
@@ -153,13 +157,14 @@ export function useWorkspace(connection: Connection | null, selected: string | n
       if (dead || current.current !== id || currentConnection.current !== connection || !snap || !run || !e.event) return;
       run = applyEvent(run, e);
       if (e.event === 'plan') snap = { ...snap, plan: e.on };
+      if (e.event === 'client' && e.action?.action === 'set_goal') snap = { ...snap, goal: e.action.goal as string | null };
       follow.current = { id, run, snap };
       const updated = snap;
       const live = run;
       setView(prior => {
         const same = prior?.id === id ? prior : undefined;
         const drawn = !same ? draw(undefined, updated, live) : e.queued && !same.drawn.has(e.queued) ? new Set([...same.drawn, e.queued]) : same.drawn;
-        return { id, snapshot: same?.snapshot.running ? { ...same.snapshot, plan: updated.plan } : updated, run: live, drawn };
+        return { id, snapshot: same?.snapshot.running ? { ...same.snapshot, plan: updated.plan, goal: updated.goal } : updated, run: live, drawn };
       });
     };
     const showSnapshot = (line: Snapshot, known: string[]) => {

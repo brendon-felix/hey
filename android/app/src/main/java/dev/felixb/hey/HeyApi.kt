@@ -110,21 +110,20 @@ internal class HeyApi(
     suspend fun defaults(): JsonObject = parseLine(exchange(request("defaults").build(), Body.Json).single())
         .requiredObject()
 
-    private fun runPayload(prompt: String, defaults: JsonObject, goal: String?,
+    private fun runPayload(prompt: String, defaults: JsonObject,
         attachments: List<ChatAttachment>): JsonObject {
         val model = defaults.text("model")?.takeIf(String::isNotBlank) ?: throw WireException()
         return JsonObject(mapOf(
             "prompt" to JsonPrimitive(prompt),
             "model" to JsonPrimitive(model),
             "thinking" to (defaults["thinking"] ?: JsonNull),
-            "goal" to (goal?.let(::JsonPrimitive) ?: JsonNull),
             "attachments" to JsonArray(attachments.map { it.payload }),
         ))
     }
 
-    suspend fun start(thread: String, prompt: String, defaults: JsonObject, goal: String? = null,
+    suspend fun start(thread: String, prompt: String, defaults: JsonObject,
         attachments: List<ChatAttachment> = emptyList()): ULong {
-        val payload = runPayload(prompt, defaults, goal, attachments)
+        val payload = runPayload(prompt, defaults, attachments)
         // The host owns the run as soon as it sends Began. Leave this stream
         // and open the thread again so it reconciles with the same snapshot path.
         val write = request("threads", thread, "run").header("x-hey-surface", "android")
@@ -136,9 +135,9 @@ internal class HeyApi(
         exchange(request("threads", thread, "outbox", query = mapOf("claimed" to "true")).build(), Body.Json).single(),
     ).requiredObject())
 
-    suspend fun enqueueReply(thread: String, reply: QueuedReply, defaults: JsonObject, goal: String?) {
+    suspend fun enqueueReply(thread: String, reply: QueuedReply, defaults: JsonObject) {
         enqueue(thread, JsonObject(mapOf("id" to JsonPrimitive(reply.id), "kind" to JsonPrimitive("follow_up"),
-            "request" to runPayload(reply.text, defaults, goal, reply.attachments))))
+            "request" to runPayload(reply.text, defaults, reply.attachments))))
     }
 
     suspend fun enqueueSteering(thread: String, run: ULong, reply: QueuedReply) {

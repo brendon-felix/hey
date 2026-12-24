@@ -226,7 +226,7 @@ async fn follow_to_end(
             }
         };
         match step {
-            Step::Drawn | Step::Steered { .. } => {}
+            Step::Drawn | Step::Steered { .. } | Step::Goal(_) => {}
             Step::Ask { id, ask } => follow.approve(backend, thread, id, &ask).await,
             Step::Ended(outcome) => break outcome,
         }
@@ -280,6 +280,8 @@ pub enum Step {
         prompt: String,
         queued: Option<String>,
     },
+    /// The conversation's goal was set, or cleared.
+    Goal(Option<String>),
     Ended(Outcome),
 }
 
@@ -458,6 +460,12 @@ impl Follow {
                 self.seen.plan = Some(on);
                 render::notice(if on { "plan mode" } else { "left plan mode" });
             }
+            Event::Client {
+                action: ClientAction::SetGoal { goal },
+            } => {
+                stream.settle();
+                return Step::Goal(goal);
+            }
             Event::Client { action } => self.seen.actions.push(action),
             Event::Compacted {
                 summary,
@@ -539,6 +547,9 @@ impl Follow {
                 render::user_message(&prompt);
                 return Step::Steered { prompt, queued };
             }
+            Some(Ok(Event::Client {
+                action: ClientAction::SetGoal { goal },
+            })) => return Step::Goal(goal),
             Some(Ok(_)) => {}
             Some(Err(_)) | None => return Step::Ended(Outcome::Interrupted),
         }

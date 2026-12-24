@@ -72,14 +72,15 @@ class SharedOutboxTest {
             val client = HeyApi(server.url("/"), "test-token")
             server.enqueue(MockResponse().setResponseCode(204))
             client.enqueueReply("thread", QueuedReply("Next", id = "follow-id"),
-                parseLine("""{"model":"copilot/test","thinking":null}""").requiredObject(), "Goal")
+                parseLine("""{"model":"copilot/test","thinking":null}""").requiredObject())
             val post = server.takeRequest()
             assertEquals("POST", post.method)
             assertEquals("android", post.getHeader("x-hey-surface"))
             val payload = parseLine(post.body.readUtf8()).requiredObject()
             assertEquals("follow-id", payload.text("id"))
             assertEquals("follow_up", payload.text("kind"))
-            assertEquals("Goal", payload["request"].requiredObject().text("goal"))
+            // The host keeps the goal, so a reply never replaces it.
+            assertEquals(false, "goal" in payload["request"].requiredObject())
 
             server.enqueue(MockResponse().setResponseCode(204))
             client.enqueueSteering("thread", ULong.MAX_VALUE, QueuedReply("Steer now", id = "steer-id"))

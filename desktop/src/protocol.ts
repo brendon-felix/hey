@@ -24,15 +24,15 @@ export async function first<T>(path: string): Promise<T> {
 
 export interface Connection { url: string; defaults: { model: string; thinking: string | null } }
 export interface Thread { id: string; title: string; status: string; archived?: boolean; pinned?: boolean; project?: string; origin?: string }
-export type Activity = Record<string, { run?: string; status: string; archived?: boolean }>;
+export type Activity = Record<string, { run?: string; status: string; archived?: boolean; goal?: string }>;
 export interface Model { reference: string; name?: string; thinking: boolean; context_window?: number }
 export interface Attachment { kind: 'file' | 'image' | 'pdf'; path: string; text?: string; media_type?: string; data?: string }
 export interface Draft { text: string; files: Attachment[] }
 export const emptyDraft: Draft = { text: '', files: [] };
 export interface Outbox { paused: boolean; items: { id: string; kind: string; prompt: string; state: string }[]; delivered?: string[] }
 export interface Project { name?: string; paths?: unknown; [key: string]: unknown }
-export interface Request { prompt: string; attachments: Attachment[]; model: string; thinking: string | null; system_prompt: string | null; goal: string | null; task: 'answer' | 'compact'; surface: 'json' }
-export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: { prompt: string; queued?: string } | null; history_start?: number; last_message_at?: number }
+export interface Request { prompt: string; attachments: Attachment[]; model: string; thinking: string | null; system_prompt: string | null; task: 'answer' | 'compact'; surface: 'json' }
+export interface Snapshot { messages: SavedMessage[]; plan?: boolean; goal?: string | null; running?: { prompt: string; queued?: string } | null; history_start?: number; last_message_at?: number }
 export interface SavedMessage { role: string; content: Block[] }
 export interface Block { type: string; text?: string; id?: unknown; call?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string; native?: { item?: { hey_outbox_id?: unknown } } }
 export interface Ask { kind: string; question?: string; choices?: string[]; plan?: string; name?: string; agent?: string; machine?: string; path?: string }

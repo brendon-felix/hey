@@ -133,7 +133,7 @@ function App() {
   const draftsRef = useRef(drafts);
   const [model, setModel] = useState('');
   const [thinking, setThinking] = useState<string | null>(null);
-  const [goals, setGoals] = useState<Record<string, string>>({});
+  const [newGoal, setNewGoal] = useState('');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [newPlan, setNewPlan] = useState(false);
   const [mode, setMode] = useState<AppearanceMode>(() => {
@@ -215,6 +215,7 @@ function App() {
   const outbox = workspace.outbox;
   const running = !!view?.run && !view.run.end || !!selected && ['running', 'asking'].includes(activity[selected]?.status ?? '');
   const currentPlan = selected ? !!view?.snapshot.plan : newPlan;
+  const currentGoal = selected ? view?.snapshot.goal ?? '' : newGoal;
   const signedIn = !!connection;
   const historyStart = view?.snapshot.history_start ?? 0;
   const historyError = pageError?.before === historyStart ? pageError.message : undefined;
@@ -256,7 +257,7 @@ function App() {
         }
       } else config = await invoke<Connection>(command, onPrompt ? { ...args, onPrompt } : args);
       if (connection && connection.url !== config.url) {
-        saveDrafts({}); setGoals({}); scrollPositions.current = {}; queuedFiles.current.clear();
+        saveDrafts({}); setNewGoal(''); scrollPositions.current = {}; queuedFiles.current.clear();
         setSelected(null); setNavigation({ list: [null], index: 0 }); setNewPlan(false); setProjectFilter('');
       }
       store('origin', config.url);
@@ -479,17 +480,18 @@ function App() {
     } finally { pendingFiles.current.delete(read); }
   }
   function request(prompt: string, files = draft.files, task: Request['task'] = 'answer'): Request {
-    return { prompt, attachments: files, model, thinking, system_prompt: systemPrompt.trim() || null, goal: goals[key] || null, task, surface: 'json' };
+    return { prompt, attachments: files, model, thinking, system_prompt: systemPrompt.trim() || null, task, surface: 'json' };
   }
   async function start(prompt: string, args = request(prompt), consume = true) {
     const id = selected ?? newThreadId();
     if (!connection) { setSheet(settingsSheet('connection', 'Connect to hey')); return; }
     if (!selected && newPlan) await api('PUT', threadPath(id, '/plan'), true);
+    if (!selected && newGoal) await api('PUT', threadPath(id, '/goal'), newGoal);
     await api('POST', threadPath(id, '/run'), args, true);
     if (consume) consumeDraft(draft, key);
     if (!selected) {
       setNewPlan(false);
-      if (goals[key]) setGoals(g => ({ ...g, [id]: g[key], [key]: '' }));
+      setNewGoal('');
       select(id, true);
     } else if (currentKey.current === id) { jumpToBottom(); workspace.refresh(); }
     void workspace.reload().catch(() => {});
@@ -591,8 +593,12 @@ function App() {
     if (!running) workspace.refresh();
   }
   function setGoal(initial?: string) {
-    setSheet({ type: 'text', title: 'Conversation goal', initial: initial ?? goals[key], help: 'Leave blank to clear it. A goal is used for subsequent replies and, if running, for the current one.', multiline: true,
-      apply: async value => { if (selected && running) await api('PUT', threadPath(selected, '/goal'), value.trim() || null); setGoals(old => ({ ...old, [key]: value.trim() })); } });
+    setSheet({ type: 'text', title: 'Conversation goal', initial: initial ?? currentGoal, help: 'Leave blank to clear it. A goal is used for subsequent replies and, if running, for the current one, from every client.', multiline: true,
+      apply: async value => {
+        if (!selected) { setNewGoal(value.trim()); return; }
+        await api('PUT', threadPath(selected, '/goal'), value.trim() || null);
+        if (!running) workspace.refresh();
+      } });
   }
   function inspect(tools: ToolPart[], focus: number) {
     setSheet({ type: 'tool', title: toolsTitle(tools), tools, focus });
@@ -711,7 +717,7 @@ function App() {
     if (exitRequest || managerBusy.current) return;
     if (action === 'close' || action === 'quit') {
       const hasLocalWork = managerDirty.current || (sheet !== null && dirtySheet.current === sheet) || (sheet?.type === 'settings' && connectionDirty.current) || savingEdit.current
-        || !!systemPrompt.trim() || !!goals[newDraft]
+        || !!systemPrompt.trim() || !!newGoal
         || Object.values(draftsRef.current).some(draft => draft.text.length || draft.files.length)
         || [...pendingFiles.current].some(read => read.connection === connectionRef.current);
       if (hasLocalWork) {
@@ -893,7 +899,7 @@ function App() {
       <IconButton label="Attach files" onClick={() => { fileMention.current = null; fileInput.current?.click(); }}><Plus /></IconButton>
       <button className="model-button" onClick={() => setSheet({ type: 'model', title: 'Choose a model' })} title="Choose model"><span>{model || 'Model'}</span><SlidersHorizontal size={13} /></button>
       {currentPlan && <button className="mode-badge" onClick={() => void attempt(() => togglePlan(false))}>Plan mode</button>}
-      {goals[key] && <button className="mode-badge" onClick={() => setGoal()} title={goals[key]}>Goal</button>}
+      {currentGoal && <button className="mode-badge" onClick={() => setGoal()} title={currentGoal}>Goal</button>}
       <span className="composer-spacer" />
       {view?.run?.tokens && <small className="context-count" title="Context tokens">{new Intl.NumberFormat(undefined, { notation: 'compact' }).format(view.run.tokens)} tokens</small>}
       {vimEnabled && <VimModeBadge mode={composerMode} />}

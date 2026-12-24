@@ -519,7 +519,8 @@ enabled = false                    # keep nothing; /undo says it is off
 
 ### Goals
 
-`/goal all tests pass` sets a condition each answer works toward. In the terminal, you can set,
+`/goal all tests pass` sets a condition each answer works toward. The host keeps it with the
+conversation, so every client shows and uses the same goal, and it outlasts restarts. You can set,
 replace or clear a goal while the agent is replying; the change applies when that reply is judged.
 After an answer, a model reads its latest reply and judges whether the condition is met; if not,
 the agent is sent back to work with the judge's reason, up to `max_rounds` times for one message.

@@ -331,12 +331,14 @@ impl Backend {
         }
     }
 
-    /// Updates the goal the current answer is judged against; false when
-    /// the thread is not answering.
-    pub async fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> Result<bool> {
+    /// Sets the thread's goal, which the host keeps, or clears it.
+    pub async fn set_goal(&self, id: &SessionId, goal: Option<String>) -> Result<()> {
         match self {
-            Backend::Local(host) => Ok(host.set_running_goal(id, goal)),
-            Backend::Connected(client, _) => client.set_running_goal(id, goal).await,
+            Backend::Local(host) => {
+                host.set_goal(id, goal);
+                Ok(())
+            }
+            Backend::Connected(client, _) => client.set_goal(id, goal).await,
         }
     }
 

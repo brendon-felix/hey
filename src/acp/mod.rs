@@ -45,10 +45,9 @@ struct Session {
     /// to the model with the first prompt.
     roots: Vec<PathBuf>,
     told: bool,
-    /// What `/model`, `/think`, `/goal` and `/plan` set for this session.
+    /// What `/model`, `/think` and `/plan` set for this session.
     model: String,
     thinking: Option<Thinking>,
-    goal: Option<String>,
     plan: bool,
 }
 
@@ -120,7 +119,6 @@ pub async fn serve(
                     told: false,
                     model: on_new.model.clone(),
                     thinking: on_new.thinking,
-                    goal: None,
                     plan: false,
                 };
                 on_new.sessions.lock().unwrap().insert(id.clone(), session);
@@ -167,7 +165,6 @@ pub async fn serve(
                         told: true,
                         model: on_load.model.clone(),
                         thinking: on_load.thinking,
-                        goal: None,
                         plan: false,
                     },
                 );
@@ -363,7 +360,6 @@ async fn prompt(
                 let mut run = turn::request(text.clone(), options);
                 run.attachments.extend(attachments);
                 run.prompt = text;
-                run.goal = known.goal.clone();
                 run
             }
         };

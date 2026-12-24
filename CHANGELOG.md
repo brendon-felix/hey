@@ -9,6 +9,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Fix `tool_search` finding nothing when `server` is empty.
 - Keep syntax colors in file changes, marking added and removed lines with colored signs and a background tint. Show them side by side with `[display] diff_layout = "split"`, or in Hey Desktop under Settings → Appearance.
 - Keep the outline responsive with long responses open: as an answer streams, only its new lines are highlighted and wrapped, and only rows that changed are redrawn.
+- Keep each conversation's goal on the host: the terminal, Hey Desktop, Android and ACP show and use the same one, wherever it was set, and it outlasts restarts. A new or resumed conversation no longer inherits the goal of the one shown before.
 - Show Hey Desktop focus rings only during keyboard navigation. The composer's ring clears on typing or Vim motions, and the conversation pane and Settings headings no longer have one.
 - Show each queued or steering message exactly once in every client: it stays in the queue until the conversation shows it, and leaves the queue in the same update.
 - Make Hey Desktop tool details compact and readable: adjacent calls of a kind open together, inputs sit with their output, and running calls stream live. Match parallel results to the call they answer.

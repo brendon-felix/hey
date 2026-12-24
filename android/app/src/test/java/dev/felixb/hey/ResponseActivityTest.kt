@@ -67,6 +67,17 @@ class ResponseActivityTest {
     }
 
     @Test
+    fun theGoalFollowsTheServer() {
+        val base = Transcript.snapshot(line("""{"messages":[],"running":{"prompt":"Go"},"goal":"all tests pass"}"""))
+            .event(line("""{"event":"began","at":0,"run":99}"""))
+        assertEquals("all tests pass", base.goal)
+        val changed = base.event(line("""{"event":"client","at":1,"action":{"action":"set_goal","goal":"lint is clean"}}"""))
+        assertEquals("lint is clean", changed.goal)
+        assertEquals("lint is clean", changed.event(line("""{"event":"client","at":2,"action":{"action":"clear"}}""")).goal)
+        assertEquals(null, changed.event(line("""{"event":"client","at":2,"action":{"action":"set_goal","goal":null}}""")).goal)
+    }
+
+    @Test
     fun keepsVisibleToolOutcomesAndTextBetweenIndependentSummaries() {
         val raw = listOf(
             ReplySection.Call.read("read", "read1", null),

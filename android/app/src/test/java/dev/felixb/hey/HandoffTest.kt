@@ -205,7 +205,7 @@ class HandoffTest {
             assertEquals(pdf, parseLine(start.body.readUtf8()).requiredObject()["attachments"].array().single())
 
             server.enqueue(MockResponse().setResponseCode(204).setHeader("x-hey-protocol", "2"))
-            client.enqueueReply("existing", QueuedReply("Read this PDF", files, id = "item"), model, null)
+            client.enqueueReply("existing", QueuedReply("Read this PDF", files, id = "item"), model)
             val queued = server.takeRequest()
             assertEquals("/v1/threads/existing/outbox", queued.path)
             val request = parseLine(queued.body.readUtf8()).requiredObject()["request"] as JsonObject

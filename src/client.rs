@@ -536,13 +536,19 @@ impl Client {
             .await
     }
 
-    pub async fn set_running_goal(&self, id: &SessionId, goal: Option<String>) -> Result<bool> {
+    pub async fn set_goal(&self, id: &SessionId, goal: Option<String>) -> Result<()> {
         let path = format!("v1/threads/{}/goal", id.as_str());
-        self.done(
-            self.http.put(self.url(&path)?).json(&goal),
-            StatusCode::CONFLICT,
-        )
-        .await
+        let kept = self
+            .done(
+                self.http.put(self.url(&path)?).json(&goal),
+                StatusCode::CONFLICT,
+            )
+            .await?;
+        anyhow::ensure!(
+            kept,
+            "this host keeps a goal only while it answers; update hey there"
+        );
+        Ok(())
     }
 
     pub async fn outbox(&self, id: &SessionId) -> Result<Option<crate::host::outbox::View>> {

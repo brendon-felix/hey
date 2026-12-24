@@ -186,7 +186,8 @@ pub enum ClientAction {
         #[serde(default)]
         save: bool,
     },
-    /// The goal the answers work toward (`/goal`); none clears it.
+    /// The conversation's goal changed (`/goal`); none cleared it. The host
+    /// keeps it, and every client following the run shows it at once.
     SetGoal { goal: Option<String> },
     /// Clear the screen (`/clear`).
     Clear,
@@ -382,7 +383,7 @@ pub enum LatestEdit {
 }
 
 /// What a thread is doing, as the activity stream tells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     /// Its latest run since the host started; a client that sees this
     /// change knows a run happened, however briefly.
@@ -390,6 +391,10 @@ pub struct Activity {
     pub status: ThreadStatus,
     #[serde(default)]
     pub archived: bool,
+    /// Its goal, for clients to see a change while nothing runs. Left out
+    /// for a thread the host has not loaded; its snapshot is what counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
 }
 
 /// The threads that ran since the host started or have something new.
@@ -440,7 +445,8 @@ pub struct RunRequest {
     pub client: Option<ClientInfo>,
     #[serde(default)]
     pub task: Task,
-    /// The condition `/goal` set, which the answer is judged against.
+    /// Replaces the conversation's goal, as clients that kept it themselves
+    /// did. Without one, or with a null, the goal the host keeps stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     /// How this turn was submitted; absent on clients that do not report it.
@@ -650,6 +656,9 @@ pub struct Snapshot {
     /// Whether the thread is in plan mode.
     #[serde(default)]
     pub plan: bool,
+    /// The condition `/goal` set, which each answer works toward.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
     #[serde(default)]
     pub origin: ThreadOrigin,
     /// When the last saved message was made, in Unix milliseconds. While a
@@ -800,6 +809,7 @@ mod tests {
             messages,
             running,
             plan: false,
+            goal: None,
             origin: ThreadOrigin::User,
             last_message_at: None,
         };

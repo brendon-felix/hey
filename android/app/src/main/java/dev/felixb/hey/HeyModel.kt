@@ -55,7 +55,6 @@ internal data class HeyState(
     val legacyQueue: Boolean = false,
     val queueProblem: String? = null,
     val steering: Map<String, List<PendingSteer>> = emptyMap(),
-    val goals: Map<String, String> = emptyMap(),
     val commandFeedback: String? = null,
     val latestRevision: Long = 0,
     val sentRevision: Long = 0,
@@ -238,7 +237,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 field == "archived" && value == JsonPrimitive(true))) select(null)
         if (field == "delete") mutable.update { state ->
             state.copy(drafts = state.drafts - thread.id, attachments = state.attachments - thread.id,
-                outboxes = state.outboxes - thread.id, goals = state.goals - thread.id)
+                outboxes = state.outboxes - thread.id)
         }
         refreshThreads()
     }
@@ -260,7 +259,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                         if (!foreground && !first && mutable.value.notificationsEnabled) {
                             for ((id, activity) in next) activityAlert(old[id], activity)?.let { notifications.post(id, it) }
                         }
-                        if (first || selected?.let { old[it]?.run != next[it]?.run } == true) {
+                        if (first || selected?.let { old[it]?.run != next[it]?.run || old[it]?.goal != next[it]?.goal } == true) {
                             activityRevision.update { it + 1 }
                         }
                         if (foreground && (first || old.keys != next.keys || next.any { (id, value) ->
@@ -481,9 +480,10 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 sendJob = viewModelScope.launch {
                     try {
                         if (isGoal) {
-                            if (live != null) client.goal(thread, condition)
-                            mutable.update { state -> state.copy(goals = if (condition == null) state.goals - thread
-                                else state.goals + (thread to condition)) }
+                            client.goal(thread, condition)
+                            mutable.update { state ->
+                                if (state.selected?.id == thread) state.copy(transcript = state.transcript?.copy(goal = condition)) else state
+                            }
                             feedback(if (condition == null) "Goal cleared." else "Goal: $condition", clear = true)
                         } else {
                             client.compact(thread, input.argument)
@@ -578,7 +578,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 pauseQueue(thread, true)
                 this.stop(thread)
                 if (defaults != null) {
-                    enqueueReply(thread, QueuedReply(draft.toPrompt(), attachments), defaults, now.goals[thread])
+                    enqueueReply(thread, QueuedReply(draft.toPrompt(), attachments), defaults)
                     listQueued(this, thread)
                     clearQueuedDraft(thread, raw, attachments)
                     pauseQueue(thread, false)
@@ -616,7 +616,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             val attachments = now.attachments[thread].orEmpty()
             val reply = QueuedReply(draft.toPrompt(), attachments)
             changeSharedQueue(thread, "Queueing wasn’t confirmed. Check the queue before retrying.") {
-                enqueueReply(thread, reply, defaults(), now.goals[thread])
+                enqueueReply(thread, reply, defaults())
                 listQueued(this, thread)
                 clearQueuedDraft(thread, draft, attachments)
             }
@@ -868,7 +868,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 posting = true
                 val prompt = draft.trim().let { if (it.startsWith("//")) it.drop(1) else it }
                 val attachments = queued?.attachments ?: now.attachments[thread].orEmpty()
-                val run = client.start(thread, prompt, defaults, now.goals[thread], attachments)
+                val run = client.start(thread, prompt, defaults, attachments)
                 rememberLiveAttachments(thread, run, attachments)
                 if (queued == null && mutable.value.selected?.id == thread) {
                     mutable.update { it.copy(sentRevision = it.sentRevision + 1) }

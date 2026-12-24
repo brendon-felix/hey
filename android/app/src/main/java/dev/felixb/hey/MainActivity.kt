@@ -210,7 +210,9 @@ private fun HeyApp(model: HeyModel) {
                         else TopAppBarDefaults.topAppBarColors(),
                     expandedHeight = if (showThread) controlHeight else TopAppBarDefaults.TopAppBarExpandedHeight,
                     title = {
-                        if (showThread && state.transcript?.planning == true) Text("Plan mode", style = MaterialTheme.typography.labelSmall,
+                        val modes = listOfNotNull("Plan mode".takeIf { state.transcript?.planning == true },
+                            "Goal".takeIf { state.transcript?.goal != null })
+                        if (showThread && modes.isNotEmpty()) Text(modes.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary)
                     },
                     navigationIcon = {

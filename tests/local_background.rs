@@ -279,6 +279,39 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
             seen.load(Ordering::SeqCst),
             "the provider did not see the submitter's working directory and project"
         );
+
+        // The host keeps a goal set while nothing runs, and shows it to
+        // whoever opens the conversation.
+        let thread_url = format!("http://localhost/v1/threads/{id}");
+        let snapshot = async || -> Value {
+            let opened = http.get(&thread_url).send().await.unwrap();
+            let text = opened.error_for_status().unwrap().text().await.unwrap();
+            serde_json::from_str(text.lines().next().unwrap()).unwrap()
+        };
+        let set_goal = async |goal: Value| {
+            let set = http.put(format!("{thread_url}/goal")).json(&goal);
+            set.send().await.unwrap().error_for_status().unwrap();
+        };
+        set_goal(json!("the check is done")).await;
+        assert_eq!(snapshot().await["goal"], "the check is done");
+        // A client that kept goals itself sends null when it has none.
+        finish.notify_one();
+        let events = http
+            .post(format!("{thread_url}/run"))
+            .json(&json!({"prompt": "again", "model": "ollama/test", "goal": null}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(events.contains("judging the goal"), "{events}");
+        assert_eq!(snapshot().await["goal"], "the check is done");
+        set_goal(Value::Null).await;
+        assert!(snapshot().await["goal"].is_null());
+
         http.delete(format!("http://localhost/v1/projects/{repo}"))
             .send()
             .await

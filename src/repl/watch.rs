@@ -33,6 +33,8 @@ struct State {
     /// Whether this terminal follows a run of it already, which needs no
     /// waking for.
     following: bool,
+    /// Whether the thread's goal may have changed since last looked at.
+    goal_moved: bool,
     /// The line editor's break signal.
     wake: Arc<AtomicBool>,
     repaint: Option<RepaintSignal>,
@@ -46,6 +48,7 @@ impl Watch {
             activities: Activities::new(),
             current,
             following: false,
+            goal_moved: false,
             wake,
             repaint: None,
             listener: None,
@@ -80,7 +83,13 @@ impl Watch {
 
     /// What `thread` last did on the host, as the host last said.
     pub fn activity(&self, thread: &SessionId) -> Option<Activity> {
-        self.lock().activities.get(thread).copied()
+        self.lock().activities.get(thread).cloned()
+    }
+
+    /// Whether this terminal's thread may have another goal since the last
+    /// call.
+    pub fn take_goal_moved(&self) -> bool {
+        std::mem::take(&mut self.lock().goal_moved)
     }
 
     /// Forgets a wake-up the editor has not taken, before looking at what
@@ -106,19 +115,20 @@ impl Watch {
 
     /// Wakes the editor when this terminal's thread has a run it has not
     /// heard of, however short: one that came and went between two updates
-    /// still leaves its id.
+    /// still leaves its id. So does a goal another client set.
     fn update(&self, activities: Activities) {
         let mut state = self.lock();
-        let was = state
-            .activities
-            .get(&state.current)
-            .and_then(|activity| activity.run);
-        let now = activities
-            .get(&state.current)
-            .and_then(|activity| activity.run);
-        if now.is_some() && now != was && !state.following {
+        let was = state.activities.get(&state.current);
+        let now = activities.get(&state.current);
+        let run = now.and_then(|activity| activity.run);
+        let new_run = run.is_some() && run != was.and_then(|activity| activity.run);
+        let new_goal = now.is_some_and(|now| now.goal != was.and_then(|was| was.goal.clone()));
+        // One cleared while the host was out of reach shows no change here.
+        let heard_again = now.is_some() && was.is_none();
+        if (new_run || new_goal) && !state.following {
             state.wake.store(true, Ordering::Relaxed);
         }
+        state.goal_moved |= new_goal || heard_again;
         state.activities = activities;
         if let Some(repaint) = &state.repaint {
             repaint.request_repaint();
@@ -161,6 +171,7 @@ mod tests {
             run: run.map(crate::protocol::RunId),
             status,
             archived: false,
+            goal: None,
         };
 
         watch.update([(id("other"), activity(Some(1), ThreadStatus::Running))].into());
@@ -192,5 +203,33 @@ mod tests {
             wake.load(Ordering::Relaxed),
             "a run that started and ended unseen by the watch"
         );
+    }
+
+    #[test]
+    fn wakes_the_editor_when_another_client_changes_the_goal() {
+        let wake = Arc::new(AtomicBool::new(false));
+        let watch = Watch::new(id("mine"), wake.clone());
+        let with_goal = |goal: Option<&str>| {
+            let activity = Activity {
+                run: None,
+                status: ThreadStatus::Idle,
+                archived: false,
+                goal: goal.map(str::to_owned),
+            };
+            Activities::from([(id("mine"), activity)])
+        };
+        for goal in [Some("all tests pass"), None] {
+            watch.update(with_goal(goal));
+            assert!(wake.load(Ordering::Relaxed) && watch.take_goal_moved());
+            watch.rest();
+            watch.update(with_goal(goal));
+            assert!(!wake.load(Ordering::Relaxed) && !watch.take_goal_moved());
+        }
+
+        // Losing the host tells nothing; hearing from it again is a reason to look.
+        watch.update(Activities::new());
+        assert!(!watch.take_goal_moved());
+        watch.update(with_goal(None));
+        assert!(!wake.load(Ordering::Relaxed) && watch.take_goal_moved());
     }
 }

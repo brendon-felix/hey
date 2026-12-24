@@ -93,7 +93,7 @@ struct Session {
     returned: Vec<String>,
     /// Whether the thread is in plan mode, as last heard from the host.
     plan: bool,
-    /// The condition `/goal` set, which each answer works toward.
+    /// The thread's goal, as last heard from the host, which keeps it.
     goal: Option<String>,
     config_path: Option<PathBuf>,
     /// What the agent asked this terminal to do once its answer ended.
@@ -358,6 +358,15 @@ impl Session {
                 Some(id) => self.outbox.printed([id]),
                 None => self.outbox.steered(&prompt),
             },
+            Step::Goal(goal) => {
+                if goal != self.goal {
+                    render::notice(&match &goal {
+                        Some(goal) => format!("goal: {goal}"),
+                        None => "goal cleared".to_owned(),
+                    });
+                    self.note_goal(goal);
+                }
+            }
             Step::Ask { id, ask } => {
                 self.asking = Some((id, ask));
                 screen::wake_when_printed(wake.clone());
@@ -480,8 +489,7 @@ impl Session {
     }
 
     async fn queue_follow_up(&mut self, message: String) {
-        let mut request = turn::request(message.clone(), self.options.clone());
-        request.goal = self.goal.clone();
+        let request = turn::request(message.clone(), self.options.clone());
         if !self
             .queue_on_host(
                 message.clone(),
@@ -540,8 +548,7 @@ impl Session {
 
     /// Starts answering `prompt`, to follow while the next is typed.
     async fn send(&mut self, prompt: String) {
-        let mut request = turn::request(prompt, self.options.clone());
-        request.goal = self.goal.clone();
+        let request = turn::request(prompt, self.options.clone());
         if let Err(error) = self.start(request).await {
             render::error(&format!("{error:#}"));
             screen::line("");
@@ -933,21 +940,19 @@ impl Session {
     }
 
     /// Shows a run of this thread this terminal has not, such as one
-    /// started in another terminal or on another machine.
+    /// started in another terminal or on another machine, or a goal set there.
     async fn catch_up(&mut self) {
         self.watch.rest();
-        let Some(run) = self
-            .watch
-            .activity(&self.thread)
-            .and_then(|activity| activity.run)
-        else {
+        let recheck = self.watch.take_goal_moved();
+        let Some(activity) = self.watch.activity(&self.thread) else {
             return;
         };
-        if self.shown == Some(run) {
+        let new_run = activity.run.filter(|run| self.shown != Some(*run));
+        if new_run.is_none() && !(recheck && activity.goal != self.goal) {
             return;
         }
         // Once per run, even when showing it fails, rather than retried.
-        self.shown = Some(run);
+        self.shown = new_run.or(self.shown);
         self.sync(false).await;
     }
 
@@ -963,9 +968,11 @@ impl Session {
             messages,
             running,
             plan,
+            goal,
             ..
         } = opened.snapshot;
         self.note_plan(plan);
+        self.note_goal(goal);
         let new = match self.displayed {
             // Opening a long thread prints only its latest turns; `/view`
             // goes further back.
@@ -1026,6 +1033,8 @@ impl Session {
         self.displayed = 0;
         self.outbox.forget_shared();
         self.thread = thread;
+        // Each conversation has its own.
+        self.goal = None;
         self.show_status(None, None);
     }
 
@@ -1146,7 +1155,7 @@ impl Session {
             ClientAction::SetModel { model, save } => self.use_model(&model, save).await?,
             ClientAction::SetThinking { thinking, save } => self.use_thinking(thinking, save),
             ClientAction::SetTheme { theme, save } => self.use_theme(&theme, save, editor)?,
-            ClientAction::SetGoal { goal } => self.set_goal(goal),
+            ClientAction::SetGoal { goal } => self.note_goal(goal),
             ClientAction::OpenMarkdown => self.write_markdown(None).await?,
             ClientAction::Clear => editor.clear_screen(),
             ClientAction::Exit => {}
@@ -1295,7 +1304,10 @@ impl Session {
         let copy = self.backend.fork(&self.thread).await?;
         // The copy holds what is on screen, so nothing of it is printed again.
         let displayed = self.displayed;
+        // It has the goal of this one too.
+        let goal = self.goal.take();
         self.set_thread(copy);
+        self.note_goal(goal);
         self.displayed = displayed;
         self.indexed = None;
         println!(
@@ -1536,32 +1548,30 @@ impl Session {
         Ok(())
     }
 
-    /// Updates the goal for later messages and for the answer in progress.
+    /// Sets or clears the thread's goal on the host, for the answer in
+    /// progress and later ones, whichever client asks for them.
     async fn change_goal(&mut self, condition: Option<String>) -> Result<()> {
-        self.set_goal(condition.clone());
-        if self.current.is_some() {
-            self.backend
-                .set_running_goal(&self.thread, condition)
-                .await
-                .context("could not update the goal for the current answer")?;
-        }
-        Ok(())
-    }
-
-    /// Records the goal for later messages. A goal set by the agent has
-    /// already been applied to its run.
-    fn set_goal(&mut self, condition: Option<String>) {
+        self.backend
+            .set_goal(&self.thread, condition.clone())
+            .await
+            .context("could not update the goal")?;
         match &condition {
             Some(condition) => println!("{} {}", "Goal:".bold(), palette().name.paint(condition)),
             None if self.goal.is_some() => println!("{}", "Goal cleared.".bold()),
             None => println!("{}", "No goal set; /goal <condition> sets one.".bold()),
         }
         println!();
+        self.note_goal(condition);
+        Ok(())
+    }
+
+    /// The host says this is the thread's goal.
+    fn note_goal(&mut self, goal: Option<String>) {
         self.status
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .goal = condition.clone();
-        self.goal = condition;
+            .goal = goal.clone();
+        self.goal = goal;
     }
 
     async fn switch_model(&mut self, reference: Option<String>) -> Result<()> {
@@ -2070,7 +2080,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn goal_command_updates_the_current_answer_without_sending_another_message() {
+    async fn goal_command_sets_the_goal_on_the_host_whether_or_not_it_answers() {
         let thread = SessionId::new();
         let received = Arc::new(Mutex::new(Vec::new()));
         let goal = {
@@ -2117,16 +2127,16 @@ mod tests {
             draft: None,
         })
         .await;
-        session.follow(Follow::new(
-            futures::stream::pending().boxed(),
-            &style,
-            true,
-        ));
         session
             .execute(Command::Goal(Some("all tests pass".into())), &mut editor)
             .await
             .unwrap();
         assert_eq!(session.goal.as_deref(), Some("all tests pass"));
+        session.follow(Follow::new(
+            futures::stream::pending().boxed(),
+            &style,
+            true,
+        ));
         session
             .execute(Command::Goal(None), &mut editor)
             .await

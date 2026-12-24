@@ -7,7 +7,8 @@ test.beforeEach(async ({ page }, testInfo) => {
     type Listener = (data: { index: number; message: unknown } | { event: string; id: number; payload: string }) => void;
     const windowActions: string[] = [];
     const notifications: string[] = [];
-    let activity = { alpha: { run: runId, status: 'running' } };
+    let activity: Record<string, { run?: string; status: string; goal?: string }> = { alpha: { run: runId, status: 'running' } };
+    const goals: Record<string, string | null> = {};
     let emitActivity = (_message: typeof activity) => {};
     let disconnectActivity = () => {};
     let activitySubscriptions = 0;
@@ -16,6 +17,12 @@ test.beforeEach(async ({ page }, testInfo) => {
     Object.defineProperty(window, 'heyActivity', { value: (status: string, reconnect = false) => {
       activity = { alpha: { run: runId, status } };
       if (reconnect) disconnectActivity(); else emitActivity(activity);
+    } });
+    // Another client sets the goal while nothing runs.
+    Object.defineProperty(window, 'heySetGoal', { value: (id: string, goal: string | null) => {
+      goals[id] = goal;
+      activity = { ...activity, [id]: { status: 'idle', ...goal ? { goal } : {} } };
+      emitActivity(activity);
     } });
     const desktopEvent = 'hey-desktop-action';
     let desktopListener: number | undefined;
@@ -120,7 +127,7 @@ test.beforeEach(async ({ page }, testInfo) => {
           const end = before === null ? history.length : Number(before);
           const limit = Number(url.searchParams.get('history_limit') ?? history.length);
           const start = Math.max(0, end - Math.min(100, limit));
-          const snapshot = { messages: history.slice(start, end), history_start: start, plan: false, running: id === 'alpha' && alphaRunning ? { prompt: 'Current run' } : null };
+          const snapshot = { messages: history.slice(start, end), history_start: start, plan: false, goal: goals[id], running: id === 'alpha' && alphaRunning ? { prompt: 'Current run' } : null };
           if (id === 'long') historyQueries.push(url.search);
           if (before !== null) {
             if (failPage) { failPage = false; return Promise.reject('History page unavailable'); }
@@ -165,6 +172,7 @@ test.beforeEach(async ({ page }, testInfo) => {
           queue.push({ id: body.id, kind: body.kind, state: 'pending', prompt: body.message?.prompt ?? body.request?.prompt }); return Promise.resolve(null);
         }
         if (path.includes('/outbox/') && method === 'DELETE') { const i = queue.findIndex(q => q.id === path.split('/').at(-1)); if (i >= 0) queue.splice(i, 1); return Promise.resolve(null); }
+        if (path.endsWith('/goal')) { goals[path.split('/')[3]] = body; return Promise.resolve(null); }
         if (path.endsWith('/run') && method === 'DELETE') { alphaRunning = false; endAlpha(); return Promise.resolve(null); }
         if (path.endsWith('/run') && method === 'POST') {
           const id = path.split('/')[3];
@@ -1092,6 +1100,24 @@ test('Vim mode badges share existing controls without a permanent editor panel',
   await expect(goal.locator('.cm-vim-panel')).toHaveCount(0);
   await goal.getByRole('textbox', { name: 'Conversation goal' }).press('i');
   await expect(goalBadge).toHaveText('Insert');
+});
+
+test('the goal badge follows the host, whichever client sets the goal', async ({ page }) => {
+  const badge = page.locator('.composer').getByRole('button', { name: 'Goal', exact: true });
+  const setElsewhere = (id: string, goal: string | null) => page.evaluate(({ id, goal }) => (window as any).heySetGoal(id, goal), { id, goal });
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+  await expect(page.getByText('Beta prompt')).toBeVisible();
+  await expect(badge).toHaveCount(0);
+  await setElsewhere('beta', 'all tests pass');
+  await expect(badge).toHaveAttribute('title', 'all tests pass');
+  await setElsewhere('beta', null);
+  await expect(badge).toHaveCount(0);
+
+  // A running conversation hears of it from the run it follows.
+  await page.getByRole('button', { name: /Alpha project/ }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  await page.evaluate(() => (window as any).heyAlphaEvent({ event: 'client', action: { action: 'set_goal', goal: 'lint is clean' } }));
+  await expect(badge).toHaveAttribute('title', 'lint is clean');
 });
 
 test('Vim starts in Insert mode when returning to a new conversation', async ({ page }) => {

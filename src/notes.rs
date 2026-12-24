@@ -3,8 +3,8 @@
 /* -------------------------------------------------------------------------- */
 
 //! What a conversation keeps on the host besides its messages: whether it
-//! is in plan mode, and the agent's todo list. Saved beside the
-//! conversations, so both outlast the host.
+//! is in plan mode, its goal, and the agent's todo list. Saved beside the
+//! conversations, so they outlast the host.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -71,6 +71,8 @@ struct Saved {
     #[serde(default)]
     todos: Vec<Todo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     subagent_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subagent_thinking: Option<Thinking>,
@@ -90,6 +92,8 @@ pub struct Notes {
     file: Option<PathBuf>,
     permissions: Arc<Permissions>,
     todos: Mutex<Vec<Todo>>,
+    /// The condition `/goal` set, which each answer works toward.
+    goal: Mutex<Option<String>>,
     crew: Mutex<Crew>,
 }
 
@@ -107,6 +111,7 @@ impl Notes {
             file,
             permissions,
             todos: Mutex::new(saved.todos),
+            goal: Mutex::new(saved.goal),
             crew: Mutex::new(Crew {
                 model: saved.subagent_model,
                 thinking: saved.subagent_thinking,
@@ -145,6 +150,18 @@ impl Notes {
         self.save();
     }
 
+    pub fn goal(&self) -> Option<String> {
+        self.goal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_goal(&self, goal: Option<String>) {
+        *self.goal.lock().unwrap_or_else(PoisonError::into_inner) = goal;
+        self.save();
+    }
+
     pub fn todos(&self) -> Vec<Todo> {
         self.lock().clone()
     }
@@ -162,6 +179,7 @@ impl Notes {
         let saved = Saved {
             plan: self.planning(),
             todos: self.todos(),
+            goal: self.goal(),
             subagent_model: crew.model,
             subagent_thinking: crew.thinking,
         };
@@ -196,6 +214,7 @@ mod tests {
         let notes = Notes::load(Some(file.clone()), Arc::default());
         notes.set_planning(true);
         notes.set_todos(todos.clone());
+        notes.set_goal(Some("all tests pass".into()));
         let crew = Crew {
             model: Some("openai/mini".into()),
             thinking: Some(Thinking::Low),
@@ -208,6 +227,9 @@ mod tests {
         assert!(permissions.planning(), "plan mode reaches the permissions");
         assert_eq!(again.todos(), todos);
         assert_eq!(again.crew(), crew);
+        assert_eq!(again.goal().as_deref(), Some("all tests pass"));
+        again.set_goal(None);
+        assert_eq!(Notes::load(Some(file.clone()), permissions).goal(), None);
         assert_eq!(
             todo_section(&todos).as_deref(),
             Some("## Todo list\n- [~] write tests")
