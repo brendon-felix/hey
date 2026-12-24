@@ -109,8 +109,14 @@ read-only by default; older runners can still read but cannot receive commands.
 This runs `/bin/sh -c` on Unix or the built-in Windows PowerShell on Windows, without stdin
 or shell profiles, starting in the configured root. It returns an exit status and bounded output
 (up to 32 KiB including status). On Windows, use PowerShell syntax, e.g. `hostname; Get-Location`. The timeout defaults to 30 seconds
-and accepts 1–120 seconds. Jobs are not queued or replayed. A lost response does not imply the
+and accepts 1–120 seconds. A runner does one job at a time; another waits up to 60 seconds for its
+turn, then fails without running. Jobs are never replayed. A lost response does not imply the
 command didn't run. This is not an interactive login or persistent background-process manager.
+
+Commands get the runner account's basic environment, not the runner process's own. On Unix that is
+`HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, and a `PATH` of the system and Homebrew directories
+followed by `~/.local/bin` and `~/.cargo/bin`. On Windows it is the standard profile, program, and
+temporary directory variables and the account's `PATH`. Other variables, such as API keys, are withheld.
 
 **The root is a working directory, not a sandbox.** Commands can read and write anything the
 runner account can access and can use its network. A timeout is not a security boundary: on Unix,

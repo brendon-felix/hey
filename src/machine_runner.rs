@@ -25,6 +25,10 @@ use tokio::{sync::oneshot, time::timeout};
 
 const MAX_READ: usize = 32 * 1024;
 const JOB_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a job waits for the runner to poll.
+const AVAILABLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a job waits for the ones before it.
+const TURN_TIMEOUT: Duration = Duration::from_secs(60);
 const EXEC_HEADER: &str = "x-hey-runner-exec";
 const MAX_COMMAND: usize = 8192;
 const MAX_EXEC_SECONDS: u64 = 120;
@@ -66,6 +70,8 @@ struct Runner {
     allow_exec: bool,
     token_file: PathBuf,
     token_digest: [u8; 32],
+    /// Held by the job being run; others wait here in order.
+    turn: tokio::sync::Mutex<()>,
     slot: Mutex<Slot>,
     ready: tokio::sync::Notify,
 }
@@ -110,6 +116,7 @@ pub fn configure(path: &Path, conversation_token: &str) -> Result<()> {
                 allow_exec: entry.allow_exec,
                 token_file: entry.token_file,
                 token_digest,
+                turn: tokio::sync::Mutex::default(),
                 slot: Mutex::default(),
                 ready: tokio::sync::Notify::new(),
             },
@@ -316,8 +323,11 @@ async fn dispatch_job(
     getrandom::fill(&mut random)
         .map_err(|_| anyhow::anyhow!("could not generate runner job ID"))?;
     let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let _turn = timeout(TURN_TIMEOUT, runner.turn.lock())
+        .await
+        .context("runner is busy with another job; this one did not run")?;
     let (tx, rx) = oneshot::channel();
-    timeout(Duration::from_secs(2), async {
+    timeout(AVAILABLE_TIMEOUT, async {
         loop {
             let ready = runner.ready.notified();
             {

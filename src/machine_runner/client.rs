@@ -44,7 +44,9 @@ const JOB_LIMIT: usize = 16 * 1024;
 // A command byte can require up to six bytes when escaped in JSON.
 const EXEC_JOB_LIMIT: usize = MAX_COMMAND * 6 + 1024;
 const IDLE_PAUSE: Duration = Duration::from_millis(250);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+// Keep this below the broker's AVAILABLE_TIMEOUT, so a runner whose network
+// has recovered is back before the broker gives up on it.
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 const OPEN_DIR: libc::c_int = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 #[cfg(unix)]

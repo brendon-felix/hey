@@ -62,7 +62,6 @@ pub(super) fn run(
     let windows = system_path(GetSystemWindowsDirectoryW)?;
     let ps_home = system.join(r"WindowsPowerShell\v1.0");
     let shell = wide_nul(ps_home.join("powershell.exe").as_os_str())?;
-    // Do not pass through the runner's credentials, PATH, or other environment.
     let env = environment(&system, &windows, &ps_home)?;
     let mut args = command_line(command)?;
     let (reader, writer) = output_pipe()?;
@@ -108,26 +107,63 @@ fn system_path(
     }
 }
 
+/// Account and system variables that ordinary tools need. Everything else in
+/// the runner's environment, such as credentials, is withheld.
+const PASSED: [&str; 24] = [
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "COMPUTERNAME",
+    "ComSpec",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "PUBLIC",
+    "SystemDrive",
+    "TEMP",
+    "TMP",
+    "USERDOMAIN",
+    "USERNAME",
+    "USERPROFILE",
+];
+
 fn environment(system: &Path, windows: &Path, ps_home: &Path) -> Result<Vec<u16>, &'static str> {
-    let mut path = OsString::from("PATH=");
-    path.push(system);
+    // System directories come first so user entries can't shadow their tools.
+    let mut path = system.as_os_str().to_owned();
     path.push(";");
     path.push(ps_home);
-    let mut system_root = OsString::from("SystemRoot=");
-    system_root.push(windows);
-    let mut windir = OsString::from("WINDIR=");
-    windir.push(windows);
-    let mut modules = OsString::from("PSModulePath=");
-    modules.push(ps_home.join("Modules"));
+    if let Some(inherited) = std::env::var_os("PATH") {
+        path.push(";");
+        path.push(inherited);
+    }
+    let mut entries: Vec<(&str, OsString)> = vec![
+        ("PATH", path),
+        ("PATHEXT", ".COM;.EXE;.BAT;.CMD".into()),
+        ("PSModulePath", ps_home.join("Modules").into()),
+        ("SystemRoot", windows.into()),
+        ("WINDIR", windows.into()),
+    ];
+    for name in PASSED {
+        if let Some(value) = std::env::var_os(name) {
+            entries.push((name, value));
+        }
+    }
     // CreateProcess expects sorted entries with an extra NUL after the last.
+    entries.sort_by_key(|(name, _)| name.to_ascii_uppercase());
     let mut env = Vec::new();
-    for entry in [
-        path,
-        "PATHEXT=.COM;.EXE;.BAT;.CMD".into(),
-        modules,
-        system_root,
-        windir,
-    ] {
+    for (name, value) in entries {
+        let mut entry = OsString::from(name);
+        entry.push("=");
+        entry.push(value);
         env.extend(wide_nul(&entry)?);
     }
     env.push(0);
@@ -501,14 +537,14 @@ mod tests {
     }
 
     #[test]
-    fn starts_in_root_with_eof_and_no_inherited_environment() {
+    fn starts_in_root_with_eof_and_account_environment() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("work with spaces");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("which"), "correct").unwrap();
         let result = run(
             &root,
-            "if ([Console]::Read() -ne -1) { exit 9 }; if ($env:USERPROFILE) { exit 8 }; [Console]::Write([IO.File]::ReadAllText('which')); [Console]::Error.Write('|café'); exit 7",
+            "if ([Console]::Read() -ne -1) { exit 9 }; if (-not $env:USERPROFILE) { exit 8 }; if ($env:CARGO_MANIFEST_DIR) { exit 6 }; [Console]::Write([IO.File]::ReadAllText('which')); [Console]::Error.Write('|café'); exit 7",
             Some(10),
         ).unwrap();
         assert_eq!(result, "status: exit code 7\noutput:\ncorrect|café");

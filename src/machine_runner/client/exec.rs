@@ -1,6 +1,8 @@
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -30,7 +32,7 @@ pub(super) fn run(
         .arg("-c")
         .arg(command)
         .env_clear()
-        .env("PATH", SAFE_PATH)
+        .envs(environment(account()))
         .stdin(Stdio::null())
         .stdout(writer)
         .stderr(stderr)
@@ -68,6 +70,90 @@ pub(super) fn run(
         .map_err(|_| "cannot determine command status")?;
     let timed_out = completion.map_err(|_| "cannot collect command output")?;
     Ok(output.format(status, timed_out))
+}
+
+struct Account {
+    name: OsString,
+    home: OsString,
+    shell: OsString,
+}
+
+/// The runner's own account. Read it from the user database: service managers
+/// such as launchd don't necessarily set HOME.
+fn account() -> Option<Account> {
+    let mut buffer = vec![0; 16 * 1024];
+    // SAFETY: passwd is a plain C struct for which all zeroes is valid.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // SAFETY: All pointers are writable for the supplied sizes.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut entry,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: A found entry's fields are C strings in buffer, which is live.
+    let text = |field: *const libc::c_char| unsafe {
+        OsStr::from_bytes(CStr::from_ptr(field).to_bytes()).to_owned()
+    };
+    Some(Account {
+        name: text(entry.pw_name),
+        home: text(entry.pw_dir),
+        shell: text(entry.pw_shell),
+    })
+}
+
+/// The account's basic environment. Nothing else is inherited from the runner,
+/// so variables holding its credentials don't reach commands.
+fn environment(account: Option<Account>) -> Vec<(&'static str, OsString)> {
+    let mut path = OsString::from(SAFE_PATH);
+    let mut env = Vec::new();
+    if let Some(account) = account {
+        for dir in ["/.local/bin", "/.cargo/bin"] {
+            path.push(":");
+            path.push(&account.home);
+            path.push(dir);
+        }
+        env.extend([
+            ("HOME", account.home),
+            ("USER", account.name.clone()),
+            ("LOGNAME", account.name),
+            ("SHELL", account.shell),
+        ]);
+    }
+    env.push(("PATH", path));
+    if let Some(dir) = temp_dir() {
+        env.push(("TMPDIR", dir));
+    }
+    env
+}
+
+fn temp_dir() -> Option<OsString> {
+    if let Some(dir) = std::env::var_os("TMPDIR") {
+        return Some(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buffer = [0u8; 1024];
+        // SAFETY: buffer is writable for the supplied length.
+        let len = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if (2..=buffer.len()).contains(&len) {
+            return Some(OsStr::from_bytes(&buffer[..len - 1]).to_owned());
+        }
+    }
+    None
 }
 
 fn set_nonblocking(fd: RawFd) -> io::Result<()> {
@@ -240,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn starts_in_pinned_root_with_closed_stdin_and_clean_env() {
+    fn starts_in_pinned_root_with_closed_stdin_and_account_env() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
         std::fs::create_dir(&root).unwrap();
@@ -249,10 +335,15 @@ mod tests {
         std::fs::rename(&root, tmp.path().join("original")).unwrap();
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("which"), "replacement").unwrap();
-        let result = run(&root_fd, "if read line; then exit 9; fi; printf '%s|%s|' \"${HOME-unset}\" \"$PATH\"; cat which; printf '|err' >&2", Some(5)).unwrap();
+        let result = run(&root_fd, "if read line; then exit 9; fi; printf '%s|%s|%s|%s|' \"$HOME\" \"$USER\" \"$PATH\" \"${CARGO_MANIFEST_DIR-unset}\"; cat which; printf '|err' >&2", Some(5)).unwrap();
+        // Cargo sets CARGO_MANIFEST_DIR for this process; it must not leak.
+        let account = account().unwrap();
+        let (home, user) = (account.home.display(), account.name.display());
         assert_eq!(
             result,
-            format!("status: exit code 0\noutput:\nunset|{SAFE_PATH}|pinned|err")
+            format!(
+                "status: exit code 0\noutput:\n{home}|{user}|{SAFE_PATH}:{home}/.local/bin:{home}/.cargo/bin|unset|pinned|err"
+            )
         );
     }
 }

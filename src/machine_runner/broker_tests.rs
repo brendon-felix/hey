@@ -12,6 +12,7 @@ async fn broker_requires_pairing_and_matches_reports_to_pending_jobs() {
             allow_exec: true,
             token_file: file.clone(),
             token_digest: Sha256::digest(&token).into(),
+            turn: tokio::sync::Mutex::default(),
             slot: Mutex::default(),
             ready: tokio::sync::Notify::new(),
         },
@@ -127,6 +128,7 @@ async fn cancelling_a_read_releases_the_slot_without_replaying() {
         allow_exec: false,
         token_file: PathBuf::new(),
         token_digest: [0; 32],
+        turn: tokio::sync::Mutex::default(),
         slot: Mutex::default(),
         ready: tokio::sync::Notify::new(),
     };
@@ -148,4 +150,34 @@ async fn cancelling_a_read_releases_the_slot_without_replaying() {
     let slot = runner.slot.lock().unwrap();
     assert!(slot.active.is_none());
     assert!(slot.waiting.is_none());
+}
+
+#[tokio::test]
+async fn a_second_job_waits_for_the_first() {
+    let runner = Runner {
+        allow_exec: false,
+        token_file: PathBuf::new(),
+        token_digest: [0; 32],
+        turn: tokio::sync::Mutex::default(),
+        slot: Mutex::default(),
+        ready: tokio::sync::Notify::new(),
+    };
+    let worker = async {
+        for _ in 0..2 {
+            let (tx, job) = oneshot::channel();
+            runner.slot.lock().unwrap().waiting = Some(Poll {
+                tx,
+                allow_exec: false,
+            });
+            runner.ready.notify_one();
+            let job = job.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let (id, tx) = runner.slot.lock().unwrap().active.take().unwrap();
+            assert_eq!(id, job.id);
+            tx.send(Ok(job.path)).unwrap();
+        }
+    };
+    let (first, second, ()) = tokio::join!(dispatch(&runner, "a"), dispatch(&runner, "b"), worker);
+    assert_eq!(first.unwrap(), "a");
+    assert_eq!(second.unwrap(), "b");
 }
