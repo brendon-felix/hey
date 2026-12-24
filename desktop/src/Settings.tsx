@@ -58,7 +58,7 @@ export function AppearanceSettings({ mode, onChange }: { mode: AppearanceMode; o
     <div className="settings-row">
       <label htmlFor="settings-appearance">Theme</label>
       <select id="settings-appearance" value={mode} onChange={event => onChange(event.target.value as AppearanceMode)}>
-        <option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option>
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
       </select>
     </div>
   </div>;
@@ -107,7 +107,7 @@ export function KeyboardSettings({ isMac, vimEnabled, onChange }: { isMac: boole
     <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>
   </div>;
   return <>
-    <SettingsSwitch id="settings-vim" label="Vim editing and navigation" checked={vimEnabled} onChange={onChange} />
+    <SettingsSwitch id="settings-vim" label="Vim mode" checked={vimEnabled} onChange={onChange} />
     {list('Window and navigation', windowKeys)}
     {list('Composer', composerKeys)}
     {vimEnabled && list('Vim', vimKeys)}

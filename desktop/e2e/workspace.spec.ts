@@ -173,7 +173,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     platform: testInfo.title.startsWith('Windows shortcuts') ? 'Win32' : 'MacIntel',
   });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
 });
 
 test('desktop notifications are opt-in, persistent, and sent only for live changes', async ({ page }) => {
@@ -256,9 +256,10 @@ test('settings navigate by keyboard at a compact width and restore focus', async
   await page.keyboard.press('Meta+,');
   const dialog = page.getByRole('dialog', { name: 'Hey settings' });
   await expect(dialog.getByRole('heading', { name: 'Appearance' })).toBeFocused();
+  await expect(dialog.getByRole('option', { name: 'System', exact: true })).toHaveJSProperty('selected', true);
   await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
   await expect(dialog.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeFocused();
-  await expect(dialog.getByRole('switch', { name: 'Vim editing and navigation' })).not.toBeChecked();
+  await expect(dialog.getByRole('switch', { name: 'Vim mode' })).not.toBeChecked();
   await expect(dialog).toContainText('Open settings');
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press('Escape');
@@ -333,13 +334,13 @@ test('imports a connection explicitly, restores it before the CLI, and can forge
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect((await requests()).at(-1).path).toBe('import_cli');
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
   await openSettings();
   await page.getByRole('button', { name: 'Forget saved connection' }).click();
   await expect(page.getByText('Saved connection removed.', { exact: false })).toBeVisible();
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved', 'connect_cli']);
 });
 
@@ -376,7 +377,7 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   const stored = await page.evaluate(() => JSON.stringify(localStorage));
   expect(stored).not.toMatch(/ABCD-EFGH|client_Test|proxy-secret/);
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
 });
 
@@ -658,7 +659,7 @@ test('Mac shortcuts open, navigate, move focus, and control the single window', 
   await press('Shift+F6');
   await expect(page.getByLabel('Conversation transcript')).toBeFocused();
   await press('Meta+n');
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   await press('Meta+[');
   await expect(composer).toHaveValue('Draft stays in this conversation');
   await press('Meta+]');
@@ -755,7 +756,7 @@ test('Windows shortcuts use Ctrl, Alt history, and F11; native close protects dr
   await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
   await page.getByLabel('Conversation transcript').focus();
   await page.keyboard.press('Alt+ArrowLeft');
-  await expect(page.getByRole('heading', { name: 'What are we working on?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible();
   await page.locator('main').focus();
   await page.keyboard.press('Alt+ArrowRight');
   await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();

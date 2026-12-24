@@ -962,8 +962,12 @@ function App() {
       </header>
       {connection && <ConnectionStatus link={workspace.link} offline={offline} refresh={workspace.refreshState}
         onSettings={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connection settings')); }} />}
-      {!signedIn ? <div className="welcome disconnected" data-testid="connection-status" data-connection-state={connecting ? 'connecting' : 'disconnected'}><img src="/hey.svg" alt="" /><div className="eyebrow">{connecting ? 'CONNECTING' : 'NOT CONNECTED'}</div><h1>Your space to work.</h1><p>Connect to a hey server to open your conversations or start a new one.{offline && <><br />Network appears offline.</>}</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connect to hey')); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
-      : !selected ? <div className="welcome"><img src="/hey.svg" alt="" /><div className="eyebrow">NEW CONVERSATION</div><h1>What are we working on?</h1><p>Ask a question, plan a project, or hand something off to hey.</p><div className="welcome-composer">{composer}<div className="welcome-hint"><button onClick={() => setSheet({ type: 'commands', title: 'Commands' })}><kbd>/</kbd> Commands</button><span>Runs on {new URL(connection.url).hostname}</span></div></div></div>
+      {!signedIn ? <div className="welcome disconnected" data-testid="connection-status" data-connection-state={connecting ? 'connecting' : 'disconnected'}>
+        <h1>{connecting ? 'Connecting…' : 'Not connected'}</h1>
+        {offline && <p>Network appears offline.</p>}
+        {!connecting && <button className="pill primary" onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connect to hey')); }}>Connect to hey <ArrowUpRight size={16} /></button>}
+      </div>
+      : !selected ? <div className="welcome"><h1>New conversation</h1><div className="welcome-composer">{composer}</div></div>
       : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => updateScroll(event.currentTarget)}>
         <div className="transcript" ref={transcript}>
           {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} Use Refresh to try again.</div>}
