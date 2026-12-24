@@ -48,7 +48,7 @@ internal fun ConversationMenu(thread: ThreadSummary, expanded: Boolean, dismiss:
     newChat: (() -> Unit)? = null, select: (ConversationAction) -> Unit) {
     DropdownMenu(expanded, dismiss, shape = MaterialTheme.shapes.extraLarge) {
         if (newChat != null) {
-            DropdownMenuItem(text = { Text("New chat") }, leadingIcon = { ChatIcon(ChatGlyph.NewChat) }, onClick = newChat)
+            DropdownMenuItem(text = { Text("New conversation") }, leadingIcon = { ChatIcon(ChatGlyph.NewChat) }, onClick = newChat)
             HorizontalDivider(Modifier.padding(horizontal = 12.dp))
         }
         Text(thread.title, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), maxLines = 2,
@@ -94,18 +94,17 @@ internal fun ConversationActionDialog(thread: ThreadSummary, action: Conversatio
         Column {
             when (action) {
                 ConversationAction.Rename -> OutlinedTextField(title, { title = it }, singleLine = true,
-                    label = { Text("Conversation name") }, enabled = !busy)
+                    label = { Text("Name") }, enabled = !busy)
                 ConversationAction.Project -> Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    Text("Organizes this chat without changing its working directory.")
-                    if (projects?.isEmpty() == true) Text("No projects found on this server.")
+                    if (projects?.isEmpty() == true) Text("No projects yet.")
                     if (projects == null && error == null) Text("Loading projects…")
                     projects.orEmpty().forEach { name -> TextButton(onClick = { apply(JsonPrimitive(name)) }, enabled = !busy) {
                         Text(if (name == thread.project) "$name (current)" else name)
                     } }
                     if (thread.project != null) TextButton(onClick = { apply(JsonNull) }, enabled = !busy) { Text("Remove from project") }
                 }
-                ConversationAction.Archive -> Text(if (thread.archived) "Return this conversation to the main list?"
-                    else "Hide this conversation from the main list? You can find it under Archived conversations.")
+                ConversationAction.Archive -> Text(if (thread.archived) "Move back to Conversations?"
+                    else "Move to Archived?")
                 ConversationAction.Delete -> Text("Permanently delete “${thread.title}” from the server?")
                 ConversationAction.Pin -> if (busy) Text("Updating…")
             }

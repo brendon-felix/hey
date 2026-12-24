@@ -40,7 +40,7 @@ use crate::steer::Steer;
 use crate::transcript;
 use crate::turn::{self, Follow, Outcome, Step, Turn};
 use crate::ui;
-use commands::{COMMANDS, Command, Input, Scope};
+use commands::{Command, GROUPS, Input, Scope};
 use editor::{Choices, Editor, Read, SharedStatus, Status};
 use mentions::{Index, STALE_AFTER};
 use outbox::Outbox;
@@ -1959,51 +1959,41 @@ fn thinking_choices() -> Vec<String> {
 
 fn help() {
     let palette = palette();
-    println!("\n{}", "Commands".bold());
-    for spec in COMMANDS {
-        let aliases = spec
-            .aliases
-            .iter()
-            .map(|alias| format!("/{alias}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        println!(
-            "  {:<24} {} {}",
-            palette.name.paint(&spec.usage()),
-            spec.about,
-            palette.muted.paint(&aliases)
-        );
+    for (title, names) in GROUPS {
+        println!("\n{}", title.bold());
+        for spec in names.iter().filter_map(|name| commands::find(name)) {
+            println!("  {:<22} {}", palette.name.paint(&spec.usage()), spec.about);
+        }
     }
-    println!("\n{}", "Keys".bold());
-    for (keys, about) in [
-        ("Tab", "complete commands, models, themes and @ mentions"),
-        ("Ctrl+R", "search input history"),
-        ("Ctrl+O", "write the message in $EDITOR"),
-        ("Alt+Enter", "insert a newline"),
-        (
-            "Enter",
-            "send; while answering, ask whether to steer or queue",
-        ),
-        (
-            "Ctrl+Q",
-            "queue the message for after the answer, without asking",
-        ),
-        ("Ctrl+S", "send now, stopping the answer"),
-        ("Alt+Up", "reorder, edit or remove waiting messages"),
-        ("Ctrl+V", "attach the clipboard's image"),
-        (
-            "Ctrl+X",
-            "outline: the conversation full-screen, to fold, edit and fork",
-        ),
-        (
-            "Ctrl+G",
-            "edit the latest message in place, discarding its response",
-        ),
-        ("Ctrl+C", "stop a running answer, or exit"),
-        ("Ctrl+D", "exit"),
-    ] {
-        println!("  {:<24} {about}", palette.name.paint(keys));
-    }
+    let keys = |title: &str, keys: &[(&str, &str)]| {
+        println!("\n{}", title.bold());
+        for (keys, about) in keys {
+            println!("  {:<22} {about}", palette.name.paint(keys));
+        }
+    };
+    keys(
+        "Keys",
+        &[
+            ("Tab", "Complete"),
+            ("Alt+Enter", "New line"),
+            ("Ctrl+O", "Write in $EDITOR"),
+            ("Ctrl+R", "Search history"),
+            ("Ctrl+V", "Attach the clipboard's image"),
+            ("Ctrl+X", "Show the full conversation"),
+            ("Ctrl+G", "Edit the latest message, discarding its response"),
+            ("Ctrl+C", "Stop the answer, or exit"),
+            ("Ctrl+D", "Exit"),
+        ],
+    );
+    keys(
+        "While hey is answering",
+        &[
+            ("Enter", "Choose steer, queue or interrupt"),
+            ("Ctrl+Q", "Queue"),
+            ("Ctrl+S", "Stop and send now"),
+            ("Alt+Up", "Manage waiting messages"),
+        ],
+    );
     println!();
 }
 

@@ -239,7 +239,7 @@ private fun HeyApp(model: HeyModel) {
                     selected == null -> key(state.newDraft) {
                         Column(content) {
                             Box(Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                Text("What can I help with?", style = MaterialTheme.typography.headlineSmall)
+                                Text("New conversation", style = MaterialTheme.typography.headlineSmall)
                             }
                             Composer(state.newDraft, state, model, Modifier.align(Alignment.CenterHorizontally), newChat = true)
                         }
@@ -295,21 +295,20 @@ private fun Setup(state: HeyState, connect: (String, String, String, String) -> 
         Column(Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Connect to hey", style = MaterialTheme.typography.headlineMedium)
-            Text("Open the same threads you use in your terminal. Use your server’s HTTPS address and hey token.")
             OutlinedTextField(host, { host = it }, Modifier.fillMaxWidth(), label = { Text("Server URL") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Hey token") },
+            OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text("Token") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             TextButton(onClick = { showAccess = !showAccess }) {
-                Text(if (showAccess) "Hide Cloudflare Access fields" else "Cloudflare Access (optional)")
+                Text(if (showAccess) "Hide Cloudflare Access" else "Cloudflare Access (optional)")
             }
             if (showAccess) {
                 OutlinedTextField(clientId, { clientId = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Cloudflare Client ID") }, singleLine = true,
+                    label = { Text("Client ID") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
                 OutlinedTextField(clientSecret, { clientSecret = it }, Modifier.fillMaxWidth(),
-                    label = { Text("Cloudflare Client Secret") }, singleLine = true,
+                    label = { Text("Client secret") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             }
@@ -347,16 +346,15 @@ private fun Threads(
     val colors = MaterialTheme.colorScheme
     Column(modifier.padding(top = 8.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (archived) "Archived conversations" else "Conversations", Modifier.weight(1f),
+            Text(if (archived) "Archived" else "Conversations", Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = { archived = !archived }) {
-                ChatIcon(ChatGlyph.Archive, if (archived) "Show conversations" else "Archived conversations")
-            }
+            if (archived) TextButton(onClick = { archived = false }) { Text("Show all") }
+            else IconButton(onClick = { archived = true }) { ChatIcon(ChatGlyph.Archive, "Archived conversations") }
             if (close != null) IconButton(onClick = close) { ChatIcon(ChatGlyph.Close, "Close conversations") }
         }
         if (editingSearch) TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
             .focusRequester(searchFocus),
-            placeholder = { Text("Find a thread") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
+            placeholder = { Text("Search conversations") }, singleLine = true, shape = MaterialTheme.shapes.extraLarge,
             leadingIcon = { ChatIcon(ChatGlyph.Search) },
             trailingIcon = if (search.isEmpty()) null else ({
                 IconButton(onClick = { search = "" }) { ChatIcon(ChatGlyph.Close, "Clear search") }
@@ -365,7 +363,7 @@ private fun Threads(
                 unfocusedIndicatorColor = Color.Transparent))
         listError?.let { ConnectionError(it, refresh) }
         if (state.threads == null && listError == null) LoadingIndicator(Modifier.padding(16.dp))
-        if (state.threads != null && rows.isEmpty()) Text(if (search.isBlank()) "No conversations yet." else "No matches.",
+        if (state.threads != null && rows.isEmpty()) Text(if (search.isNotBlank()) "No matches." else if (archived) "Nothing archived." else "No conversations yet.",
             Modifier.padding(20.dp), color = colors.onSurfaceVariant)
         var actionHeightPx by remember { mutableStateOf(0) }
         val actionClearance = 12.dp + with(LocalDensity.current) { actionHeightPx.toDp() }
@@ -389,7 +387,7 @@ private fun Threads(
                 Surface(shape = CircleShape, color = colors.surfaceContainerHighest, shadowElevation = 2.dp) {
                     Row {
                         IconButton(onClick = { editingSearch = true }, enabled = searchAvailable) {
-                            ChatIcon(ChatGlyph.Search, "Find a thread")
+                            ChatIcon(ChatGlyph.Search, "Search conversations")
                         }
                         IconButton(onClick = settings) { ChatIcon(ChatGlyph.Settings, "Server settings") }
                     }
@@ -478,12 +476,8 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
                 shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.tertiaryContainer) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (available == null) "Decision sent" else "Waiting for you",
-                            style = MaterialTheme.typography.labelMedium)
-                        Text(if (isPlan) "Plan ready for review" else if (available == null) "Waiting for the server" else "hey needs your input",
-                            style = MaterialTheme.typography.titleSmall)
-                    }
+                    Text(if (available == null) "Decision sent" else if (isPlan) "Plan ready" else "Waiting for you",
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                     Button(enabled = state.following && available != null,
                         onClick = { reviewing = available?.id }) { Text("Review") }
                 }
@@ -520,7 +514,7 @@ private fun Detail(state: HeyState, model: HeyModel, modifier: Modifier, headerH
                         }
                     }
                     if (!hasOlder && live == null && transcript.history.isEmpty()) {
-                        item("empty") { Text("No saved messages in this thread.") }
+                        item("empty") { Text("No messages yet.") }
                     }
                 }
                 if (awayFromLatest) SmallFloatingActionButton(
@@ -618,7 +612,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
         Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.changingPlan == thread) Text("Updating plan mode…", style = MaterialTheme.typography.bodySmall)
-            if (newChat && slash != null) Text("Send a message to start the chat. Use // for a literal slash.",
+            if (newChat && slash != null) Text("Commands work once a conversation starts. Use // for a literal slash.",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (suggestions.isNotEmpty()) SlashSuggestions(suggestions) { command ->
                 val selected = "/${command.keyword} "
@@ -645,7 +639,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                         Text(if (showOutbox) "$label  ▴" else "$label  ▾")
                     }
                     if (queuePaused) TextButton(enabled = state.sending == null && problem == null,
-                        onClick = { model.resumeQueue(thread) }) { Text("Resume queue") }
+                        onClick = { model.resumeQueue(thread) }) { Text("Resume") }
                 }
                 if (!showOutbox) sharedItems.firstOrNull()?.let { item ->
                     Text(item.prompt, Modifier.padding(horizontal = 12.dp), maxLines = 1,
@@ -654,7 +648,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 if (showOutbox) Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     sharedItems.forEach { item -> key(item.id) {
-                        val kind = if (item.steering) "Steering" else "Queued reply"
+                        val kind = if (item.steering) "Steering" else "Queued"
                         val status = when (item.state) {
                             "claimed" -> " · sending"
                             "needs_review" -> " · delivery unconfirmed"
@@ -666,13 +660,13 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                     } }
                     val canEdit = draft.isBlank() && attachments.isEmpty() && !attaching && state.sending == null
                     for (message in steering) key(message) {
-                        PendingMessage("Steering · waiting for the run", message.text,
+                        PendingMessage("Steering", message.text,
                             editEnabled = canEdit && state.following && steering.first { it.text == message.text } == message,
                             edit = { model.editSteering(thread, message) })
                     }
                     outbox.items.forEachIndexed { index, reply -> key(reply.id) {
                         val names = reply.attachments.joinToString(", ") { it.name }
-                        PendingMessage("Queued reply ${index + 1}", if (names.isEmpty()) reply.text else "${reply.text}\n$names",
+                        PendingMessage("Queued", if (names.isEmpty()) reply.text else "${reply.text}\n$names",
                             editEnabled = canEdit, edit = { model.editQueued(thread, reply.id) },
                             remove = { model.removeQueued(thread, reply.id) })
                     } }
@@ -706,7 +700,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
                 val hint = when {
                     newChat -> "Message hey"
                     planning -> "Describe what to plan"
-                    else -> "Reply in thread"
+                    else -> "Reply"
                 }
                 BasicTextField(fieldValue, {
                     field = it
@@ -778,12 +772,12 @@ private fun SendReplyDialog(
 ) {
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("How do you want to send?") },
+        title = { Text("Send while hey is replying?") },
         text = {
             Column {
-                TextButton(onClick = { dismiss(); queue() }, enabled = canQueue) { Text("Queue reply") }
-                TextButton(onClick = { dismiss(); steer() }, enabled = canSteer) { Text("Steer current reply") }
-                TextButton(onClick = { dismiss(); interrupt() }, enabled = canInterrupt) { Text("Interrupt and send") }
+                TextButton(onClick = { dismiss(); queue() }, enabled = canQueue) { Text("Queue for after this reply") }
+                TextButton(onClick = { dismiss(); steer() }, enabled = canSteer) { Text("Steer this reply") }
+                TextButton(onClick = { dismiss(); interrupt() }, enabled = canInterrupt) { Text("Stop and send now") }
                 TextButton(onClick = { dismiss(); stop() }, enabled = canStop) { Text("Stop and keep draft") }
             }
         },
@@ -876,10 +870,10 @@ private fun ApprovalDialog(approval: Approval, dismiss: () -> Unit, submit: (kot
     val message = when (kind) {
         "tool" -> listOfNotNull(ask.text("name"), ask.text("agent")?.let { "Requested by $it" },
             ask.text("machine")?.let { "Runs on $it" },
-            "Open the terminal to review the tool arguments and allow this call.").joinToString("\n\n")
+            "Review and allow this call in the terminal.").joinToString("\n\n")
         "directory" -> "${ask.text("path")} on ${ask.text("machine")}"
         "question" -> ask.text("question").orEmpty()
-        else -> "Open this thread in the terminal to answer this type of request."
+        else -> "Answer this request in the terminal."
     }
     AlertDialog(
         onDismissRequest = dismiss,

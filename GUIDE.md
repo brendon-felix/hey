@@ -312,7 +312,8 @@ the reply it was writing.
 | `d` | Delete it, after you confirm with `y` |
 | `f` | Fork it: a copy to continue apart |
 | Tab | Switch between the conversations and the archived ones |
-| `/` | Filter by title; Esc clears it |
+| `/` | Filter by title, or `agent` for those an agent started; Esc clears it |
+| `?` | Show every key |
 | `q`, Esc | Close the list |
 
 With a remote, the list is the host's, so every machine sees the same conversations and marks.
@@ -375,6 +376,7 @@ Files are never changed back; `/undo` can restore checkpointed changes.
 | `zz` `zt` `zb` | Put the selection in the middle, at the top or at the bottom |
 | `o` | From `/threads`: open the conversation to continue it here |
 | Esc | Back from a subagent's conversation, else close |
+| `?` | Show every key |
 | Ctrl+X, `q` | Close |
 
 ### One-off messages

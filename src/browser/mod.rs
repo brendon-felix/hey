@@ -74,19 +74,23 @@ fn scrolled(scroll: usize, at: usize, rows: usize) -> usize {
     scroll.min(at).max((at + 1).saturating_sub(rows))
 }
 
-/// `view` and the host's name in bold at the left, `tallies` at the right.
+/// `view` in bold and the host's name at the left, `tallies` at the right.
+/// A long `view` is cut so the tallies always show.
 fn header(backend: &Backend, view: &str, tallies: &[String], width: usize) -> String {
     let place = match backend.remote() {
-        Some(remote) => format!(" on {remote}"),
+        Some(remote) => format!(" · {remote}"),
         None => String::new(),
     };
-    let title = format!(" {view}{place}");
     let tally_width: usize = tallies.iter().map(|tally| visible(tally)).sum::<usize>()
         + 3 * tallies.len().saturating_sub(1);
-    let gap = width.saturating_sub(title.chars().count() + tally_width + 1);
+    let room = width.saturating_sub(place.chars().count() + tally_width + 4);
+    let view = fit(view, room);
+    let used = 1 + view.chars().count() + place.chars().count();
+    let gap = width.saturating_sub(used + tally_width + 1);
     format!(
-        "{}{}{} ",
-        title.bold(),
+        " {}{}{}{} ",
+        view.bold(),
+        palette().muted.paint(&place),
         " ".repeat(gap),
         tallies.join(" · ")
     )
@@ -110,6 +114,24 @@ fn footer(note: Option<&Note>, keys: &str, width: usize) -> String {
             .to_string(),
         None => palette().muted.paint(&fit(keys, width)).to_string(),
     }
+}
+
+/// Every key of a view and what it does, which `?` shows in its place.
+fn key_rows(keys: &[(&str, &str)], width: usize) -> Vec<String> {
+    let column = keys
+        .iter()
+        .map(|(keys, _)| keys.chars().count())
+        .max()
+        .unwrap_or(0);
+    keys.iter()
+        .map(|(keys, about)| {
+            let about = fit(about, width.saturating_sub(column + 5));
+            format!(
+                "  {}  {about}",
+                palette().name.paint(&format!("{keys:<column$}"))
+            )
+        })
+        .collect()
 }
 
 /// A question in the footer that the next key answers.

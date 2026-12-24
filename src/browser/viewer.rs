@@ -133,6 +133,8 @@ struct Viewer<'a> {
     focusing_activity: bool,
     /// The first key of a two-key motion, as vim's `z` and `g`.
     pending: Option<char>,
+    /// Whether the list of keys covers the conversation.
+    help: bool,
 }
 
 struct Page {
@@ -357,6 +359,7 @@ impl<'a> Viewer<'a> {
             editing: false,
             focusing_activity: false,
             pending: None,
+            help: false,
         };
         viewer.reload().await?;
         Ok(viewer)
@@ -870,7 +873,7 @@ fn response_line(
         true => "▾",
         false => "▸",
     };
-    let tally = transcript.tally(range.clone());
+    let tally = transcript.tally(range);
     let said = match (tally.is_empty(), busy) {
         (true, true) => "Answering".to_owned(),
         (true, false) => "Answered".to_owned(),
@@ -880,12 +883,7 @@ fn response_line(
         true => palette.accent.paint(spinner).to_string(),
         false => palette.name.paint(arrow).to_string(),
     };
-    let parts = range.len();
-    let parts = match parts {
-        1 => " · 1 part".to_owned(),
-        parts => format!(" · {parts} parts"),
-    };
-    let text = clip_text(&format!("{said}{parts}"), width.saturating_sub(2));
+    let text = clip_text(&said, width.saturating_sub(2));
     format!("{lead} {}", palette.muted.paint(&text))
 }
 
@@ -1076,10 +1074,7 @@ mod tests {
         assert_eq!(display_width(&prompt_rows[1]), 60);
         assert!(layout.rows[layout.spans[1].start].starts_with('▸'));
         let text = layout.rows.join("\n");
-        assert!(
-            text.contains("▸ edited 1 file · read 1 file · 4 parts"),
-            "{text}"
-        );
+        assert!(text.contains("▸ edited 1 file · read 1 file"), "{text}");
         assert!(
             text.contains("│ done with first"),
             "the reply's end previews: {text}"

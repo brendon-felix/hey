@@ -318,10 +318,7 @@ impl Browser<'_> {
                 at_line = body.len();
             }
             let pointer = if selected { "›" } else { " " };
-            let head = fit(
-                &format!("{pointer} {name}  ({})", consent_name(project.host_copy)),
-                width,
-            );
+            let head = fit(&format!("{pointer} {name}"), width);
             body.push(match selected {
                 true => head.invert().to_string(),
                 false => head,
@@ -339,6 +336,7 @@ impl Browser<'_> {
                 for (machine, path) in &project.locations {
                     body.push(muted(format!("on {machine}  {path}")));
                 }
+                body.push(muted(consent_name(project.host_copy).to_owned()));
                 for (tool, permission) in &project.tools {
                     body.push(muted(format!(
                         "tool {tool}  {}",
@@ -369,7 +367,7 @@ impl Browser<'_> {
             }
             Mode::Edit(_) => " ⏎ save · esc cancel",
             Mode::Browse => {
-                " ↑↓ move · c host copy · l location · p permission · d forget · r refresh · q quit"
+                " ↑↓ move · c host copy · l location · p permission · d forget · q close"
             }
         };
         super::footer(self.note.as_ref(), keys, width)

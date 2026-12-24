@@ -114,12 +114,12 @@ pub async fn confirm_edit_latest(reason: &str) -> bool {
 /// dismissed with Esc or Ctrl+C.
 pub async fn steer_or_queue() -> Option<Delivery> {
     let options = vec![
-        "Steer: hand it to the model as soon as it can take it".to_owned(),
-        "Queue: send it once the answer ends".to_owned(),
-        "Interrupt: stop the answer and send it now".to_owned(),
+        "Steer: use it in this answer".to_owned(),
+        "Queue: send it after this answer".to_owned(),
+        "Interrupt: stop this answer and send it now".to_owned(),
     ];
     let picked = async {
-        Menu::open("Send this message how?".to_owned(), options)?
+        Menu::open("Send while hey is answering?".to_owned(), options)?
             .answer()
             .await
     };
@@ -305,10 +305,8 @@ impl Manager {
             }
         }
         let keys = match self.editing {
-            true => "type to edit · Enter done · Alt+Enter newline · Esc done",
-            false => {
-                "↑↓ select · Shift+↑↓ or J/K move · Enter edit · d remove · Esc apply · Ctrl+C cancel"
-            }
+            true => "Enter done · Alt+Enter newline",
+            false => "Enter edit · J/K move · d remove · Esc apply · Ctrl+C cancel",
         };
         lines.push(palette.muted.paint(keys).to_string());
         queue!(out, Print(lines.join("\r\n")))?;

@@ -27,6 +27,20 @@ use crate::ui::Screen;
 const FRAME: Duration = Duration::from_millis(80);
 const WHEN_WIDTH: usize = 11;
 
+/// What `?` lists; the footer names only what is used most.
+const KEYS: &[(&str, &str)] = &[
+    ("↑↓ j k", "move"),
+    ("⏎ v", "view"),
+    ("o", "continue here"),
+    ("/", "filter"),
+    ("tab", "show or leave archived"),
+    ("a", "archive or restore"),
+    ("f", "fork"),
+    ("d", "delete"),
+    ("r", "refresh"),
+    ("q", "close"),
+];
+
 /// What the user did in the browser.
 pub struct Browsed {
     /// The thread to open, if one was picked.
@@ -85,6 +99,8 @@ struct Browser<'a> {
 enum Mode {
     Browse,
     Filter,
+    /// The list of keys covers the conversations.
+    Help,
     ConfirmDelete(SessionId),
 }
 
@@ -176,6 +192,7 @@ impl Browser<'_> {
                     self.delete(id).await;
                 }
             }
+            Mode::Help if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) => {}
             Mode::Filter => match key.code {
                 KeyCode::Enter => return self.chosen(Act::View),
                 KeyCode::Esc => String::clear(&mut self.filter),
@@ -191,7 +208,8 @@ impl Browser<'_> {
                 }),
                 _ => self.mode = Mode::Filter,
             },
-            Mode::Browse => match key.code {
+            Mode::Browse | Mode::Help => match key.code {
+                KeyCode::Char('?') => self.mode = Mode::Help,
                 KeyCode::Up | KeyCode::Char('k') => self.step(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.step(1),
                 KeyCode::PageUp => self.step(-(super::page() as isize)),
@@ -241,7 +259,7 @@ impl Browser<'_> {
             .filter(|(_, thread)| thread.archived == self.archived)
             .filter(|(_, thread)| {
                 thread.summary.title.to_lowercase().contains(&filter)
-                    || thread.origin.label().to_lowercase().contains(&filter)
+                    || (thread.origin == ThreadOrigin::Agent && "agent".contains(&filter))
             })
             .map(|(index, _)| index)
             .collect()
@@ -299,7 +317,7 @@ impl Browser<'_> {
             Ok(()) => {
                 let title = &thread.summary.title;
                 self.say(match archived {
-                    true => format!("Archived “{title}” · Tab shows archived conversations"),
+                    true => format!("Archived “{title}” · Tab shows archived"),
                     false => format!("Restored “{title}”"),
                 });
                 self.step_off();
@@ -375,12 +393,18 @@ impl Browser<'_> {
         if shown.is_empty() {
             lines.push(format!("  {}", palette().muted.paint(&self.empty())));
         }
+        if matches!(self.mode, Mode::Help) {
+            lines.truncate(1);
+            lines.push(String::new());
+            lines.extend(super::key_rows(KEYS, width));
+            lines.truncate(height.saturating_sub(1));
+        }
         super::paint(lines, self.footer(width), height)
     }
 
     fn header(&self, width: usize) -> String {
         let view = if self.archived {
-            "Archived conversations"
+            "Archived"
         } else {
             "Conversations"
         };
@@ -429,16 +453,10 @@ impl Browser<'_> {
             ThreadStatus::Idle if current => (" ".new(), palette.muted.paint("current")),
             ThreadStatus::Idle => (" ".new(), "".new()),
         };
-        let starter = match (thread.origin, width) {
-            (origin, 60..) => origin.label(),
-            (ThreadOrigin::User, _) => "User",
-            (ThreadOrigin::Agent, _) => "Agent",
-            (ThreadOrigin::Unknown, _) => "Unknown",
-        };
-        let origin = match thread.origin {
-            ThreadOrigin::User => starter.cyan(),
-            ThreadOrigin::Agent => starter.magenta(),
-            ThreadOrigin::Unknown => palette.muted.paint(starter),
+        // Most are the user's own: only the others say who started them.
+        let starter = match thread.origin {
+            ThreadOrigin::Agent => "agent  ",
+            ThreadOrigin::User | ThreadOrigin::Unknown => "",
         };
         let when = if width >= 50 {
             format!("{:<WHEN_WIDTH$}  ", when(&thread.summary.id))
@@ -446,7 +464,7 @@ impl Browser<'_> {
             String::new()
         };
         let label = if width >= 35 { label } else { "".new() };
-        let fixed = 1 + 1 + 2 + starter.len() + 2 + when.len() + 2 + label.value.len() + 1;
+        let fixed = 1 + 1 + 2 + starter.len() + when.len() + 2 + label.value.len() + 1;
         let available = width.saturating_sub(fixed);
         let title = if available > 0 {
             fit(&thread.summary.title, available)
@@ -460,9 +478,8 @@ impl Browser<'_> {
             pointer.new(),
             glyph,
             "  ".new(),
-            origin,
-            "  ".new(),
             palette.muted.paint(when.as_str()),
+            palette.muted.paint(starter),
             title.as_str().new(),
             padding.as_str().new(),
             label,
@@ -472,7 +489,8 @@ impl Browser<'_> {
             .into_iter()
             .map(|span| {
                 if selected {
-                    span.invert().to_string()
+                    // One bar: a span's own colour would patch it.
+                    span.value.invert().to_string()
                 } else {
                     span.to_string()
                 }
@@ -481,7 +499,7 @@ impl Browser<'_> {
     }
 
     fn footer(&self, width: usize) -> String {
-        let keys = match &self.mode {
+        let keys: String = match &self.mode {
             Mode::ConfirmDelete(id) => {
                 let prompt = format!(
                     " Delete “{}”? y deletes it, any other key keeps it",
@@ -490,17 +508,11 @@ impl Browser<'_> {
                 return super::question(&prompt, width);
             }
             Mode::Filter => " type to filter · ↑↓ move · ⏎ view · esc clear".into(),
-            Mode::Browse => {
-                let archive = if self.archived { "restore" } else { "archive" };
-                let view = if self.archived {
-                    "conversations"
-                } else {
-                    "archived"
-                };
-                format!(
-                    " ↑↓ move · ⏎ view · o open · a {archive} · d delete · f fork · tab {view} · / filter · q quit"
-                )
+            Mode::Help => " esc back".into(),
+            Mode::Browse if self.archived => {
+                " ↑↓ move · ⏎ view · a restore · tab back · ? keys · q close".into()
             }
+            Mode::Browse => " ↑↓ move · ⏎ view · o continue · / filter · ? keys · q close".into(),
         };
         super::footer(self.note.as_ref(), &keys, width)
     }

@@ -110,14 +110,16 @@ internal fun ResponseMarkdown(body: String, streaming: Boolean = false) {
 internal fun PendingMessage(title: String, text: String, editEnabled: Boolean = false, edit: (() -> Unit)? = null,
     remove: (() -> Unit)? = null, removeEnabled: Boolean = true) {
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    var clipped by remember(text) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Text(title, style = MaterialTheme.typography.labelLarge)
-            Text(text, style = MaterialTheme.typography.bodySmall, maxLines = if (expanded) Int.MAX_VALUE else 2,
-                overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(text, style = MaterialTheme.typography.bodyMedium, maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (edit != null) TextButton(onClick = edit, enabled = editEnabled) { Text("Edit") }
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Collapse" else "Read") }
+                if (expanded || clipped) TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Less" else "More") }
                 if (remove != null) TextButton(onClick = remove, enabled = removeEnabled) { Text("Remove") }
             }
         }
@@ -128,10 +130,10 @@ internal fun PendingMessage(title: String, text: String, editEnabled: Boolean = 
 internal fun CompactionSummary(summary: String) {
     var expanded by rememberSaveable(summary) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (summary.isBlank()) Text("Conversation compacted", style = MaterialTheme.typography.labelMedium,
+        if (summary.isBlank()) Text("Compacted", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         else TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Hide conversation summary" else "Conversation compacted · Show summary")
+            Text(if (expanded) "Hide summary" else "Compacted · Show summary")
         }
         if (expanded) Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer,
             shape = MaterialTheme.shapes.large) {
@@ -186,7 +188,7 @@ internal fun ServerDetails(address: String, model: HeyModel, notificationsEnable
     }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("Server connection") },
+        title = { Text("Settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column {
@@ -194,25 +196,25 @@ internal fun ServerDetails(address: String, model: HeyModel, notificationsEnable
                     Text(default, style = MaterialTheme.typography.bodyLarge)
                 }
                 Column {
-                    Text("Network address", style = MaterialTheme.typography.labelLarge)
+                    Text("Server", style = MaterialTheme.typography.labelLarge)
                     SelectionContainer { Text(address, style = MaterialTheme.typography.bodyMedium) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Conversation notifications", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Text("Notifications", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                     Switch(checked = notificationsEnabled, onCheckedChange = { enabled ->
                         if (enabled && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
                                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else model.setNotificationsEnabled(enabled)
-                    }, modifier = Modifier.semantics { contentDescription = "Conversation notifications" })
+                    }, modifier = Modifier.semantics { contentDescription = "Notifications" })
                 }
-                Text("Best-effort alerts for up to five minutes after you leave hey. This is not push.",
+                Text("Works for about five minutes after you leave hey.",
                     style = MaterialTheme.typography.bodySmall)
                 if ((permissionDenied || notificationsEnabled) && !model.notificationsAllowedBySystem()) {
                     TextButton(onClick = {
                         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }) { Text("Open Android notification settings") }
+                    }) { Text("Allow in Android settings") }
                 }
             }
         },
@@ -231,10 +233,7 @@ internal fun PlanReview(approval: Approval, dismiss: () -> Unit, submit: (JsonEl
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.91f).padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("PLAN MODE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            Text("Review the plan", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-            Text("Approving lets hey leave plan mode and carry out this proposal.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Text("Plan", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Surface(Modifier.weight(1f).fillMaxWidth(), shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -253,7 +252,7 @@ internal fun PlanReview(approval: Approval, dismiss: () -> Unit, submit: (JsonEl
                         }) { Text("Send feedback") }
                         TextButton(onClick = { editing = false }) { Text("Back to plan") }
                     } else {
-                        Button(enabled = plan.isNotBlank(), onClick = { submit(JsonPrimitive("once")) }) { Text("Approve plan") }
+                        Button(enabled = plan.isNotBlank(), onClick = { submit(JsonPrimitive("once")) }) { Text("Approve and start") }
                         FilledTonalButton(onClick = { editing = true }) { Text("Request changes") }
                     }
                 }

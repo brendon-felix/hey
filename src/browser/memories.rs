@@ -339,9 +339,9 @@ impl Browser<'_> {
                 let prompt = format!(" Forget “{memory}”? y forgets it, any other key keeps it");
                 return super::question(&prompt, width);
             }
-            Mode::Edit(_) => " ⏎ save · esc cancel · ←→ move · ctrl+w erase word",
+            Mode::Edit(_) => " ⏎ save · esc cancel",
             Mode::Filter => " type to filter · ↑↓ move · ⏎ edit · esc clear",
-            Mode::Browse => " ↑↓ move · ⏎ edit · n new · d forget · / filter · q quit",
+            Mode::Browse => " ↑↓ move · ⏎ edit · n new · d forget · / filter · q close",
         };
         super::footer(self.note.as_ref(), keys, width)
     }

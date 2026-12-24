@@ -1,11 +1,11 @@
 package dev.felixb.hey
 
 internal enum class SlashCommand(val keyword: String, val hint: String, val description: String) {
-    Goal("goal", "condition or clear", "Set or clear a goal, including during a reply"),
+    Goal("goal", "condition or clear", "Set or clear a goal"),
     Plan("plan", "on or off", "Toggle plan mode"),
-    Stop("stop", "", "Stop the active reply"),
-    Compact("compact", "optional focus", "Compact context during a reply"),
-    Help("help", "", "List Android commands");
+    Stop("stop", "", "Stop the reply"),
+    Compact("compact", "optional focus", "Summarize older messages during a reply"),
+    Help("help", "", "List commands");
 }
 
 internal data class SlashInput(val name: String, val argument: String) {

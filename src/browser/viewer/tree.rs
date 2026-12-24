@@ -9,6 +9,26 @@
 use super::*;
 use crate::browser as screen;
 use crate::config::OutlineEdit;
+use chrono::Datelike;
+
+/// What `?` lists; the footer names only what is used most.
+const KEYS: &[(&str, &str)] = &[
+    ("↑↓ j k", "move"),
+    ("←→ h l", "close or open"),
+    ("space", "open or close"),
+    ("-", "up to the response"),
+    ("e c", "open or close all in the response"),
+    ("E C", "open or close everything"),
+    ("{ }", "previous or next message you sent"),
+    ("gg G", "first or latest"),
+    ("^U ^D", "scroll half a screen"),
+    ("zz zt zb", "center, top or bottom"),
+    ("⏎", "edit your message, or open a subagent"),
+    ("r", "edit your message in place"),
+    ("F", "fork here"),
+    ("o", "continue here, from the list"),
+    ("^X q", "close"),
+];
 
 impl Viewer<'_> {
     /// Handles a key; `Some` closes the viewer. The keys follow Zed's project
@@ -22,6 +42,10 @@ impl Viewer<'_> {
             .modifiers
             .intersects(KeyModifiers::ALT | KeyModifiers::SUPER);
         self.note = None;
+        // Any other key closes the list of keys and does what it does.
+        if std::mem::take(&mut self.help) && matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+            return None;
+        }
         if let Some(pending) = self.pending.take() {
             match (pending, key.code) {
                 ('z', KeyCode::Char('o' | 'l')) => self.open_selected(false),
@@ -48,6 +72,7 @@ impl Viewer<'_> {
             KeyCode::Char('e') if control => self.scroll(1),
             KeyCode::Char('y') if control => self.scroll(-1),
             KeyCode::Char('q') => return Some(Closed::Back),
+            KeyCode::Char('?') => self.help = true,
             KeyCode::Esc => match self.pages.len() {
                 1 => return Some(Closed::Back),
                 _ => {
@@ -717,6 +742,12 @@ impl Viewer<'_> {
         if self.layout.items.is_empty() {
             lines.push(format!("  {}", palette().muted.paint("Nothing said yet.")));
         }
+        if self.help {
+            lines.truncate(1);
+            lines.push(String::new());
+            lines.extend(screen::key_rows(KEYS, width));
+            lines.truncate(height.saturating_sub(1));
+        }
         let footer = clipped(&self.footer(width), width.saturating_sub(1));
         let mut frame = lines.clone();
         frame.push(footer.clone());
@@ -728,18 +759,23 @@ impl Viewer<'_> {
     }
 
     fn thread_times(&self, width: usize) -> Vec<String> {
-        let format = "%Y-%m-%d %H:%M";
-        let started = self
-            .thread
-            .started()
-            .map(|time| time.format(format).to_string());
+        let today = Local::now().date_naive();
+        let brief = |time: chrono::NaiveDateTime| {
+            let format = match time.date() {
+                date if date == today => "%H:%M",
+                date if date.year() == today.year() => "%b %-d %H:%M",
+                _ => "%Y-%m-%d %H:%M",
+            };
+            time.format(format).to_string()
+        };
+        let started = self.thread.started().map(brief);
         let last = self
             .last_message_at
             .and_then(|millis| i64::try_from(millis).ok())
             .and_then(DateTime::from_timestamp_millis)
-            .map(|time| time.with_timezone(&Local).format(format).to_string());
-        let started = format!(" Started: {}", started.as_deref().unwrap_or("—"));
-        let last = format!(" Last message: {}", last.as_deref().unwrap_or("—"));
+            .map(|time| brief(time.with_timezone(&Local).naive_local()));
+        let started = format!(" Started {}", started.as_deref().unwrap_or("—"));
+        let last = format!(" Last message {}", last.as_deref().unwrap_or("—"));
         let pair = format!("{started} ·{last}");
         let width = width.saturating_sub(1);
         let rows = if display_width(&pair) <= width {
@@ -749,6 +785,7 @@ impl Viewer<'_> {
         };
         rows.into_iter()
             .map(|row| clipped(&palette().muted.paint(&row).to_string(), width))
+            .chain([String::new()])
             .collect()
     }
 
@@ -757,11 +794,14 @@ impl Viewer<'_> {
         let page = &self.pages[self.pages.len() - 1];
         let (view, working) = match &page.subject {
             Subject::Thread => (
-                format!("{} · Outline of “{}”", self.origin.label(), self.title),
+                match self.origin {
+                    ThreadOrigin::Agent => format!("{} · agent-started", self.title),
+                    ThreadOrigin::User | ThreadOrigin::Unknown => self.title.clone(),
+                },
                 self.run.is_some(),
             ),
             Subject::Agent { label, working, .. } => {
-                (format!("Subagent “{label}” of “{}”", self.title), *working)
+                (format!("{label} · subagent of {}", self.title), *working)
             }
         };
         let mut tallies = Vec::new();
@@ -780,7 +820,7 @@ impl Viewer<'_> {
                 "close this"
             };
             tallies.push(
-                format!("? waits for approval: {close} to answer")
+                format!("? needs approval: {close} to answer")
                     .yellow()
                     .to_string(),
             );
@@ -799,16 +839,16 @@ impl Viewer<'_> {
     }
 
     fn footer(&mut self, width: usize) -> String {
+        if self.help {
+            return screen::footer(None, " esc back", width);
+        }
         if let Some(pending) = self.pending {
             let keys = match pending {
-                'z' => {
-                    " z: o/c open/close · O/C all under · a toggle · R/M open/close all · z/t/b scroll"
-                }
+                'z' => " z: o/c open/close · R/M all · z/t/b scroll",
                 _ => " g: g first",
             };
             return screen::footer(None, keys, width);
         }
-        let mut keys = vec!["↑↓ move", "←→ close/open", "{ } prompts"];
         let agent = self.selected_agent().is_some();
         let thread = self.pages.len() == 1;
         let prompt = match self.selected() {
@@ -819,30 +859,21 @@ impl Viewer<'_> {
                 .is_some_and(|entry| entry.prompt().is_some()),
             _ => false,
         };
+        let mut keys = vec!["↑↓ move", "←→ fold"];
         if agent {
-            keys.push("⏎ open subagent");
+            keys.push("⏎ open");
         }
         if prompt {
             keys.push(match self.outline_edit {
-                OutlineEdit::InPlace => "⏎ edit here",
-                OutlineEdit::Fork => "⏎ edit in fork · r edit here",
+                OutlineEdit::InPlace => "⏎ edit",
+                OutlineEdit::Fork => "⏎ edit in fork",
             });
         }
-        if thread {
-            keys.push("F fork");
-        }
-        keys.push("c close response · E/C all");
-        if self.page().place != Place::Latest {
-            keys.push("G latest");
-        }
         if self.openable && thread {
-            keys.push("o open here");
+            keys.push("o continue");
         }
-        keys.push(if self.pages.len() > 1 {
-            "esc back"
-        } else {
-            "^X/q close"
-        });
+        keys.push("? keys");
+        keys.push(if thread { "q close" } else { "esc back" });
         let keys = format!(" {}", keys.join(" · "));
         screen::footer(self.note.as_ref(), &keys, width)
     }

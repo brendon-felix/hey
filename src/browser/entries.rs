@@ -860,7 +860,7 @@ impl Entry {
                     lines
                 };
                 let more = match hidden {
-                    0 if text.trim().is_empty() => " · no summary available".to_owned(),
+                    0 if text.trim().is_empty() => String::new(),
                     0 => String::new(),
                     1 => " · 1 line".to_owned(),
                     hidden => format!(" · {hidden} lines"),
@@ -1109,23 +1109,14 @@ impl Agent {
             ),
             AgentState::Stopped => (palette.muted.paint("◇").to_string(), "stopped".to_owned()),
         };
-        let id = self
-            .agent
-            .as_ref()
-            .map(|agent| format!(" · agent {agent}"))
-            .unwrap_or_default();
-        let room = width.saturating_sub(2 + id.chars().count() + 3);
+        let room = width.saturating_sub(2 + 3);
         let said = render::clip(&said, room / 2);
         let label = render::clip(&self.label, room.saturating_sub(said.chars().count()));
         let said = match self.state {
             AgentState::Failed(_) => format!(" · {said}").red().to_string(),
             _ => palette.muted.paint(&format!(" · {said}")).to_string(),
         };
-        format!(
-            "{glyph} {}{}{said}",
-            palette.name.paint(&label).bold(),
-            palette.muted.paint(&id)
-        )
+        format!("{glyph} {}{said}", palette.name.paint(&label).bold())
     }
 
     fn body(&self, width: usize, style: &Style) -> Vec<String> {
@@ -1175,9 +1166,12 @@ impl Agent {
             }
             _ => {}
         }
-        if self.agent.is_some() {
+        if let Some(agent) = &self.agent {
             rows.push(gutter(
-                &palette.muted.paint("→ opens its conversation").to_string(),
+                &palette
+                    .muted
+                    .paint(&format!("⏎ opens its conversation · {agent}"))
+                    .to_string(),
             ));
         }
         rows
@@ -1304,7 +1298,7 @@ mod tests {
     }
 
     #[test]
-    fn thinking_without_a_summary_explains_why_it_cannot_expand() {
+    fn thinking_without_a_summary_does_not_expand() {
         yansi::disable();
         let mut transcript = Transcript::default();
         transcript.advance(&Event::Thought {
@@ -1312,10 +1306,7 @@ mod tests {
         });
         let entry = transcript.entry(0).unwrap();
         assert!(!entry.expandable());
-        assert_eq!(
-            entry.header(80, "*").as_deref(),
-            Some("◇ Thought · no summary available")
-        );
+        assert_eq!(entry.header(80, "*").as_deref(), Some("◇ Thought"));
     }
 
     #[test]

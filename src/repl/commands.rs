@@ -122,14 +122,14 @@ pub const COMMANDS: &[Spec] = &[
         name: "threads",
         aliases: &["load", "l"],
         arg: None,
-        about: "Browse, open, archive and delete conversations",
+        about: "Browse conversations",
         build: |_| Command::Threads,
     },
     Spec {
         name: "resume",
         aliases: &[],
         arg: Some(Arg::Thread),
-        about: "Continue the latest other conversation, or the one named",
+        about: "Continue the previous conversation, or the one named",
         build: Command::Resume,
     },
     Spec {
@@ -143,14 +143,14 @@ pub const COMMANDS: &[Spec] = &[
         name: "edit",
         aliases: &["rewind"],
         arg: None,
-        about: "Edit a message you sent, in a fork or in place, or fork from any point",
+        about: "Edit an earlier message",
         build: |_| Command::Edit,
     },
     Spec {
         name: "outline",
         aliases: &["o", "view", "v"],
         arg: Some(Arg::Agent),
-        about: "Outline this conversation full-screen (Ctrl+X), or one of its subagents",
+        about: "Show the full conversation, or a subagent's",
         build: Command::View,
     },
     Spec {
@@ -171,14 +171,14 @@ pub const COMMANDS: &[Spec] = &[
         name: "open",
         aliases: &["export"],
         arg: Some(Arg::Path),
-        about: "Open this conversation's live Markdown file in $VISUAL/$EDITOR, or save a copy to path",
+        about: "Open as Markdown in your editor, or save to path",
         build: Command::Open,
     },
     Spec {
         name: "compact",
         aliases: &[],
         arg: Some(Arg::Focus),
-        about: "Replace older messages with a summary, keeping what focus names",
+        about: "Summarize older messages, keeping focus",
         build: Command::Compact,
     },
     Spec {
@@ -192,14 +192,14 @@ pub const COMMANDS: &[Spec] = &[
         name: "plan",
         aliases: &[],
         arg: None,
-        about: "Toggle plan mode: only tools that change nothing, until you approve a plan",
+        about: "Toggle plan mode: no changes until you approve a plan",
         build: |_| Command::Plan,
     },
     Spec {
         name: "goal",
         aliases: &[],
         arg: Some(Arg::Condition),
-        about: "Keep working until condition is met; without one, clear it",
+        about: "Keep working until condition is met, or clear it",
         build: Command::Goal,
     },
     Spec {
@@ -213,14 +213,14 @@ pub const COMMANDS: &[Spec] = &[
         name: "host",
         aliases: &[],
         arg: Some(Arg::Host),
-        about: "Show the host the agent runs on, or switch to another",
+        about: "Show or switch host",
         build: Command::Host,
     },
     Spec {
         name: "think",
         aliases: &[],
         arg: Some(Arg::Thinking),
-        about: "Set thinking: off, minimal…max, or default",
+        about: "Set thinking level",
         build: Command::Think,
     },
     Spec {
@@ -234,56 +234,56 @@ pub const COMMANDS: &[Spec] = &[
         name: "mcp-login",
         aliases: &[],
         arg: Some(Arg::McpServer),
-        about: "Sign in to an OAuth MCP server on the active hey host",
+        about: "Sign in to an MCP server",
         build: Command::McpLogin,
     },
     Spec {
         name: "tools",
         aliases: &[],
         arg: None,
-        about: "List tools, their permissions and MCP servers",
+        about: "List tools and permissions",
         build: |_| Command::Tools,
     },
     Spec {
         name: "skills",
         aliases: &[],
         arg: None,
-        about: "List skills, which /name invokes",
+        about: "List skills; /name runs one",
         build: |_| Command::Skills,
     },
     Spec {
         name: "agents",
         aliases: &[],
         arg: None,
-        about: "List the kinds of subagent the agent may start",
+        about: "List subagent types",
         build: |_| Command::Agents,
     },
     Spec {
         name: "memories",
         aliases: &["mem"],
         arg: None,
-        about: "Browse, write, edit and forget what hey remembers",
+        about: "Manage memories",
         build: |_| Command::Memories,
     },
     Spec {
         name: "projects",
         aliases: &["proj"],
         arg: None,
-        about: "Manage projects: locations, host copies and tool permissions",
+        about: "Manage projects",
         build: |_| Command::Projects,
     },
     Spec {
         name: "init",
         aliases: &[],
         arg: None,
-        about: "Have the model write or update the project's AGENTS.md",
+        about: "Write or update AGENTS.md",
         build: |_| Command::Init,
     },
     Spec {
         name: "paste",
         aliases: &[],
         arg: None,
-        about: "Attach the clipboard's image to the next message",
+        about: "Attach the clipboard's image",
         build: |_| Command::Paste,
     },
     Spec {
@@ -300,6 +300,28 @@ pub const COMMANDS: &[Spec] = &[
         about: "Exit hey",
         build: |_| Command::Exit,
     },
+];
+
+/// The commands as `/help` groups them.
+pub const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Conversation",
+        &[
+            "new", "threads", "resume", "fork", "edit", "outline", "compact", "undo",
+        ],
+    ),
+    ("Share", &["copy", "copy-all", "open", "paste"]),
+    (
+        "Agent",
+        &[
+            "model", "think", "plan", "goal", "tools", "skills", "agents",
+        ],
+    ),
+    (
+        "Workspace",
+        &["host", "projects", "memories", "init", "mcp-login", "theme"],
+    ),
+    ("Terminal", &["clear", "help", "exit"]),
 ];
 
 pub fn find(word: &str) -> Option<&'static Spec> {
@@ -347,6 +369,15 @@ pub fn parse(line: &str, is_skill: impl Fn(&str) -> bool) -> Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_lists_every_command_once() {
+        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, names)| *names).collect();
+        let mut all: Vec<_> = COMMANDS.iter().map(|spec| &spec.name).collect();
+        grouped.sort();
+        all.sort();
+        assert_eq!(grouped, all);
+    }
 
     #[test]
     fn parses_messages_commands_skills_and_mistakes() {

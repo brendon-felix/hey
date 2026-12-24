@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Simplify the Android app: a plain new-conversation screen, shorter setup, settings and plan review, and quieter pending messages.
+- Simplify the terminal: `/help` groups commands by task, the outline and conversation list show fewer labels and keys, and `?` lists every key.
 - Surface failed calls in desktop activity and organize the tool inspector around its target, outcome, and output.
 - Use theme-aware tool labels and quieter paths across the REPL, outline, desktop activity, and Android action review.
 - Support native Windows machine runners for bounded reads and separately enabled shell commands.
