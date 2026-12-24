@@ -267,6 +267,39 @@ fn text(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The server a search is limited to; models send `""` for none.
+pub(crate) fn only_server(args: &Value) -> Option<&str> {
+    args.get("server")
+        .and_then(Value::as_str)
+        .filter(|server| !server.trim().is_empty())
+}
+
+/// Why a search found nothing, given the MCP servers `connected` where it ran.
+pub(crate) fn no_match(query: &str, server: Option<&str>, connected: &[&str]) -> String {
+    let servers = match connected {
+        [] => "none".to_owned(),
+        names => names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    match server {
+        Some(server) if server != BUILTIN && !connected.contains(&server) => format!(
+            "No MCP server `{server}` is connected on the machine searched (connected: {servers}). \
+             It may be another machine's, which can be searched with `machine` only while that \
+             machine follows this conversation; `conversation_connections` lists those that do."
+        ),
+        Some(server) if query.trim().is_empty() => {
+            format!("`{server}` has no tools you can look up now.")
+        }
+        _ => format!(
+            "No tool matches `{query}`. Try other words, or an empty query with a `server` to \
+             browse it (connected MCP servers: {servers})."
+        ),
+    }
+}
+
 /// `tool_search` and `mcp_call`, for `deferred`'s servers.
 pub fn tools(
     deferred: &Arc<Deferred>,
@@ -301,7 +334,7 @@ pub fn tools(
                 Box::pin(async move {
                     let query = text(&args, "query").unwrap_or_default();
                     let found: Vec<Value> = deferred
-                        .search(&query, text(&args, "server").as_deref(), permissions.as_deref())
+                        .search(&query, only_server(&args), permissions.as_deref())
                         .into_iter()
                         .map(|(server, tool)| {
                             let ToolDefinition { description, parameters, .. } = tool.tool.definition();
@@ -309,7 +342,11 @@ pub fn tools(
                         })
                         .collect();
                     match found.is_empty() {
-                        true => Ok(ToolOutput::text(format!("No tool matches `{query}`."))),
+                        true => {
+                            let connected: Vec<&str> =
+                                deferred.servers.iter().map(|server| server.name.as_str()).collect();
+                            Ok(ToolOutput::text(no_match(&query, only_server(&args), &connected)))
+                        }
                         false => Ok(ToolOutput::json(Value::Array(found))),
                     }
                 })
@@ -563,6 +600,18 @@ mod tests {
             .unwrap();
         let output = search.run(json!({ "query": "crawl" })).await.unwrap();
         assert_eq!(output.as_json().unwrap()[0]["tool"], "crawl");
+        let output = search
+            .run(json!({ "query": "crawl", "server": "" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            output.as_json().unwrap()[0]["tool"],
+            "crawl",
+            "a blank server is none"
+        );
+        assert!(no_match("click", Some("macos"), &["web"]).contains("No MCP server `macos`"));
+        assert!(no_match("", Some("web"), &["web"]).contains("`web` has no tools"));
+        assert!(no_match("click", None, &[]).contains("No tool matches `click`"));
         let output = call
             .run(json!({ "server": "web", "tool": "scrape", "arguments": { "url": "u" } }))
             .await

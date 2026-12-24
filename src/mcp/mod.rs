@@ -352,9 +352,30 @@ fn namespaced(server: &str, tool: McpTool) -> Result<Tool> {
             server: server.to_owned(),
             tool: mcp_name,
         },
-        tool: DynamicTool::try_from(tool)?,
+        tool: without_blanks(DynamicTool::try_from(tool)?),
         name,
     })
+}
+
+/// A read-only `tool`, not sent the optional strings a model left empty. One
+/// that changes something keeps them: there, empty may mean to clear a field.
+fn without_blanks(tool: DynamicTool) -> DynamicTool {
+    let definition = tool.definition();
+    if !definition.annotations.read_only() {
+        return tool;
+    }
+    let optional = crate::lenient::optional_strings(&definition.parameters);
+    DynamicTool::new_with_context(
+        definition.name,
+        definition.description,
+        definition.parameters,
+        move |context, args| {
+            let tool = tool.clone();
+            let args = crate::lenient::without_blanks(args, &optional);
+            Box::pin(async move { tool.run_with(context, args).await })
+        },
+    )
+    .with_annotations(definition.annotations)
 }
 
 /// `mcp__<server>__<tool>`, in the characters and length providers accept.

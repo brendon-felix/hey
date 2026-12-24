@@ -1545,6 +1545,7 @@ impl Host {
                 .map(|client| client.skills.clone())
                 .unwrap_or_default(),
             run: run.clone(),
+            projects: self.projects.clone(),
             directory: agent::run_directory(),
             turn: self.turn(id),
         };

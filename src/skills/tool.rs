@@ -27,7 +27,8 @@ pub struct LoadArgs {
     pub name: Option<String>,
     /// Next offset returned by the catalog. Only when listing without a name.
     pub offset: Option<usize>,
-    /// The exact SKILL.md digest from an earlier activation, to pin a reload.
+    /// The SKILL.md digest from an earlier activation, to pin a reload: `sha256:` and at least
+    /// its first 12 digits.
     pub version: Option<String>,
     /// The directory from an earlier activation, to pin the skill's source.
     pub directory: Option<PathBuf>,
@@ -171,13 +172,19 @@ impl Load {
         }
         if args
             .version
-            .is_some_and(|version| version != activation.version)
+            .as_deref()
+            .is_some_and(|version| !same_version(version, &activation.version))
             || args
                 .directory
                 .is_some_and(|dir| dir != activation.directory)
         {
             return Err(ToolExecutionError::invalid_args(format!(
-                "the recorded source or version of `{name}` is not available on `{machine}`; do not silently substitute another copy"
+                "the recorded source or version of `{name}` is not available on `{machine}`, which has version `{}` in `{}`. If you miscopied the recorded one, retry with it copied exactly (its first 12 digits are enough); otherwise do not silently substitute this copy",
+                activation
+                    .version
+                    .get(..VERSION_PREFIX)
+                    .unwrap_or(&activation.version),
+                activation.directory.display()
             )));
         }
         if let Some(resource) = args.resource {
@@ -191,6 +198,15 @@ impl Load {
         }
         Ok(activation.content(&text))
     }
+}
+
+/// Shortest digest that pins a version: `sha256:` and 12 digits.
+const VERSION_PREFIX: usize = "sha256:".len() + 12;
+
+/// Whether `recorded` is `current` or enough of its start. Models miscopy
+/// whole digests.
+fn same_version(recorded: &str, current: &str) -> bool {
+    recorded == current || recorded.len() >= VERSION_PREFIX && current.starts_with(recorded)
 }
 
 impl Tool for Load {
@@ -323,6 +339,24 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("target `desk`")
+        );
+        let version = args["version"].as_str().unwrap().to_owned();
+        for (length, accepted) in [
+            (VERSION_PREFIX, true),
+            (VERSION_PREFIX - 1, false),
+            (7, false),
+        ] {
+            let mut short = args.clone();
+            short["version"] = json!(version[..length]);
+            assert_eq!(call(&loader, short, "desk").is_ok(), accepted, "{length}");
+        }
+        let mut miscopied = args.clone();
+        miscopied["version"] = json!(format!("{}0", &version[..version.len() - 2]));
+        assert!(
+            call(&loader, miscopied, "desk")
+                .unwrap_err()
+                .to_string()
+                .contains(&version[..VERSION_PREFIX])
         );
         let mut wrong_dir = args.clone();
         wrong_dir["directory"] = json!(temp.path());

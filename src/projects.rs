@@ -344,6 +344,23 @@ impl Projects {
         self.lock().projects.get(name).cloned()
     }
 
+    /// The machine other than `host` with a project copy that `path` is in,
+    /// and the project's name.
+    pub fn holding(&self, path: &str, host: &str) -> Option<(String, String)> {
+        // A Windows path may be written with either slash.
+        let plain = |path: &str| path.replace('\\', "/").trim_end_matches('/').to_owned();
+        let path = plain(path);
+        self.lock().projects.iter().find_map(|(name, project)| {
+            let (machine, _) = project.locations.iter().find(|(machine, root)| {
+                machine.as_str() != host
+                    && path
+                        .strip_prefix(&plain(root))
+                        .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+            })?;
+            Some((machine.clone(), name.clone()))
+        })
+    }
+
     pub fn all(&self) -> BTreeMap<String, Project> {
         self.lock().projects.clone()
     }

@@ -10,7 +10,7 @@ use rig_core::tool::{
 };
 use rig_tools::fs::{file_change, io_error};
 use rig_tools::workspace::Workspace;
-use rig_tools::{EditArgs, Seen, blocking};
+use rig_tools::{EditArgs, Replacement, Seen, blocking};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -139,7 +139,8 @@ impl Tool for Edit {
     fn description(&self) -> String {
         format!(
             "{} If the file changed since it was last seen, no edits are applied. Read the \
-             relevant lines again, then rebuild the batch from the current text.",
+             relevant lines again unless the error shows them, then rebuild the batch from the \
+             current text.",
             rig_tools::Edit::default().description()
         )
     }
@@ -166,11 +167,22 @@ impl Tool for Edit {
         let workspace = self.workspace.clone();
         let check = path.clone();
         let observed = self.seen.hash(&path);
+        let (observations, edits) = (self.seen.clone(), args.edits.clone());
         let (before, hash) = blocking(move || {
             let before = (&*workspace as &dyn Workspace).read_text(&check)?;
             let hash = content_hash(before.as_bytes());
             if observed.is_some_and(|seen| seen != hash) {
-                return Err(io_error(&check.to_string_lossy(), stale()));
+                let shown = check.to_string_lossy();
+                let Some(current) = current_text(&before, &edits) else {
+                    return Err(io_error(&shown, stale()));
+                };
+                // As after a `read` of these lines, a retry starts from them.
+                observations.saw_whole(&check, &before);
+                return Err(ToolExecutionError::other(format!(
+                    "{shown}: the file changed since it was last seen; nothing was written. The \
+                     lines the edits concern now read as below: check that the edits still fit, \
+                     then send them again, corrected to this text.\n{current}"
+                )));
             }
             Ok((before, hash))
         })
@@ -206,10 +218,86 @@ fn write_annotations() -> ToolAnnotations {
         .with_open_world(false)
 }
 
+/// Lines shown on either side of the text an edit replaces.
+const AROUND: usize = 5;
+
+/// Most bytes of the current text a refused edit shows.
+const SHOWN_BYTES: usize = 12_000;
+
+/// The lines of `text` that `edits` concern, numbered as ranges. `None` when
+/// they cannot all be shown: the text to replace is gone or in several
+/// places, or it is too much. The agent then has to read the file itself.
+fn current_text(text: &str, edits: &[Replacement]) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut ranges = Vec::new();
+    for edit in edits {
+        let old = edit.old_text.as_str();
+        let at = text.find(old).filter(|_| !old.is_empty())?;
+        if text[at + old.len()..].contains(old) {
+            return None;
+        }
+        let first = text[..at].matches('\n').count();
+        let last = first + old.trim_end_matches('\n').matches('\n').count();
+        ranges.push((
+            first.saturating_sub(AROUND),
+            (last + AROUND + 1).min(lines.len()),
+        ));
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some((_, last)) if start <= *last => *last = end.max(*last),
+            _ => merged.push((start, end)),
+        }
+    }
+    let shown = merged
+        .into_iter()
+        .map(|(start, end)| {
+            format!(
+                "[lines {}-{end}]\n{}",
+                start + 1,
+                lines[start..end].join("\n")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!shown.is_empty() && shown.len() <= SHOWN_BYTES).then_some(shown)
+}
+
 pub(crate) fn stale() -> io::Error {
     io::Error::other(
         "the file changed since it was last seen; nothing was written. Use `read` with \
          `offset` and `limit` for the relevant lines, then retry with the current text. \
          Do not retry before rereading or switch to a whole-file write to bypass this check.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_edit_shows_only_the_lines_it_concerns_or_nothing() {
+        let text: String = (1..=100).map(|n| format!("line {n};\n")).collect();
+        let edit = |old: &str| Replacement::new(old, "x");
+        assert_eq!(
+            current_text(&text, &[edit("line 50;\nline 51;\n")]).unwrap(),
+            format!(
+                "[lines 45-56]\n{}",
+                (45..=56)
+                    .map(|n| format!("line {n};"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        );
+        let two = current_text(&text, &[edit("line 90;"), edit("line 1;")]).unwrap();
+        assert!(two.starts_with("[lines 1-6]") && two.contains("[lines 85-95]"));
+        assert!(current_text(&text, &[edit("line 50;"), edit("gone")]).is_none());
+        assert!(
+            current_text(&text, &[edit("line 5")]).is_none(),
+            "ambiguous"
+        );
+        assert!(current_text(&"x".repeat(20_000), &[edit(&"x".repeat(20_000))]).is_none());
+    }
 }

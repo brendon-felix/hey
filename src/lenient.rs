@@ -86,6 +86,31 @@ pub fn normalize(name: &str, mut args: Value) -> Value {
     args
 }
 
+/// The optional arguments of a tool taking `parameters` that are strings.
+pub fn optional_strings(parameters: &Value) -> Vec<String> {
+    let required = parameters["required"].as_array();
+    parameters["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, schema)| {
+            schema["type"] == "string"
+                && !required.is_some_and(|required| required.iter().any(|of| of == name.as_str()))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// `args` without the `optional` ones that are empty: models that fill in
+/// every field send `""` for one they mean to leave out. Required arguments,
+/// such as the content of an empty file, stay.
+pub fn without_blanks(mut args: Value, optional: &[String]) -> Value {
+    if let Some(object) = args.as_object_mut() {
+        object.retain(|name, value| value != "" || !optional.contains(name));
+    }
+    args
+}
+
 /// Renames `from` to `to` unless `to` is already given.
 fn rename(object: &mut Map<String, Value>, from: &[&str], to: &str) {
     for from in from {
@@ -384,6 +409,22 @@ mod tests {
         assert_eq!(normalize("edit", single), expected);
         let broken = json!({"path": "a", "edits": "[{\"old_text\">"});
         assert_eq!(normalize("edit", broken.clone()), broken);
+    }
+
+    #[test]
+    fn only_blank_optional_strings_are_left_out() {
+        let schema = json!({"type": "object", "required": ["content"], "properties": {
+            "content": {"type": "string"}, "mode": {"type": "string"},
+            "cwd": {"type": "string"}, "limit": {"type": "integer"}}});
+        let optional = optional_strings(&schema);
+        assert_eq!(
+            without_blanks(
+                json!({"content": "", "mode": "", "cwd": "a", "limit": 0}),
+                &optional
+            ),
+            json!({"content": "", "cwd": "a", "limit": 0})
+        );
+        assert_eq!(without_blanks(json!("x"), &optional), json!("x"));
     }
 
     #[test]

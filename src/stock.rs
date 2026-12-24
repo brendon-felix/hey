@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::mcp::deferred::rank::{Candidate, ranked};
 use crate::mcp::deferred::{
-    BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, check_gateway,
-    preferred_builtin,
+    BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, check_gateway, no_match,
+    only_server, preferred_builtin,
 };
 use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
@@ -75,6 +75,7 @@ pub(crate) fn prepare(
     let mut mcp_search = None;
     let mut mcp_call = None;
     for tool in tools {
+        let tool = routes.guarded(tool);
         match tool.name().as_str() {
             SEARCH => mcp_search = Some(tool),
             CALL => mcp_call = Some(tool),
@@ -99,6 +100,16 @@ pub(crate) fn prepare(
         let deferred = deferred.clone();
         let permissions = permissions.clone();
         let routes = routes.clone();
+        // The servers of this machine, as its own search names them.
+        let connected: Arc<[String]> = mcp_search
+            .as_ref()
+            .and_then(|tool| {
+                serde_json::from_value(
+                    tool.definition().parameters["properties"]["server"]["enum"].clone(),
+                )
+                .ok()
+            })
+            .unwrap_or_default();
         let mut schema = gateway_schema(&mcp_search, false);
         schema["properties"]["query"] = json!({
             "type":"string",
@@ -109,10 +120,11 @@ pub(crate) fn prepare(
             "Find a few relevant tool schemas and activate them for subsequent calls. Prefer hey's built-ins; look up MCP only for capabilities they don't cover. Call the `call_as` name directly, or use `server` and `tool` with `mcp_call` if no name was activated.",
             schema,
             move |context, args| {
-                let (deferred, permissions, routes, mcp_search) = (deferred.clone(), permissions.clone(), routes.clone(), mcp_search.clone());
+                let (deferred, permissions, routes, mcp_search, connected) = (deferred.clone(), permissions.clone(), routes.clone(), mcp_search.clone(), connected.clone());
                 Box::pin(async move {
                     check_gateway(SEARCH, &args, &routes).map_err(ToolExecutionError::invalid_args)?;
-                    let server = args.get("server").and_then(Value::as_str);
+                    let server = only_server(&args);
+                    let mut explained = None;
                     let query = args.get("query").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let route_args = args.to_string();
                     let target = routes.target_of(SEARCH, &route_args)
@@ -127,11 +139,16 @@ pub(crate) fn prepare(
                         && let Some(search) = mcp_search
                     {
                         let mut relay_args = args.clone();
+                        if server.is_none() && let Some(args) = relay_args.as_object_mut() { args.remove("server"); }
                         if planning { relay_args["server"] = json!(BUILTIN); }
                         let output = search.run_with(context, relay_args).await?;
                         let results = output.as_json().cloned().or_else(|| {
                             output.as_content().iter().find_map(|block| serde_json::from_str(block.as_text()?).ok())
                         });
+                        if remote && results.is_none() {
+                            // The client says why, of the servers it has.
+                            explained = output.as_content().iter().find_map(|block| block.as_text().map(str::to_owned));
+                        }
                         if let Some(Value::Array(results)) = results {
                             found.extend(results.into_iter().filter(|item| {
                                 tool_id(item).is_some_and(|(source, tool)| {
@@ -153,7 +170,8 @@ pub(crate) fn prepare(
                         rank_results(&query, found)
                     };
                     if found.is_empty() {
-                        Ok(ToolOutput::text(format!("No tool matches `{query}`.")))
+                        let connected: Vec<&str> = connected.iter().map(String::as_str).collect();
+                        Ok(ToolOutput::text(explained.unwrap_or_else(|| no_match(&query, server, &connected))))
                     } else {
                         Ok(ToolOutput::json(Value::Array(found)))
                     }
@@ -359,7 +377,12 @@ mod tests {
     #[tokio::test]
     async fn a_gateway_call_rejects_non_host_routes_for_host_only_builtins() {
         let stock = tools(
-            vec![tool("host_only", "host-only test tool")],
+            vec![DynamicTool::new(
+                name("host_only"),
+                "host-only test tool",
+                json!({"type":"object", "properties":{"machine":{"type":"string"}}}),
+                |args| Box::pin(async move { Ok(ToolOutput::json(args)) }),
+            )],
             Arc::default(),
             Arc::new(Routes::host_only("fermi")),
         );
@@ -438,6 +461,7 @@ mod tests {
                 (BUILTIN, "process_list"),
             ),
             (json!({"query":"rename"}), (BUILTIN, "move")),
+            (json!({"query":"rename", "server":""}), (BUILTIN, "move")),
         ];
         for (query, expected) in cases {
             let output = search.run(query.clone()).await.unwrap();

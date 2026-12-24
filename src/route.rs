@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::checkpoint::{self, Turn};
 use crate::host::Run;
+use crate::projects::Projects;
 use crate::protocol::{AgentId, Call, Lent};
 use crate::skills::{self, Found};
 use crate::toolbox::{Place, Toolbox, dynamic};
@@ -34,6 +35,8 @@ pub struct Kit {
     /// The skills on the client's machine, which its agents load there.
     pub client_skills: Vec<crate::skills::Skill>,
     pub run: Arc<Run>,
+    /// Where projects live, to tell which machine a path is on.
+    pub projects: Arc<Projects>,
     /// The local worker run's working directory, also used by its subagents.
     pub directory: Option<std::path::PathBuf>,
     /// Where the answer keeps the files its calls on the host change, for
@@ -90,9 +93,14 @@ impl Kit {
                 .collect(),
         };
         let Some(lent) = &self.lent else {
-            return (own, Arc::new(Routes::host_only(&self.host)), local_mcp);
+            let routes = Routes::host_only(&self.host).with_projects(self.projects.clone());
+            return (own, Arc::new(routes), local_mcp);
         };
-        let routes = Arc::new(Routes::new(&self.host, lent, &own).with_run(self.run.clone()));
+        let routes = Arc::new(
+            Routes::new(&self.host, lent, &own)
+                .with_run(self.run.clone())
+                .with_projects(self.projects.clone()),
+        );
         let mut tools: Vec<DynamicTool> = own
             .into_iter()
             .map(|tool| match routes.on.get(tool.name().as_str()) {
@@ -140,7 +148,10 @@ impl Kit {
                 Box::pin(async move {
                     let machine = take_machine(&mut args);
                     match routes.target(name.as_str(), machine.as_deref()) {
-                        Ok(Target::Host) => tool.run_with(context, args).await,
+                        Ok(Target::Host) => match routes.misplaced(&args) {
+                            Some(error) => Err(ToolExecutionError::invalid_args(error)),
+                            None => tool.run_with(context, args).await,
+                        },
                         Ok(Target::Client(machine)) => {
                             call(&run, machine, name.as_str(), args, tag).await
                         }
@@ -237,6 +248,7 @@ pub struct Routes {
     on: HashMap<String, On>,
     /// The run, whose followers include clients that joined after it began.
     run: Option<Arc<Run>>,
+    projects: Option<Arc<Projects>>,
 }
 
 impl std::fmt::Debug for Routes {
@@ -268,7 +280,8 @@ impl Routes {
         };
         match self.on.get(tool) {
             None if *machine != self.host => Err(format!(
-                "`{tool}` is host-only and cannot run on `{machine}`. Omit the outer `{ARG}` to use the host."
+                "`{tool}` is host-only and cannot run on `{machine}`. Omit the outer `{ARG}` to use the host.{}",
+                runner_hint(machine)
             )),
             Some(On::Client) if Some(machine.as_str()) != self.client.as_deref() => Err(format!(
                 "`{tool}` is only available on `{}`; cannot route it to `{machine}`.",
@@ -310,6 +323,7 @@ impl Routes {
             client: Some(lent.machine.clone()),
             on,
             run: None,
+            projects: None,
         }
     }
 
@@ -317,6 +331,81 @@ impl Routes {
     pub fn with_run(mut self, run: Arc<Run>) -> Self {
         self.run = Some(run);
         self
+    }
+
+    pub fn with_projects(mut self, projects: Arc<Projects>) -> Self {
+        self.projects = Some(projects);
+        self
+    }
+
+    /// `tool`, when it runs only on the host, taking a `machine` that names
+    /// the host and explaining why it cannot run on another. Agents name one
+    /// out of habit, since the tools take it whenever a client is connected.
+    pub(crate) fn guarded(self: &Arc<Self>, tool: DynamicTool) -> DynamicTool {
+        use crate::mcp::deferred::{CALL, SEARCH};
+        use crate::toolbox::{RUNNER_EXEC, RUNNER_READ};
+
+        let definition = tool.definition();
+        let name = definition.name.clone();
+        // The gateways check their route themselves, and a runner is named by
+        // `runner`: a `machine` beside it would be ambiguous.
+        if self.host.is_empty()
+            || self.routable(name.as_str())
+            || matches!(name.as_str(), SEARCH | CALL | RUNNER_READ | RUNNER_EXEC)
+            || definition.parameters["properties"].get(ARG).is_some()
+        {
+            return tool;
+        }
+        let routes = self.clone();
+        DynamicTool::new_with_context(
+            definition.name,
+            definition.description,
+            definition.parameters,
+            move |context, mut args| {
+                let machine = take_machine(&mut args).filter(|machine| !machine.trim().is_empty());
+                let error = match machine {
+                    Some(machine) if machine != routes.host => Some(format!(
+                        "`{name}` did not run: it cannot run on `{machine}` now, only on `{}`, \
+                         where it runs without `{ARG}`.{}",
+                        routes.host,
+                        runner_hint(&machine)
+                    )),
+                    _ => routes.misplaced(&args),
+                };
+                let tool = tool.clone();
+                Box::pin(async move {
+                    match error {
+                        Some(error) => Err(ToolExecutionError::invalid_args(error)),
+                        None => tool.run_with(context, args).await,
+                    }
+                })
+            },
+        )
+        .with_annotations(definition.annotations)
+    }
+
+    /// Why a command cannot start on the host in the `cwd` of `args`: it is
+    /// not there, but in a project's copy on another machine.
+    fn misplaced(&self, args: &Value) -> Option<String> {
+        let cwd = args.get("cwd")?.as_str()?;
+        if std::path::Path::new(cwd).is_dir() {
+            return None;
+        }
+        let (machine, project) = self.projects.as_ref()?.holding(cwd, &self.host)?;
+        let reach = if self.machines().contains(&machine) {
+            format!(" Set `{ARG}` to `{machine}` to run it there.")
+        } else {
+            match runner_hint(&machine) {
+                hint if hint.is_empty() => {
+                    format!(" `{machine}` is not following this conversation.")
+                }
+                hint => hint,
+            }
+        };
+        Some(format!(
+            "the command did not run: `{cwd}` is not on `{}`, but in `{project}` on `{machine}`.{reach}",
+            self.host
+        ))
     }
 
     /// Every machine a call can name: the host, the client that began the
@@ -392,14 +481,34 @@ impl Routes {
             // A call that leaves it out runs where the model runs.
             (Some(On::Either), None) => Ok(Target::Host),
             (Some(On::Either), Some(machine)) => Err(format!(
-                "no machine `{machine}` is following this conversation; `{ARG}` is one of: {}",
+                "no machine `{machine}` is following this conversation; `{ARG}` is one of: {}.{}",
                 self.machines()
                     .iter()
                     .map(|machine| format!("`{machine}`"))
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                runner_hint(machine)
             )),
         }
+    }
+}
+
+/// How to reach `machine` when it is an enrolled runner, which has permissions
+/// of its own, so that a call is never sent there unasked.
+fn runner_hint(machine: &str) -> String {
+    let named = |names: Vec<String>| names.iter().any(|name| name == machine);
+    if named(crate::machine_runner::exec_names()) {
+        format!(
+            " It is an enrolled runner: `{}` with `runner: \"{machine}\"` runs a command there.",
+            crate::toolbox::RUNNER_EXEC
+        )
+    } else if named(crate::machine_runner::names()) {
+        format!(
+            " It is an enrolled runner: `{}` with `runner: \"{machine}\"` reads a file there.",
+            crate::toolbox::RUNNER_READ
+        )
+    } else {
+        String::new()
     }
 }
 
@@ -577,6 +686,55 @@ mod tests {
             Ok(Target::Host),
             "a tool with its own `machine` argument stays the host's"
         );
+    }
+
+    #[tokio::test]
+    async fn a_host_only_tool_takes_the_hosts_name_and_explains_any_other() {
+        let routes = Arc::new(Routes::host_only("fermi"));
+        let echo = DynamicTool::new(
+            ToolName::new("shell").unwrap(),
+            "",
+            json!({"type": "object", "properties": {"command": {"type": "string"}}}),
+            |args| Box::pin(async move { Ok(ToolOutput::json(args)) }),
+        );
+        let tool = routes.guarded(echo);
+        for machine in ["fermi", ""] {
+            let output = tool
+                .run(json!({"command": "a", "machine": machine}))
+                .await
+                .unwrap();
+            assert_eq!(output.as_json(), Some(&json!({"command": "a"})));
+        }
+        let error = tool
+            .run(json!({"command": "a", "machine": "turing"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message().contains("cannot run on `turing`"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_directory_of_another_machines_copy_names_that_machine() {
+        let temp = tempfile::tempdir().unwrap();
+        let projects =
+            Projects::open(temp.path().join("projects.toml"), temp.path().join("dir")).unwrap();
+        let info = crate::projects::ProjectInfo {
+            root: "/nonexistent/turing/hey".into(),
+            remote: None,
+            branch: None,
+            head: None,
+        };
+        projects.observe("turing", &info).unwrap();
+        let routes = Routes::host_only("fermi").with_projects(Arc::new(projects));
+        let error = routes
+            .misplaced(&json!({"cwd": "/nonexistent/turing/hey/src"}))
+            .unwrap();
+        assert!(error.contains("on `turing`"), "{error}");
+        for cwd in ["/nonexistent/turing/heyday", "", "/"] {
+            assert_eq!(routes.misplaced(&json!({"cwd": cwd})), None, "{cwd}");
+        }
     }
 
     #[test]

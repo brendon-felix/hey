@@ -12,7 +12,7 @@ pub(crate) use runner_exec::NAME as RUNNER_EXEC;
 pub(crate) use runner_read::NAME as RUNNER_READ;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use rig_core::message::ToolName;
 use rig_core::serve::adapters::ToolAdapter;
 use rig_core::tool::{DynamicTool, Tool, ToolErrorKind, ToolExecutionError};
 use rig_tools::process::Launcher;
+use rig_tools::workspace::{Stat, Workspace};
 use rig_tools::{Delete, List, Live, Move, Read, Search, Seen, Shell};
 use tokio::sync::watch;
 
@@ -440,7 +441,8 @@ impl Toolbox {
             confine,
             spill: agent::spill(),
         };
-        let background = dynamic(spawn());
+        let located = |tool| located(tool, workspace.clone(), base.clone(), confine);
+        let background = located(dynamic(spawn()));
         let shell = Shell {
             workspace: workspace.clone(),
             launcher,
@@ -449,7 +451,7 @@ impl Toolbox {
             confine,
             ..Shell::default()
         };
-        let shell = backgrounded(dynamic(shell), background.clone());
+        let shell = backgrounded(located(dynamic(shell)), background.clone());
         let builtin = [
             dynamic(Read {
                 workspace: workspace.clone(),
@@ -550,10 +552,11 @@ pub fn dynamic<T: Tool + 'static>(tool: T) -> DynamicTool {
     let name = ToolName::new(T::NAME).expect("built-in tool names are valid");
     let (description, parameters) = (tool.description(), tool.parameters());
     let annotations = tool.annotations();
+    let optional = lenient::optional_strings(&parameters);
     let tool = Arc::new(ToolAdapter::new(tool));
     DynamicTool::new_with_context(name, description, parameters, move |context, args| {
         let tool = tool.clone();
-        let args = lenient::normalize(T::NAME, args);
+        let args = lenient::without_blanks(lenient::normalize(T::NAME, args), &optional);
         Box::pin(async move {
             tool.run_with(context, args)
                 .await
@@ -561,6 +564,56 @@ pub fn dynamic<T: Tool + 'static>(tool: T) -> DynamicTool {
         })
     })
     .with_annotations(annotations)
+}
+
+/// `tool`, which starts a command, checking first that the directory it is to
+/// start in is there: the system reports a missing one as if the shell itself
+/// were missing.
+fn located(
+    tool: DynamicTool,
+    workspace: Arc<Fenced>,
+    base: Option<PathBuf>,
+    confine: bool,
+) -> DynamicTool {
+    let definition = tool.definition();
+    let name = definition.name.clone();
+    DynamicTool::new_with_context(
+        definition.name,
+        definition.description,
+        definition.parameters,
+        move |context, args| {
+            let args = lenient::normalize(name.as_str(), args);
+            let cwd = args["cwd"].as_str().filter(|cwd| !cwd.is_empty());
+            let dir = match cwd {
+                Some(cwd) => {
+                    Some(workspace.join(base.as_deref().unwrap_or(Path::new("")), Path::new(cwd)))
+                }
+                None => base.clone(),
+            };
+            // A confined tool refuses a directory outside its own itself, and
+            // one that cannot be looked at is its to report too.
+            let missing = dir
+                .filter(|_| !confine)
+                .filter(|dir| matches!(workspace.stat(dir), Ok(stat) if stat != Stat::Dir));
+            let tool = tool.clone();
+            Box::pin(async move {
+                if let Some(dir) = missing {
+                    return Err(ToolExecutionError::new(
+                        ToolErrorKind::NotFound,
+                        format!(
+                            "the command did not run: its working directory `{}` is not a \
+                             directory on `{}`, where this call ran. Correct `cwd`, or run the \
+                             command on the machine that has it.",
+                            dir.display(),
+                            machine_name()
+                        ),
+                    ));
+                }
+                tool.run_with(context, args).await
+            })
+        },
+    )
+    .with_annotations(definition.annotations)
 }
 
 /// The longest part of an argument error the model is shown.
@@ -794,11 +847,38 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn stale_edit_refuses_even_a_unique_anchor_and_recovers_after_a_read() {
+    async fn a_missing_working_directory_is_named_and_a_blank_one_is_left_out() {
+        use serde_json::json;
+
+        let toolbox = Toolbox::new(&Config::default()).unwrap();
+        let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
+        for name in ["shell", "bash", "spawn_process"] {
+            let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+            let error = tool
+                .run(json!({"command": "true", "cwd": "/nonexistent/hey"}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), ToolErrorKind::NotFound);
+            assert!(
+                error
+                    .message()
+                    .contains("`/nonexistent/hey` is not a directory")
+            );
+            assert!(error.message().contains(&machine_name()));
+            tool.run(json!({"command": "true", "cwd": ""}))
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_edit_refuses_until_the_current_text_was_shown() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("a.txt");
-        std::fs::write(&file, "target\noriginal\n").unwrap();
+        let filler = "filler\n".repeat(2000);
+        std::fs::write(&file, format!("target\noriginal\n{filler}")).unwrap();
         let toolbox = Toolbox::new(&Config::default()).unwrap();
         let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
         let read = tools.iter().find(|tool| tool.name() == "read").unwrap();
@@ -806,17 +886,26 @@ mod tests {
         let read_args = serde_json::json!({"path": file, "offset": 1, "limit": 2});
         let edit_args =
             serde_json::json!({"path": file, "old_text": "target", "new_text": "updated"});
-        read.run(read_args.clone()).await.unwrap();
-        let external = "target\nchanged by another writer\n";
-        std::fs::write(&file, external).unwrap();
-        for _ in 0..2 {
-            let result = edit.run(edit_args.clone()).await;
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
-            let error = result.unwrap_err();
-            assert!(error.message().contains("changed since"), "{error}");
-            assert!(error.message().contains("`read`"), "{error}");
-        }
         read.run(read_args).await.unwrap();
+        let external = format!("target\nchanged by another writer\n{filler}");
+        std::fs::write(&file, &external).unwrap();
+        // The text to replace is gone, so there is nothing to show: read first.
+        let gone = serde_json::json!({"path": file, "old_text": "original", "new_text": "x"});
+        for _ in 0..2 {
+            let error = edit.run(gone.clone()).await.unwrap_err();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+            assert!(error.message().contains("changed since"), "{error}");
+            assert!(error.message().contains("Use `read`"), "{error}");
+        }
+        // A unique anchor is refused too, but with the lines now around it.
+        let error = edit.run(edit_args.clone()).await.unwrap_err();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), external);
+        assert!(error.message().contains("changed since"), "{error}");
+        assert!(
+            error.message().contains("changed by another writer"),
+            "{error}"
+        );
+        assert!(error.message().len() < 1000, "{error}");
         let bad_batch = serde_json::json!({"path": file, "edits": [
             {"old_text": "target", "new_text": "updated"},
             {"old_text": "original", "new_text": "other"}
@@ -826,7 +915,7 @@ mod tests {
         edit.run(edit_args).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "updated\nchanged by another writer\n"
+            external.replacen("target", "updated", 1)
         );
     }
 

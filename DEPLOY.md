@@ -8,4 +8,6 @@ Build and stage the release before changing the running service. Do not copy a l
 4. From a process outside `hey.service` (for example a detached systemd unit), atomically swap in the staged binary and restart. Do not run the restart from a foreground agent tool inside the service. Start only one host against the store.
 5. Check health, authenticated outbox reads, and that the replacement is serving. A clean restart resumes undispatched follow-ups. A claimed item whose delivery could not be confirmed is retained as **Needs review**, not resent. Steering for a dead run is retained for review, not injected into another run.
 
+A system service has no user session, so `systemctl --user` fails in the agent's shell. If the service's user has lingering enabled (`loginctl enable-linger`), give the service `XDG_RUNTIME_DIR=/run/user/UID` and `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/UID/bus` in a drop-in.
+
 If rollback is necessary, keep the journal untouched. An older binary cannot read or dispatch the shared outbox. Do not send queued items manually on the old binary unless you have checked what was already delivered and reconciled the journal first.
