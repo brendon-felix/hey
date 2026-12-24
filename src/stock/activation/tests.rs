@@ -337,3 +337,64 @@ async fn gate_uses_underlying_annotations_for_typed_and_legacy_calls() {
     );
     assert_eq!(calls.last().unwrap().0, "process_kill");
 }
+
+#[tokio::test]
+async fn a_deferred_tool_called_before_it_is_found_becomes_active_unless_it_is_denied() {
+    let permissions = Arc::new(permissions().for_project(
+        "test",
+        BTreeMap::from([("delete".to_owned(), Permission::Deny)]),
+    ));
+    permissions.allow("process_list");
+    permissions.allow(&mcp_key("demo", "check"));
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let fixture = |tool: &'static str| {
+        let ran = ran.clone();
+        DynamicTool::new(name(tool), "A fixture.", parameters(), move |args| {
+            ran.lock().unwrap().push(tool);
+            Box::pin(async move { Ok(ToolOutput::json(args)) })
+        })
+    };
+    let check = alias("demo", "check", None);
+    let script = MockCompletionModel::from_turns([
+        MockTurn::tool_call("early", "process_list", json!({"id":1})),
+        MockTurn::tool_call("again", "process_list", json!({"id":1})),
+        MockTurn::tool_call("early-mcp", &check, json!({"id":2})),
+        MockTurn::tool_call("again-mcp", &check, json!({"id":2})),
+        MockTurn::tool_call("stale", "mcp__gone__tool_0123", json!({})),
+        MockTurn::tool_call("denied", "delete", json!({"id":3})),
+        MockTurn::text("Done"),
+    ]);
+    let local = vec![mcp("check", fixture("check"))];
+    let mut tools = stand_ins(local.clone(), permissions.clone());
+    tools.extend([fixture("process_list"), fixture("delete")]);
+    let model = crate::agent::Model::scripted("mock/typed", script.clone());
+    let routes = Arc::<Routes>::default();
+    let stock = crate::stock::prepare(tools, local, permissions.clone(), routes.clone());
+    let report = Arc::<Report>::default();
+    crate::agent::builder(&model, stock, routes, permissions, report, None)
+        .add_hook(crate::recovery::Recovery)
+        .default_max_turns(12)
+        .build()
+        .prompt("Go.")
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(ran.lock().unwrap().as_slice(), ["process_list", "check"]);
+    let requests = script.requests();
+    let offered = |request: usize, tool: &str| {
+        requests[request]
+            .tools
+            .iter()
+            .any(|entry| entry.name.as_str() == tool)
+    };
+    assert!(!offered(0, "process_list") && offered(1, "process_list"));
+    assert!(!offered(2, &check) && offered(3, &check));
+    assert!(!offered(6, "delete"));
+    let history = serde_json::to_string(&requests[6].chat_history).unwrap();
+    assert!(history.contains("It is now, so call it again"), "{history}");
+    assert!(history.contains("not active in this run"), "{history}");
+    assert!(
+        history.contains("`delete` is not a tool you have"),
+        "{history}"
+    );
+}

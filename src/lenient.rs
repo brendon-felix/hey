@@ -101,12 +101,29 @@ pub fn optional_strings(parameters: &Value) -> Vec<String> {
         .collect()
 }
 
-/// `args` without the `optional` ones that are empty: models that fill in
-/// every field send `""` for one they mean to leave out. Required arguments,
-/// such as the content of an empty file, stay.
+/// Parts of the names of arguments in which a lone space can be meant.
+const SPACED: &[&str] = &[
+    "text", "content", "sep", "delim", "join", "pad", "fill", "indent", "prefix", "suffix", "char",
+    "pattern", "query", "replace", "quote",
+];
+
+/// Whether `value`, given for the optional string `name`, says nothing.
+fn blank(name: &str, value: &Value) -> bool {
+    let Some(text) = value.as_str() else {
+        return false;
+    };
+    let name = name.to_lowercase();
+    text.is_empty()
+        || text.chars().all(|c| c == ' ') && !SPACED.iter().any(|part| name.contains(part))
+}
+
+/// `args` without the `optional` ones that are blank: models that fill in
+/// every field send `""` or `" "` for one they mean to leave out. Required
+/// arguments, such as the content of an empty file, stay, as do spaces where
+/// they may be meant, such as in a separator.
 pub fn without_blanks(mut args: Value, optional: &[String]) -> Value {
     if let Some(object) = args.as_object_mut() {
-        object.retain(|name, value| value != "" || !optional.contains(name));
+        object.retain(|name, value| !optional.contains(name) || !blank(name, value));
     }
     args
 }
@@ -425,6 +442,13 @@ mod tests {
             json!({"content": "", "cwd": "a", "limit": 0})
         );
         assert_eq!(without_blanks(json!("x"), &optional), json!("x"));
+        assert_eq!(
+            without_blanks(json!({"content": " ", "mode": " ", "cwd": "  "}), &optional),
+            json!({"content": " "})
+        );
+        let meant = ["separator".to_owned(), "text".to_owned(), "eol".to_owned()];
+        let args = json!({"separator": " ", "text": "  ", "eol": "\n"});
+        assert_eq!(without_blanks(args.clone(), &meant), args);
     }
 
     #[test]

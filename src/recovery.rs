@@ -37,7 +37,7 @@ fn feedback(call: &InvalidToolCallContext) -> String {
         )
     };
     format!(
-        "The call failed and nothing ran: {problem}. {usable} Go on with another way, or if \
+        "The call failed and nothing ran, nor did any call sent along with it: {problem}. {usable} Go on with another way, or if \
          you cannot, tell the user what stopped you and ask how to proceed."
     )
 }

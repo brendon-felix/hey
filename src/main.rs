@@ -11,6 +11,7 @@ mod checkpoint;
 mod client;
 mod clipboard;
 mod clipboard_tool;
+mod closest;
 mod compaction;
 mod config;
 mod control;

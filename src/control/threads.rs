@@ -37,6 +37,9 @@ const REPLY_MAX: usize = 20_000;
 /// What `read` shows of each tool result when asked for detail.
 const RESULT_CHARS: usize = 1_500;
 
+/// The most conversations suggested for one not found.
+const SUGGESTED: usize = 5;
+
 const THREADS_GUIDANCE: &str = "Looks at the user's conversations, which are threads on this \
 host, and moves the terminal between them, as the user's `/threads`, `/resume`, `/fork`, \
 `/new` and `/open` do.\n\
@@ -125,6 +128,24 @@ pub fn find<'a>(threads: &'a [ThreadInfo], query: &str) -> Option<&'a ThreadInfo
         })
 }
 
+/// Why `query` names no conversation, with those it may have meant. The
+/// caller chooses: a message must not reach a conversation by a guess.
+fn unmatched(threads: &[ThreadInfo], query: &str, current: &SessionId, other: &str) -> String {
+    let known = threads.iter().map(|thread| {
+        let text = format!("{} {}", thread.summary.id.as_str(), thread.summary);
+        (describe(thread, current), text)
+    });
+    let near = crate::closest::closest(query, known, SUGGESTED);
+    if near.is_empty() {
+        return format!("no conversation matches {query:?}, nor comes close; {other}");
+    }
+    format!(
+        "no conversation matches {query:?}. If you meant one of these, call again with its id as \
+         `thread`; otherwise {other}:\n{}",
+        near.join("\n")
+    )
+}
+
 fn describe(thread: &ThreadInfo, current: &SessionId) -> String {
     let here = if thread.summary.id == *current {
         " (this conversation)"
@@ -134,7 +155,7 @@ fn describe(thread: &ThreadInfo, current: &SessionId) -> String {
     let archived = if thread.archived { ", archived" } else { "" };
     format!(
         "{}  [{}{archived}, {}]  {}{here}",
-        thread.summary.id,
+        thread.summary.id.as_str(),
         format!("{:?}", thread.status).to_lowercase(),
         thread.origin.label(),
         thread.summary.title
@@ -160,8 +181,11 @@ impl Threads {
         find(&threads, query)
             .map(|thread| thread.summary.id.clone())
             .ok_or_else(|| {
-                invalid(format!(
-                    "no conversation matches {query:?}; `list` shows them"
+                invalid(unmatched(
+                    &threads,
+                    query,
+                    &self.ctx.thread,
+                    "`list` shows them all",
                 ))
             })
     }
@@ -182,6 +206,7 @@ impl Threads {
 
     fn read(&self, host: &Host, args: &Args) -> Result<String, ToolExecutionError> {
         let id = self.resolve(host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
+        let name = id.as_str();
         let messages = host
             .thread_messages(&id, args.detail)
             .map_err(|error| failed(format!("{error:#}")))?;
@@ -190,7 +215,7 @@ impl Threads {
             false => transcript::thread(&messages),
         };
         if text.is_empty() {
-            return Ok(format!("Nothing was said in {id} yet."));
+            return Ok(format!("Nothing was said in {name} yet."));
         }
         let wanted = args.last_chars.unwrap_or(READ_CHARS).clamp(1, READ_MAX);
         let (shown, left_out) = tail(&text, wanted);
@@ -201,15 +226,16 @@ impl Threads {
                  `export` writes the whole of it to a file)\n\n"
             ),
         };
-        Ok(format!("Conversation {id}:\n\n{note}{shown}"))
+        Ok(format!("Conversation {name}:\n\n{note}{shown}"))
     }
 
     fn show(&self, thread: SessionId, told: &str) -> Result<String, ToolExecutionError> {
+        let name = thread.as_str();
         self.ctx.terminal(ClientAction::Open {
             thread: thread.clone(),
         })?;
         Ok(format!(
-            "{told} {thread}; the terminal switches once this answer ends."
+            "{told} {name}; the terminal switches once this answer ends."
         ))
     }
 }
@@ -253,13 +279,15 @@ impl Tool for Threads {
             Action::Fork => {
                 let id =
                     self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
+                let name = id.as_str();
                 let copy = host
                     .fork_as(&id, None, ThreadOrigin::Agent)
                     .map_err(|error| failed(format!("{error:#}")))?;
-                match self.show(copy.clone(), &format!("Forked {id} as")) {
+                let made = copy.as_str();
+                match self.show(copy.clone(), &format!("Forked {name} as")) {
                     Ok(told) => Ok(told),
                     Err(_) => Ok(format!(
-                        "Forked {id} as {copy}; there is no terminal to move to it, so it is only \
+                        "Forked {name} as {made}; there is no terminal to move to it, so it is only \
                          there to resume."
                     )),
                 }
@@ -278,11 +306,12 @@ impl Tool for Threads {
             Action::Export => {
                 let id =
                     self.resolve(&host, args.thread.as_deref(), Some(self.ctx.thread.clone()))?;
+                let name = id.as_str();
                 let path = host
                     .export_markdown(&id, args.detail)
                     .map_err(|error| failed(format!("{error:#}")))?;
                 Ok(format!(
-                    "Wrote {} on {}, the {} of {id}. It is as the conversation was when this \
+                    "Wrote {} on {}, the {} of {name}. It is as the conversation was when this \
                      answer began.",
                     path.display(),
                     host.name(),
@@ -319,7 +348,7 @@ impl ThreadMessage {
     fn prompt(&self, message: &str) -> String {
         format!(
             "Message from the agent of conversation {}:\n\n{message}",
-            self.ctx.thread
+            self.ctx.thread.as_str()
         )
     }
 
@@ -331,6 +360,7 @@ impl ThreadMessage {
         target: &SessionId,
         mut events: crate::host::Events,
     ) -> Result<String, ToolExecutionError> {
+        let name = target.as_str();
         let ending = loop {
             let logged = tokio::select! {
                 logged = events.next() => logged,
@@ -341,7 +371,7 @@ impl ThreadMessage {
             };
             let Some(logged) = logged else {
                 return Err(failed(format!(
-                    "the run in {target} ended without saying how"
+                    "the run in {name} ended without saying how"
                 )));
             };
             match logged.event {
@@ -349,7 +379,7 @@ impl ThreadMessage {
                     let ask = match ask {
                         Ask::Tool { name, machine, .. } => Ask::Tool {
                             name,
-                            agent: Some(format!("conversation {target}")),
+                            agent: Some(format!("conversation {}", target.as_str())),
                             machine,
                         },
                         other => other,
@@ -371,12 +401,12 @@ impl ThreadMessage {
             Ending::Answered => {
                 let reply = host.last_reply(target).unwrap_or_default();
                 Ok(format!(
-                    "Conversation {target} answered:\n\n{}",
+                    "Conversation {name} answered:\n\n{}",
                     head(&reply, REPLY_MAX)
                 ))
             }
-            Ending::Interrupted => Err(failed(format!("the run in {target} was interrupted"))),
-            Ending::Failed { error } => Err(failed(format!("the run in {target} failed: {error}"))),
+            Ending::Interrupted => Err(failed(format!("the run in {name} was interrupted"))),
+            Ending::Failed { error } => Err(failed(format!("the run in {name} failed: {error}"))),
         }
     }
 }
@@ -417,8 +447,11 @@ impl Tool for ThreadMessage {
             Some(query) => match find(&threads, query) {
                 Some(found) => (found.summary.id.clone(), true),
                 None => {
-                    return Err(invalid(format!(
-                        "no conversation matches {query:?}; leave `thread` out to start one"
+                    return Err(invalid(unmatched(
+                        &threads,
+                        query,
+                        &self.ctx.thread,
+                        "leave `thread` out to start one, or list them with `threads`",
                     )));
                 }
             },
@@ -428,6 +461,7 @@ impl Tool for ThreadMessage {
                 "that is this conversation; write to the user instead",
             ));
         }
+        let name = target.as_str();
         let wait = args.wait && self.ctx.surface != Surface::Thread;
         let prompt = self.prompt(&args.message);
         let request = RunRequest {
@@ -463,7 +497,7 @@ impl Tool for ThreadMessage {
                         _ => "",
                     };
                     Ok(format!(
-                        "Started {} conversation {target}{note}. It answers on its own; read how \
+                        "Started {} conversation {name}{note}. It answers on its own; read how \
                          it went with `threads` (`read`), or wait for it to message you back.",
                         if existing { "a new answer in" } else { "new" }
                     ))
@@ -476,11 +510,11 @@ impl Tool for ThreadMessage {
                 };
                 match host.steer(&target, steer).await {
                     true => Ok(format!(
-                        "Conversation {target} is answering; its agent is handed your message as \
+                        "Conversation {name} is answering; its agent is handed your message as \
                          soon as it can take it."
                     )),
                     false => Err(failed(format!(
-                        "conversation {target} is finishing its answer; send again in a moment"
+                        "conversation {name} is finishing its answer; send again in a moment"
                     ))),
                 }
             }
@@ -528,5 +562,31 @@ mod tests {
             "Fix the parser"
         );
         assert!(find(&threads, "zzzz").is_none());
+    }
+
+    #[test]
+    fn a_listed_conversation_can_be_found_by_the_id_it_is_listed_with() {
+        // `SessionId` displays as a date, which names no conversation.
+        let threads = [thread("20260102-101500000_ab", "Fix the parser")];
+        let listed = describe(&threads[0], &threads[0].summary.id);
+        let id = listed.split_whitespace().next().unwrap();
+        assert_eq!(id, "20260102-101500000_ab");
+        assert!(find(&threads, id).is_some());
+    }
+
+    #[test]
+    fn a_conversation_not_found_is_answered_with_the_closest_ones_and_their_ids() {
+        let threads = [
+            thread("20260102-101500000_ab", "Fix the parser"),
+            thread("20260101-000000000_cd", "Durable attachment uploads"),
+        ];
+        let query = "Durable Attachment Transfers for Writeback Sync";
+        assert!(find(&threads, query).is_none());
+        let told = unmatched(&threads, query, &threads[0].summary.id, "list them");
+        assert!(told.contains("20260101-000000000_cd") && !told.contains("parser"));
+        let told = unmatched(&threads, "20260102-1015 x", &threads[0].summary.id, "list");
+        assert!(told.contains("20260102-101500000_ab") && told.contains("this conversation"));
+        let told = unmatched(&threads, "zzzz", &threads[0].summary.id, "list them");
+        assert!(told.ends_with("nor comes close; list them"), "{told}");
     }
 }

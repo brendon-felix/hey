@@ -1791,6 +1791,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.11.1",
  "shellexpand",
+ "strsim",
  "syntect",
  "sysinfo",
  "tempfile",

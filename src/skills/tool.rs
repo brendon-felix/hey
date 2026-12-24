@@ -153,9 +153,28 @@ impl Load {
             )));
         }
         let missing = || {
+            // Never names a skill the model may not load, nor the one refused.
+            let names = available()
+                .filter(|skill| skill.name.as_str() != name)
+                .filter(|skill| self.allowed(&skill.dir) && self.allowed(&skill.file()))
+                .map(|skill| {
+                    (
+                        format!("`{}`", skill.name.as_str()),
+                        skill.name.as_str().into(),
+                    )
+                });
+            let near = crate::closest::closest(&name, names, SUGGESTED);
+            let hint = if near.is_empty() {
+                "nothing here has a similar name, so do not guess another".to_owned()
+            } else {
+                format!("the closest are {}", near.join(", "))
+            };
             ToolExecutionError::new(
                 ToolErrorKind::NotFound,
-                format!("no available skill `{name}`; call `skill` without a name to list skills"),
+                format!(
+                    "no available skill `{name}` on `{machine}`; {hint}. `name` is a skill's exact \
+                     name and nothing else; call `skill` without a name to list skills"
+                ),
             )
         };
         let skill = available()
@@ -199,6 +218,9 @@ impl Load {
         Ok(activation.content(&text))
     }
 }
+
+/// The most names suggested for an unknown one.
+const SUGGESTED: usize = 3;
 
 /// Shortest digest that pins a version: `sha256:` and 12 digits.
 const VERSION_PREFIX: usize = "sha256:".len() + 12;
@@ -305,7 +327,21 @@ mod tests {
                 .unwrap()
                 .contains("Do the work.")
         );
-        assert!(call(&loader, json!({"name":"fixture-54"}), "desk").is_err());
+        let error = |args| call(&loader, args, "desk").unwrap_err().to_string();
+        let manual = error(json!({"name":"fixture-54"}));
+        assert!(manual.contains("no available skill `fixture-54`"));
+        assert_eq!(manual.matches("fixture-54").count(), 1, "{manual}");
+        let extra = error(json!({"name":"fixture-53 Nash"}));
+        assert!(extra.contains("closest are `fixture-53`"), "{extra}");
+        assert!(!extra.contains("`fixture-54`"), "{extra}");
+        assert!(error(json!({"name":"merge"})).contains("nothing here has a similar name"));
+        let fenced = found
+            .loader()
+            .excluding(vec![temp.path().join("fixture-53")]);
+        let hidden = call(&fenced, json!({"name":"fixture-53 Nash"}), "desk")
+            .unwrap_err()
+            .to_string();
+        assert!(!hidden.contains("`fixture-53`"), "{hidden}");
         let strict = json!({"name":"fixture-53", "offset":0, "version":"",
             "directory":"", "owner":"", "resource":""});
         assert!(

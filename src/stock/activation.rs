@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rig_agent::agent::{AgentHook, HookContext, OutcomeAction, OutcomeEvent};
+use rig_agent::run::policy::{
+    InvalidToolCallAction, InvalidToolCallContext, InvalidToolCallReason,
+};
 use rig_agent::tool::server::ToolServerHandle;
 use rig_core::tool::{DynamicTool, ToolOutput};
 use serde_json::{Value, json};
@@ -12,7 +15,7 @@ use sha2::{Digest, Sha256};
 
 use super::{BUILTIN, CALL, MAX_FOUND, McpTool, SEARCH, name, tool_id};
 use crate::mcp::deferred::{call_arguments, preferred_builtin, resolved_builtin};
-use crate::permissions::{Permission, Permissions, mcp_key, plans_with};
+use crate::permissions::{Origin, Permission, Permissions, mcp_key, plans_with};
 use crate::route::{ARG, Routes, Target};
 
 // Keep the request small even if the agent repeatedly browses the catalog.
@@ -22,6 +25,8 @@ pub(crate) struct Catalog {
     builtins: Arc<Vec<DynamicTool>>,
     relay: Option<DynamicTool>,
     local: BTreeMap<String, DynamicTool>,
+    /// The server and tool each provider alias of a local MCP tool stands for.
+    aliases: BTreeMap<String, (String, String)>,
 }
 
 impl Catalog {
@@ -30,6 +35,15 @@ impl Catalog {
         relay: Option<DynamicTool>,
         local: Vec<McpTool>,
     ) -> Self {
+        let aliases = local
+            .iter()
+            .filter_map(|tool| match &tool.origin {
+                Origin::Mcp { server, tool } => {
+                    Some((alias(server, tool, None), (server.clone(), tool.clone())))
+                }
+                Origin::Builtin => None,
+            })
+            .collect();
         let local = local
             .into_iter()
             .map(|tool| (tool.origin.identity(&tool.name), tool.tool))
@@ -38,6 +52,7 @@ impl Catalog {
             builtins,
             relay,
             local,
+            aliases,
         }
     }
 
@@ -215,6 +230,38 @@ impl Activation {
         Some(name)
     }
 
+    /// What to tell a model that called `name` before finding it with
+    /// `tool_search`, now that it is active; nothing if it may not have it.
+    /// The call itself is not run: it was written without the tool's schema.
+    fn recover(&self, name: &str, args: &str) -> Option<String> {
+        const UNRUN: &str = "Nothing ran, nor did any call sent along with it";
+        let (server, tool) = match self.catalog.aliases.get(name) {
+            Some((server, tool)) => (server.as_str(), tool.as_str()),
+            None if self.catalog.builtin(name).is_some() => (BUILTIN, name),
+            // An alias from an earlier run, or of a tool on a client.
+            None if name.starts_with("mcp__") && !self.permissions.planning() => {
+                return Some(format!(
+                    "{UNRUN}: `{name}` is not active in this run. Find it again with `{SEARCH}`, \
+                     on the machine it is on, and call the `call_as` name that gives."
+                ));
+            }
+            None => return None,
+        };
+        let target = self.routes.target_of(name, args).unwrap_or(Target::Host);
+        match self.activate(&json!({"server":server,"tool":tool}), &target) {
+            Some(name) => Some(format!(
+                "{UNRUN}: `{name}` was not active yet. It is now, so call it again, following its \
+                 schema, and send the other calls again."
+            )),
+            None if self.active().len() == MAX_ACTIVE => Some(format!(
+                "{UNRUN}: `{name}` is not active, and no more tools can be in this run. Call it \
+                 through `{CALL}` with server `{server}` and tool `{tool}`; `{SEARCH}` gives its \
+                 schema."
+            )),
+            None => None,
+        }
+    }
+
     fn client_mcp(
         &self,
         item: &Value,
@@ -254,6 +301,22 @@ impl Activation {
 pub(crate) struct ActivateTools(pub Arc<Activation>);
 
 impl AgentHook for ActivateTools {
+    async fn on_invalid_tool_call(
+        &self,
+        _ctx: &HookContext,
+        event: &InvalidToolCallContext,
+    ) -> Option<InvalidToolCallAction> {
+        if event.allowed_tools.is_empty()
+            || !matches!(event.reason, InvalidToolCallReason::UnknownTool)
+        {
+            return None;
+        }
+        let args = event.args.as_deref().unwrap_or("{}");
+        self.0
+            .recover(&event.tool_name, args)
+            .map(InvalidToolCallAction::skip)
+    }
+
     async fn on_outcome(&self, _ctx: &HookContext, event: OutcomeEvent<'_>) -> OutcomeAction {
         if event.tool_name() != Some(SEARCH) {
             return OutcomeAction::proceed();

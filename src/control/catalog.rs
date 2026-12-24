@@ -413,7 +413,7 @@ impl Catalog {
         if let Some(memories) = host.memories_file() {
             writeln!(out, "Memories: {}", memories.display()).ok();
         }
-        writeln!(out, "This conversation: {}", self.ctx.thread).ok();
+        writeln!(out, "This conversation: {}", self.ctx.thread.as_str()).ok();
         writeln!(out, "Version: hey {}", env!("CARGO_PKG_VERSION")).ok();
         if let Some(client) = self
             .ctx

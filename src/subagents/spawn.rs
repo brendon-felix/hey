@@ -182,23 +182,16 @@ impl Tool for Resume {
         args: ResumeArgs,
     ) -> Result<Report, ToolExecutionError> {
         let agent = AgentId(args.agent_id);
-        let info = self
+        let label = self
             .0
             .team
-            .roster()
-            .into_iter()
-            .find(|member| member.agent == agent && !member.working)
-            .filter(|_| self.0.team.remembers(&agent))
-            .ok_or_else(|| {
-                ToolExecutionError::invalid_args(
-                    "No finished subagent with that ID in memory; use `subagent_view` to list live agents or `join_agents` for saved reports.",
-                )
-            })?;
+            .resumable(&agent)
+            .map_err(ToolExecutionError::invalid_args)?;
         let mut reports = self
             .0
             .launch(
                 vec![TaskArgs {
-                    label: info.label,
+                    label,
                     message: args.message,
                     artifacts: args.artifacts,
                     agent: Some(agent.0),
@@ -300,9 +293,10 @@ impl Spawn {
                     (agent, Ok(kind))
                 }
                 Some(agent) => {
-                    return Err(ToolExecutionError::invalid_args(format!(
-                        "no agent `{agent}` in memory in this conversation"
-                    )));
+                    let why = self.team.resumable(&agent).err();
+                    return Err(ToolExecutionError::invalid_args(why.unwrap_or_else(|| {
+                        format!("no agent `{agent}` in memory in this conversation")
+                    })));
                 }
                 None => (AgentId::new(), self.kind(task.kind.as_deref())),
             };
@@ -637,7 +631,14 @@ mod tests {
         let saved = &saved.as_json().unwrap()[0];
         assert_eq!(saved["status"], "completed");
         assert_eq!(saved["output"], "the final report");
-        assert!(!reopened.remembers(&AgentId(saved["agent"].as_str().unwrap().into())));
+        let agent = AgentId(saved["agent"].as_str().unwrap().into());
+        assert!(!reopened.remembers(&agent));
+        let gone = reopened.resumable(&agent).unwrap_err();
+        assert!(gone.contains("no longer in memory") && gone.contains(&ids[0]));
+        let mistaken = reopened.resumable(&AgentId(ids[0].clone())).unwrap_err();
+        assert!(mistaken.contains("is a task ID") && mistaken.contains(agent.as_str()));
+        let unknown = reopened.resumable(&AgentId("nope".into())).unwrap_err();
+        assert!(unknown.contains("never had"), "{unknown}");
     }
 
     #[tokio::test]
@@ -660,6 +661,8 @@ mod tests {
                 std::future::pending().await
             });
             running.await.unwrap();
+            let working = team.resumable(&team.roster()[0].agent).unwrap_err();
+            assert!(working.contains("still working") && working.contains(&ids[0]));
             if stopped {
                 run.stop();
             }

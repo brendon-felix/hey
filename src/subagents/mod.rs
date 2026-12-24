@@ -390,6 +390,63 @@ impl Team {
             .is_ok_and(|conversation| !conversation.messages().is_empty())
     }
 
+    /// The label of `agent` if it can be followed up with, else why not and
+    /// what to do instead.
+    fn resumable(&self, agent: &AgentId) -> Result<String, String> {
+        // Only a hint, so an unreadable ledger is as good as an empty one.
+        let tasks = self.tasks.recent(0, usize::MAX).unwrap_or_default();
+        let member = self
+            .roster()
+            .into_iter()
+            .find(|member| &member.agent == agent);
+        let last = tasks.iter().find(|task| &task.agent == agent);
+        let running = last.filter(|task| task.status == tasks::Status::Running);
+        if running.is_some() || member.as_ref().is_some_and(|member| member.working) {
+            let task = running.map_or("its task".into(), |task| format!("`{}`", task.task_id));
+            return Err(format!(
+                "Subagent `{agent}` is still working, so it cannot take a follow-up yet. Wait for \
+                 {task} with `{JOIN}`, then resume it."
+            ));
+        }
+        if self.remembers(agent) {
+            return Ok(member
+                .map(|member| member.label)
+                .or_else(|| last.map(|task| task.label.clone()))
+                .unwrap_or_else(|| "Follow-up".into()));
+        }
+        if let Some(task) = last {
+            return Err(format!(
+                "Subagent `{agent}` ({}) is no longer in memory: the host restarted since, or it \
+                 ended before it answered. Do not retry. Read what it reported with `{JOIN}` and \
+                 task `{}`, then give a new agent that context with `{TOOL}`.",
+                task.label, task.task_id
+            ));
+        }
+        if let Some(task) = tasks.iter().find(|task| task.task_id == agent.as_str()) {
+            return Err(format!(
+                "`{agent}` is a task ID; the agent that did it is `{}`.",
+                task.agent
+            ));
+        }
+        let known: Vec<String> = self
+            .roster()
+            .into_iter()
+            .filter(|member| !member.working && self.remembers(&member.agent))
+            .map(|member| format!("`{}` ({})", member.agent, member.label))
+            .collect();
+        Err(match known.is_empty() {
+            true => format!(
+                "This conversation never had a subagent `{agent}`, and has none to follow up \
+                 with; start one with `{TOOL}`."
+            ),
+            false => format!(
+                "This conversation never had a subagent `{agent}`. Those you can follow up with: \
+                 {}.",
+                known.join(", ")
+            ),
+        })
+    }
+
     fn seen(&self, agent: &AgentId) -> Seen {
         lock(&self.seen).entry(agent.clone()).or_default().clone()
     }

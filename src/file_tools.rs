@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{
-    FilesChanged, Scope, Tool, ToolContext, ToolExecutionError, Touches, args_schema, content_hash,
+    FilesChanged, Scope, Tool, ToolContext, ToolErrorKind, ToolExecutionError, Touches,
+    args_schema, content_hash,
 };
 use rig_tools::fs::{file_change, io_error};
 use rig_tools::workspace::Workspace;
@@ -160,8 +161,10 @@ impl Tool for Edit {
     async fn call(
         &self,
         context: &mut ToolContext,
-        args: EditArgs,
+        mut args: EditArgs,
     ) -> Result<String, ToolExecutionError> {
+        let whole = args.clone();
+        let skipped = drop_unchanging(&mut args.edits);
         let workspace: &dyn Workspace = &*self.workspace;
         let path = workspace.place(self.base.as_deref(), self.confine, &args.path)?;
         let workspace = self.workspace.clone();
@@ -197,7 +200,21 @@ impl Tool for Edit {
             confine: self.confine,
             seen,
         };
-        let output = engine.call(context, args).await?;
+        let mut output = match engine.call(context, args).await {
+            // The whole batch, which cannot apply either, names every edit
+            // that needs fixing by its place in the call.
+            Err(error) if !skipped.is_empty() && error.kind() == ToolErrorKind::InvalidArgs => {
+                return engine.call(context, whole).await;
+            }
+            result => result?,
+        };
+        if !skipped.is_empty() {
+            output.push_str(&format!(
+                "\nSkipped {}: `old_text` and `new_text` are the same. If a change was meant there, \
+                 send it with the right `new_text`.",
+                skipped.join(", ")
+            ));
+        }
         if let Some((_, text)) = engine.seen.text(&path) {
             self.seen.saw_whole(&path, &text);
         } else if let Some(hash) = engine.seen.hash(&path) {
@@ -205,6 +222,25 @@ impl Tool for Edit {
         }
         Ok(output)
     }
+}
+
+/// Takes out of `edits` those that replace a text with itself, naming them,
+/// unless there is no other: then the call as a whole is a mistake.
+fn drop_unchanging(edits: &mut Vec<Replacement>) -> Vec<String> {
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    let same =
+        |edit: &Replacement| !edit.old_text.is_empty() && lf(&edit.old_text) == lf(&edit.new_text);
+    if edits.iter().all(same) {
+        return Vec::new();
+    }
+    let skipped = edits
+        .iter()
+        .enumerate()
+        .filter(|(_, edit)| same(edit))
+        .map(|(index, _)| format!("edits[{index}]"))
+        .collect();
+    edits.retain(|edit| !same(edit));
+    skipped
 }
 
 fn touches(workspace: &dyn Workspace, base: Option<&Path>, path: &str) -> Touches {
@@ -276,6 +312,35 @@ pub(crate) fn stale() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_edit_that_changes_nothing_does_not_hold_up_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let tool = Edit {
+            workspace: Arc::new(Fenced::new(Vec::new())),
+            base: None,
+            confine: false,
+            seen: Seen::default(),
+        };
+        let call = async |edits: Vec<Replacement>| {
+            let args = EditArgs::new(path.to_string_lossy(), edits);
+            tool.call(&mut ToolContext::new(), args).await
+        };
+        let same = || Replacement::new("one", "one");
+        let failed = call(vec![same(), Replacement::new("gone", "x")])
+            .await
+            .unwrap_err();
+        assert!(failed.message().contains("edits[1]"), "{failed}");
+        assert!(call(vec![same()]).await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        let done = call(vec![same(), Replacement::new("two", "2")])
+            .await
+            .unwrap();
+        assert!(done.contains("Skipped edits[0]"), "{done}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\n2\n");
+    }
 
     #[test]
     fn a_refused_edit_shows_only_the_lines_it_concerns_or_nothing() {
