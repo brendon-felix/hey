@@ -65,8 +65,7 @@
 .response-thinking svg { flex:none; width:13px; height:13px; }
 .response-activity > summary { min-height:30px; }
 .activity-group.response-activity > summary { width:fit-content; flex-wrap:wrap; }
-.activity-group.response-activity > summary > strong { color:var(--ink); }
-.activity-categories { min-width:0; }
+.activity-categories { min-width:0; color:var(--ink); }
 .activity-status { display:inline-flex; flex-wrap:wrap; gap:4px 7px; }
 .response-activity .activity-running,
 .response-activity .activity-failure {

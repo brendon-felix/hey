@@ -142,7 +142,7 @@ export function ResponseActivity({ parts, inspect, live, renderAgent }: { parts:
   }
   const label = Object.entries(totals).map(([name, count]) => counted(count, name)).filter(Boolean).join(' · ');
   return <details className="activity-group response-activity">
-    <summary><ChevronRight aria-hidden /><Layers3 aria-hidden /><strong>Activity</strong><span className="activity-categories">{label}</span><Status parts={parts} live={live} /></summary>
+    <summary><ChevronRight aria-hidden /><Layers3 aria-hidden /><span className="activity-categories">{label}</span><Status parts={parts} live={live} /></summary>
     <ActivityList parts={parts} inspect={inspect} live={live} renderAgent={renderAgent} />
   </details>;
 }

@@ -97,8 +97,8 @@ the WorkOS session.
   add, edit, or forget an entry. **Projects** shows registered machine locations
   and filters conversations. Unregistering removes the registry entry, not its
   files or conversations.
-- Responses have visible copy and branch actions. **Activity** groups tools and
-  subagents and shows progress and failures. Thinking shows status and timing
+- Responses have visible copy and branch actions. Collapsible activity
+  groups count tools and subagents and show progress and failures. Thinking shows status and timing
   when available, not the model’s internal reasoning text.
 
 - **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+O** or **⌘/Ctrl+K** searches
