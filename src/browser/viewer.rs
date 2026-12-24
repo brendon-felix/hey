@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -215,10 +216,30 @@ struct Item {
     response: Option<Range<usize>>,
 }
 
+/// A row as shown. Its text is shared with the entry it was drawn for, so
+/// laying out a long page again copies none of it.
+#[derive(Clone, Default)]
+struct Row {
+    indent: &'static str,
+    text: Arc<str>,
+}
+
+impl From<Arc<str>> for Row {
+    fn from(text: Arc<str>) -> Self {
+        Self { indent: "", text }
+    }
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Self {
+        Arc::<str>::from(text).into()
+    }
+}
+
 /// Rows of the page shown, and the rows each item takes.
 #[derive(Default)]
 struct Layout {
-    rows: Vec<String>,
+    rows: Vec<Row>,
     spans: Vec<Range<usize>>,
     items: Vec<Item>,
     /// Rows whose first glyph animates, kept in row order.
@@ -240,9 +261,11 @@ impl Layout {
     fn row(&self, index: usize, spinner: &str) -> Cow<'_, str> {
         let row = &self.rows[index];
         if spinner != SPINNER[0] && self.animated.binary_search(&index).is_ok() {
-            Cow::Owned(row.replacen(SPINNER[0], spinner, 1))
+            Cow::Owned(row.indent.to_owned() + &row.text.replacen(SPINNER[0], spinner, 1))
+        } else if row.indent.is_empty() {
+            Cow::Borrowed(&row.text)
         } else {
-            Cow::Borrowed(row)
+            Cow::Owned(format!("{}{}", row.indent, row.text))
         }
     }
 
@@ -447,7 +470,7 @@ impl<'a> Viewer<'a> {
         if let Some(running) = &opened.snapshot.running {
             transcript.user(&running.prompt);
         }
-        transcript.unfold_as(&root.transcript);
+        transcript.unfold_as(&mut root.transcript);
         *root.transcript_mut() = transcript;
         self.run = opened.events;
         HashSet::clear(&mut self.asking);
@@ -581,7 +604,7 @@ impl<'a> Viewer<'a> {
                 .iter()
                 .for_each(|step| transcript.advance(step));
         }
-        transcript.unfold_as(&page.transcript);
+        transcript.unfold_as(&mut page.transcript);
         *page.transcript_mut() = transcript;
         page.subject = Subject::Agent {
             agent: agent.clone(),
@@ -664,8 +687,15 @@ impl Page {
             return;
         }
         let to = transcript::earlier(&self.messages, self.start + WINDOW, WINDOW);
-        let dropped = Transcript::saved(&self.messages[self.start..to]).len();
-        if to <= self.start || selected < dropped + KEEP_NEAR {
+        if to <= self.start {
+            return;
+        }
+        // This runs with every frame, so it reads where entries came from
+        // rather than building the messages' entries again.
+        let Some(dropped) = self.transcript.first_from(to) else {
+            return;
+        };
+        if selected < dropped + KEEP_NEAR {
             return;
         }
         self.transcript_mut().drop_front(dropped);
@@ -734,17 +764,21 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
         let Some(range) = response else {
             // A user message, or what stands outside any response.
             if !layout.rows.is_empty() {
-                layout.rows.push(String::new());
+                layout.rows.push(Row::default());
             }
             let start = layout.rows.len();
             if let Some(entry) = transcript.entry(at) {
                 match entry.user_text() {
-                    Some(text) if width >= 12 => layout.rows.extend(user_card(text, width)),
+                    Some(text) if width >= 12 => layout
+                        .rows
+                        .extend(user_card(text, width).into_iter().map(Row::from)),
                     _ => {
                         if entry.animated_header() {
                             layout.animated.push(start);
                         }
-                        layout.rows.extend(entry.rows(width, style, spinner));
+                        layout
+                            .rows
+                            .extend(entry.rows(width, style, spinner).into_iter().map(Row::from));
                     }
                 }
             }
@@ -754,7 +788,7 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
         };
         next.next();
         if !layout.rows.is_empty() {
-            layout.rows.push(String::new());
+            layout.rows.push(Row::default());
         }
         let open = transcript
             .entry(range.start)
@@ -764,14 +798,15 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
         if busy {
             layout.animated.push(start);
         }
-        layout.rows.push(response_line(
+        let line = response_line(
             transcript,
             range.clone(),
             open,
             busy,
             spinner,
             if open { width } else { reply_width },
-        ));
+        );
+        layout.rows.push(line.into());
         if !open
             && let Some(reply) = transcript.last_reply(range.clone())
             && let Some(entry) = transcript.entry(reply)
@@ -782,16 +817,17 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
             }
             let hidden = rows.len().saturating_sub(PREVIEW_ROWS);
             if hidden > 0 {
-                layout.rows.push(format!(
+                let more = format!(
                     "{} {}",
                     palette().muted.paint("│"),
                     palette().muted.paint("…").italic()
-                ));
+                );
+                layout.rows.push(more.into());
             }
             layout.rows.extend(
                 rows[hidden..]
                     .iter()
-                    .map(|row| format!("{} {row}", palette().muted.paint("│"))),
+                    .map(|row| Row::from(format!("{} {row}", palette().muted.paint("│")))),
             );
         }
         let parent = layout.items.len();
@@ -809,7 +845,7 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
                 };
                 let compact = entry.compact();
                 if !(previous_compact && compact) {
-                    layout.rows.push(String::new());
+                    layout.rows.push(Row::default());
                 }
                 let start = layout.rows.len();
                 if entry.animated_header() {
@@ -819,7 +855,7 @@ fn layout(transcript: &mut Transcript, width: usize, style: &Style) -> Layout {
                     entry
                         .rows(width.saturating_sub(2), style, spinner)
                         .into_iter()
-                        .map(|row| format!("  {row}")),
+                        .map(|text| Row { indent: "  ", text }),
                 );
                 layout.push(Node::Entry(part), Some(parent), Some(range.clone()), start);
                 previous_compact = compact;
@@ -963,6 +999,15 @@ mod tests {
     use crate::protocol::Event;
     use rig_core::message::{CallId, ToolName, ToolResult, ToolResultContent};
 
+    impl Layout {
+        fn text(&self) -> String {
+            let rows: Vec<_> = (0..self.rows.len())
+                .map(|row| self.row(row, SPINNER[0]))
+                .collect();
+            rows.join("\n")
+        }
+    }
+
     fn style() -> Style {
         Style {
             highlight: false,
@@ -1046,11 +1091,11 @@ mod tests {
         assert_eq!(page.place, Place::Reveal(Node::Entry(13)));
         assert!(page.transcript.get(11).unwrap().group_open());
 
-        let compact = layout(&mut page.transcript, 100, &style()).rows.join("\n");
+        let compact = layout(&mut page.transcript, 100, &style()).text();
         assert!(compact.contains("exit 1 — test render FAILED"), "{compact}");
         assert!(!compact.contains("test log"));
         page.transcript.entry(13).unwrap().set_expanded(true);
-        let expanded = layout(&mut page.transcript, 100, &style()).rows.join("\n");
+        let expanded = layout(&mut page.transcript, 100, &style()).text();
         assert!(expanded.contains("test log") && expanded.contains("[exit code 1]"));
     }
 
@@ -1069,12 +1114,15 @@ mod tests {
                 Node::Response(6)
             ]
         );
-        let prompt_rows = &layout.rows[layout.spans[0].clone()];
+        let prompt_rows: Vec<_> = layout.spans[0]
+            .clone()
+            .map(|row| layout.row(row, SPINNER[0]))
+            .collect();
         assert!(prompt_rows[0].starts_with(&" ".repeat(51)));
         assert!(prompt_rows[1].ends_with("│ first │"));
         assert_eq!(display_width(&prompt_rows[1]), 60);
-        assert!(layout.rows[layout.spans[1].start].starts_with('▸'));
-        let text = layout.rows.join("\n");
+        assert!(layout.rows[layout.spans[1].start].text.starts_with('▸'));
+        let text = layout.text();
         assert!(text.contains("▸ edited 1 file · read 1 file"), "{text}");
         assert!(
             text.contains("│ done with first"),
@@ -1098,7 +1146,7 @@ mod tests {
         // A part of a closed response is found as that response.
         assert_eq!(layout.find(Node::Entry(8)), Some(7));
         assert_eq!(layout.extent(1).end, layout.spans[5].end);
-        let text = layout.rows.join("\n");
+        let text = layout.text();
         assert!(text.contains("▾ edited 1 file"), "{text}");
         assert!(text.contains("  ◇ Thought"), "parts are indented: {text}");
     }
@@ -1154,11 +1202,129 @@ mod tests {
         assert_eq!(layout.find(response), layout.find(part));
 
         layout.refresh(&mut page, 40, &style);
-        assert_eq!(display_width(&layout.rows[0]), 40);
+        assert_eq!(display_width(&layout.rows[0].text), 40);
         let count = layout.items.len();
         page.transcript_mut().user("another prompt");
         layout.refresh(&mut page, 40, &style);
         assert_eq!(layout.items.len(), count + 1);
+    }
+
+    #[test]
+    fn a_refetched_conversation_keeps_the_rows_drawn() {
+        let mut before = transcript();
+        let drawn = before.entry(4).unwrap().rows(60, &style(), SPINNER[0]);
+        let mut after = transcript();
+        after.unfold_as(&mut before);
+        assert!(before.entry(4).unwrap().undrawn());
+        assert!(!after.entry(4).unwrap().undrawn());
+        let kept = after.entry(4).unwrap().rows(60, &style(), SPINNER[0]);
+        assert_eq!(kept, drawn);
+    }
+
+    #[test]
+    fn a_streamed_open_response_shows_what_it_would_whole() {
+        yansi::disable();
+        let mut style = style();
+        style.highlight = true;
+        let mut page = Page::new(Subject::Thread);
+        page.transcript.user("go");
+        let mut layout = Layout::default();
+        let mut events = vec![];
+        for word in ["think\n\n", "hard ", "now"] {
+            events.push(Event::Reasoning { text: word.into() });
+        }
+        events.push(Event::Thought {
+            duration: Duration::from_secs(2),
+        });
+        for name in ["read", "edit"] {
+            events.push(Event::ToolCallStart { name: name.into() });
+            events.push(Event::ToolCall {
+                name: name.into(),
+                args: r#"{"path":"a.rs"}"#.into(),
+                machine: None,
+                call: None,
+            });
+            events.push(Event::Output {
+                text: "out\n".into(),
+            });
+        }
+        for word in ["# Done", "\n\n", "it ", "works\n"] {
+            events.push(Event::Text { text: word.into() });
+        }
+        events.push(Event::PartEnd);
+        for shown in 1..=events.len() {
+            page.transcript_mut().advance(&events[shown - 1]);
+            let mut whole = Transcript::default();
+            whole.user("go");
+            events[..shown]
+                .iter()
+                .for_each(|event| whole.advance(event));
+            for transcript in [page.transcript_mut(), &mut whole] {
+                transcript
+                    .entries()
+                    .for_each(|entry| entry.set_expanded(true));
+                transcript.entry(1).unwrap().set_group_open(true);
+            }
+            layout.refresh(&mut page, 60, &style);
+            assert_eq!(layout.text(), super::layout(&mut whole, 60, &style).text());
+        }
+    }
+
+    /// Prints what a frame costs as an open response streams. Run with
+    /// `cargo test --release streaming_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn streaming_frame_cost() {
+        let mut style = style();
+        style.highlight = true;
+        let mut page = Page::new(Subject::Thread);
+        page.transcript.user("go");
+        for at in 0..200 {
+            page.transcript.advance(&Event::ToolCall {
+                name: "write".into(),
+                args: serde_json::json!({
+                    "path": format!("{at}.rs"),
+                    "content": "let x = 1;\n".repeat(300),
+                })
+                .to_string(),
+                machine: None,
+                call: None,
+            });
+        }
+        page.transcript.entry(1).unwrap().set_group_open(true);
+        let mut layout = Layout::default();
+        page.transcript.advance(&Event::ToolCall {
+            name: "shell".into(),
+            args: r#"{"command":"build"}"#.into(),
+            machine: None,
+            call: None,
+        });
+        page.transcript.entry(201).unwrap().set_expanded(true);
+        page.transcript.advance(&Event::Output {
+            text: "   Compiling some crate v1.0.0 from the registry\n".repeat(5000),
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            page.transcript_mut().advance(&Event::Output {
+                text: "more\n".into(),
+            });
+            layout.refresh(&mut page, 100, &style);
+        }
+        println!("5000 lines of output: {:?} a frame", started.elapsed() / 10);
+        for lines in [100, 1000, 3000] {
+            page.transcript.advance(&Event::Text {
+                text: "Some **bold** text and `code` in a line.\n".repeat(lines),
+            });
+            layout.refresh(&mut page, 100, &style);
+            let started = std::time::Instant::now();
+            for _ in 0..10 {
+                page.transcript_mut().advance(&Event::Text {
+                    text: "more ".into(),
+                });
+                layout.refresh(&mut page, 100, &style);
+            }
+            println!("+{lines} lines: {:?} a frame", started.elapsed() / 10);
+        }
     }
 
     #[test]
@@ -1186,7 +1352,7 @@ mod tests {
     fn selection_does_not_scroll_a_partly_visible_block_into_full_view() {
         let layout = Layout {
             height: 8,
-            rows: vec![String::new(); 24],
+            rows: vec![Row::default(); 24],
             spans: vec![0..3, 4..12, 14..24],
             ..Layout::default()
         };

@@ -144,9 +144,18 @@ fn question(text: &str, width: usize) -> String {
 fn paint(mut lines: Vec<String>, footer: String, height: usize) -> Result<()> {
     lines.resize(height.saturating_sub(1), String::new());
     lines.push(footer);
+    repaint(&lines, &[])
+}
+
+/// Draws the rows of `lines` that differ from `painted`, what the screen
+/// shows; all of them when it had another height.
+fn repaint(lines: &[String], painted: &[String]) -> Result<()> {
     let mut out = stdout().lock();
     queue!(out, BeginSynchronizedUpdate)?;
     for (row, line) in lines.iter().enumerate() {
+        if painted.len() == lines.len() && painted[row] == *line {
+            continue;
+        }
         queue!(
             out,
             cursor::MoveTo(0, row as u16),

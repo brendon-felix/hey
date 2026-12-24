@@ -749,11 +749,11 @@ impl Viewer<'_> {
             lines.truncate(height.saturating_sub(1));
         }
         let footer = clipped(&self.footer(width), width.saturating_sub(1));
-        let mut frame = lines.clone();
-        frame.push(footer.clone());
-        if frame != self.painted {
-            screen::paint(lines, footer, height)?;
-            self.painted = frame;
+        lines.resize(height.saturating_sub(1), String::new());
+        lines.push(footer);
+        if lines != self.painted {
+            screen::repaint(&lines, &self.painted)?;
+            self.painted = lines;
         }
         Ok(())
     }

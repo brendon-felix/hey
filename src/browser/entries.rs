@@ -8,6 +8,7 @@
 //! what the conversation saved, and kept up as its run goes on.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rig_core::message::{AssistantContent, CallId, Message, ToolResult, UserContent};
@@ -34,8 +35,12 @@ pub struct Transcript {
 pub struct Entry {
     kind: Kind,
     expanded: bool,
+    /// Its header, as last drawn.
+    header: Option<Header>,
     /// The rows below its header, as last drawn.
     body: Option<Body>,
+    /// Those of a reply or reasoning instead, kept as its text grows.
+    grown: Option<Box<Grown>>,
     /// The number of lines of folded reasoning at the last width.
     thinking_lines: Option<(usize, usize)>,
     /// The saved message it came from, counted from the first given to
@@ -49,12 +54,24 @@ pub struct Entry {
     group: bool,
 }
 
+struct Header {
+    width: usize,
+    expanded: bool,
+    row: Option<Arc<str>>,
+}
+
 struct Body {
     width: usize,
     expanded: bool,
-    rows: Vec<String>,
+    rows: Vec<Arc<str>>,
 }
 
+struct Grown {
+    width: usize,
+    rows: render::Grown,
+}
+
+#[derive(PartialEq)]
 enum Kind {
     User(String),
     Reply {
@@ -76,10 +93,13 @@ enum Kind {
     Error(String),
 }
 
+#[derive(PartialEq)]
 struct Tool {
     name: String,
     /// Its arguments' JSON, as far as the model has written them.
     args: String,
+    /// The file its arguments name, if any, once they are whole.
+    path: Option<String>,
     machine: Option<String>,
     call: Option<CallId>,
     /// What a command printed as it ran.
@@ -89,6 +109,7 @@ struct Tool {
     outcome: Option<String>,
 }
 
+#[derive(PartialEq)]
 enum ToolState {
     /// The model is writing it.
     Writing,
@@ -100,6 +121,7 @@ enum ToolState {
 }
 
 /// A subagent's task, from the call that started it.
+#[derive(PartialEq)]
 struct Agent {
     agent: Option<AgentId>,
     label: String,
@@ -111,6 +133,7 @@ struct Agent {
     state: AgentState,
 }
 
+#[derive(PartialEq)]
 enum AgentState {
     Waiting,
     Working,
@@ -190,6 +213,13 @@ impl Transcript {
         self.entries.iter_mut()
     }
 
+    /// The first entry from saved message `at` or a later one.
+    pub fn first_from(&self, at: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.at.is_some_and(|from| from >= at))
+    }
+
     /// The subagent the entry at `index` stands for, once it has started.
     pub fn agent(&self, index: usize) -> Option<&AgentId> {
         match &self.entries.get(index)?.kind {
@@ -199,14 +229,28 @@ impl Transcript {
     }
 
     /// Unfolds the entries that unfolded in `before`, a transcript of the
-    /// same conversation, where the two still agree.
-    pub fn unfold_as(&mut self, before: &Transcript) {
-        for (entry, was) in self.entries.iter_mut().zip(&before.entries) {
+    /// same conversation, where the two still agree, and takes the rows
+    /// drawn for what has not changed.
+    pub fn unfold_as(&mut self, before: &mut Transcript) {
+        for (entry, was) in self.entries.iter_mut().zip(&mut before.entries) {
             if std::mem::discriminant(&entry.kind) != std::mem::discriminant(&was.kind) {
                 break;
             }
             entry.expanded = was.expanded;
             entry.group = was.group;
+            if entry.kind == was.kind {
+                entry.header = was.header.take();
+                entry.body = was.body.take();
+                entry.thinking_lines = was.thinking_lines;
+            }
+            if let (
+                Kind::Reply { text, .. } | Kind::Thinking { text, .. },
+                Kind::Reply { text: old, .. } | Kind::Thinking { text: old, .. },
+            ) = (&entry.kind, &was.kind)
+                && text.starts_with(old.as_str())
+            {
+                entry.grown = was.grown.take();
+            }
         }
     }
 
@@ -271,6 +315,7 @@ impl Transcript {
             Event::ToolCallStart { name } => self.push(Kind::Tool(Tool {
                 name: name.clone(),
                 args: String::new(),
+                path: None,
                 machine: None,
                 call: None,
                 output: String::new(),
@@ -278,14 +323,13 @@ impl Transcript {
                 outcome: None,
             })),
             Event::ToolCallArguments { json } => {
-                if let Some(tool) = self
-                    .tools()
-                    .rev()
-                    .find(|tool| matches!(tool.state, ToolState::Writing))
-                {
-                    tool.args.push_str(json);
+                if let Some(at) = self.last_tool(|tool| matches!(tool.state, ToolState::Writing)) {
+                    let entry = &mut self.entries[at];
+                    if let Kind::Tool(tool) = &mut entry.kind {
+                        tool.args.push_str(json);
+                    }
+                    entry.touch();
                 }
-                self.touch_last_tool();
             }
             Event::ToolCall {
                 name,
@@ -299,7 +343,7 @@ impl Transcript {
                     if let Kind::Tool(tool) = &mut entry.kind {
                         tool.output.push_str(text);
                     }
-                    entry.body = None;
+                    entry.touch();
                 }
             }
             Event::ToolResult { result } => self.result(result),
@@ -364,7 +408,7 @@ impl Transcript {
                 }
                 _ => continue,
             }
-            entry.body = None;
+            entry.touch();
         }
     }
 
@@ -379,8 +423,9 @@ impl Transcript {
     fn close(&mut self) {
         if let Some(entry) = self.entries.last_mut()
             && let Kind::Reply { open, .. } | Kind::Thinking { open, .. } = &mut entry.kind
+            && std::mem::take(open)
         {
-            *open = false;
+            entry.touch();
         }
     }
 
@@ -395,7 +440,7 @@ impl Transcript {
                 if let Kind::Reply { text: written, .. } = &mut entry.kind {
                     written.push_str(text);
                 }
-                entry.body = None;
+                entry.touch();
             }
             _ if text.trim().is_empty() => {}
             _ => self.push(Kind::Reply {
@@ -416,8 +461,7 @@ impl Transcript {
                 if let Kind::Thinking { text: written, .. } = &mut entry.kind {
                     written.push_str(text);
                 }
-                entry.body = None;
-                entry.thinking_lines = None;
+                entry.touch();
             }
             _ => self.push(Kind::Thinking {
                 text: text.to_owned(),
@@ -441,6 +485,7 @@ impl Transcript {
                     *took = Some(duration);
                     *open = false;
                 }
+                entry.touch();
             }
             _ => self.push(Kind::Thinking {
                 text: String::new(),
@@ -471,6 +516,7 @@ impl Transcript {
         let tool = Tool {
             name: name.to_owned(),
             args: args.to_owned(),
+            path: path_in(args),
             machine,
             call,
             output: String::new(),
@@ -499,7 +545,7 @@ impl Transcript {
                         tool.outcome = Some(summary);
                     } else {
                         tool.outcome =
-                            render::file_outcome(&tool.name, tool.path().as_deref(), primary);
+                            render::file_outcome(&tool.name, tool.path.as_deref(), primary);
                     }
                 }
                 tool.state = match failed {
@@ -507,7 +553,7 @@ impl Transcript {
                     false => ToolState::Done(text),
                 };
             }
-            entry.body = None;
+            entry.touch();
             return;
         }
         let reports: Vec<Report> = serde_json::from_str(&text).unwrap_or_default();
@@ -536,7 +582,7 @@ impl Transcript {
                 // The call ended, but without a report this card can read.
                 None => AgentState::Done(String::new()),
             };
-            entry.body = None;
+            entry.touch();
         }
     }
 
@@ -562,7 +608,7 @@ impl Transcript {
                     card.agent = Some(agent.clone());
                     card.state = AgentState::Working;
                 }
-                entry.body = None;
+                entry.touch();
             }
             None => self.push(Kind::Agent(Agent {
                 agent: Some(agent.clone()),
@@ -583,22 +629,7 @@ impl Transcript {
             if let Kind::Agent(card) = &mut entry.kind {
                 change(card);
             }
-            entry.body = None;
-        }
-    }
-
-    fn tools(&mut self) -> impl DoubleEndedIterator<Item = &mut Tool> {
-        self.entries
-            .iter_mut()
-            .filter_map(|entry| match &mut entry.kind {
-                Kind::Tool(tool) => Some(tool),
-                _ => None,
-            })
-    }
-
-    fn touch_last_tool(&mut self) {
-        if let Some(at) = self.last_tool(|_| true) {
-            self.entries[at].body = None;
+            entry.touch();
         }
     }
 
@@ -667,7 +698,7 @@ impl Transcript {
                     if matches!(tool.state, ToolState::Failed(_)) {
                         failed += 1;
                     }
-                    let path = tool.path().unwrap_or_default();
+                    let path = tool.path.as_deref().unwrap_or_default();
                     match tool.name.as_str() {
                         "read" => _ = read.insert(path),
                         "write" | "edit" | "move" | "delete" => _ = edited.insert(path),
@@ -746,12 +777,27 @@ impl Entry {
         Self {
             kind,
             expanded: false,
+            header: None,
             body: None,
+            grown: None,
             thinking_lines: None,
             at: None,
             turn: false,
             group: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn undrawn(&self) -> bool {
+        self.header.is_none() && self.body.is_none() && self.grown.is_none()
+    }
+
+    /// Forgets the rows drawn, as it changed. Text only grows, so what is
+    /// kept of it stays right.
+    fn touch(&mut self) {
+        self.header = None;
+        self.body = None;
+        self.thinking_lines = None;
     }
 
     /// Whether the response it starts shows its parts.
@@ -820,8 +866,19 @@ impl Entry {
 
     /// Its rows, none wider than `width`; `spinner` is the frame shown for
     /// what is in progress.
-    pub fn rows(&mut self, width: usize, style: &Style, spinner: &str) -> Vec<String> {
-        let header = self.header(width, spinner);
+    pub fn rows(&mut self, width: usize, style: &Style, spinner: &str) -> Vec<Arc<str>> {
+        let fresh = self
+            .header
+            .as_ref()
+            .is_some_and(|header| header.width == width && header.expanded == self.expanded);
+        if !fresh {
+            self.header = Some(Header {
+                width,
+                expanded: self.expanded,
+                row: self.header(width, spinner).map(Arc::from),
+            });
+        }
+        let header = self.header.as_ref().and_then(|header| header.row.clone());
         header
             .into_iter()
             .chain(self.body(width, style).iter().cloned())
@@ -894,13 +951,39 @@ impl Entry {
         Some(header)
     }
 
-    fn body(&mut self, width: usize, style: &Style) -> &[String] {
+    fn body(&mut self, width: usize, style: &Style) -> &[Arc<str>] {
+        let growing = match &self.kind {
+            Kind::Reply { text, .. } => Some((text.trim_matches('\n'), false)),
+            Kind::Thinking { text, .. } if self.expanded => Some((text.trim(), true)),
+            _ => None,
+        };
+        if let Some((text, thinking)) = growing {
+            self.grown = self.grown.take().filter(|grown| grown.width == width);
+            let grown = self.grown.get_or_insert_with(|| {
+                let rows = match thinking {
+                    true => render::Grown::new(inner(width), None),
+                    false => render::Grown::new(
+                        reply_width(width, style),
+                        style.highlight.then(render::current_theme),
+                    ),
+                };
+                Box::new(Grown { width, rows })
+            });
+            let palette = palette();
+            return grown.rows.rows(text, |row| match thinking {
+                // Without the blank lines between its paragraphs.
+                true if row.trim().is_empty() => None,
+                true => Some(gutter(&palette.muted.paint(&row).italic().to_string())),
+                false => Some(row),
+            });
+        }
         let fresh = self
             .body
             .as_ref()
             .is_some_and(|body| body.width == width && body.expanded == self.expanded);
         if !fresh {
             let rows = self.draw_body(width, style);
+            let rows = rows.into_iter().map(Arc::from).collect();
             self.body = Some(Body {
                 width,
                 expanded: self.expanded,
@@ -925,11 +1008,8 @@ impl Entry {
                     )
                 })
                 .collect(),
-            Kind::Reply { text, .. } => markdown(text, width, style),
-            Kind::Thinking { text, .. } if self.expanded => thinking_rows(text, inner(width))
-                .iter()
-                .map(|row| gutter(&palette.muted.paint(row).italic().to_string()))
-                .collect(),
+            // `body` keeps the rows of text that grows.
+            Kind::Reply { .. } => Vec::new(),
             Kind::Tool(tool) if self.expanded => tool.body(inner(width), style),
             Kind::Agent(agent) if self.expanded => agent.body(inner(width), style),
             Kind::Compacted { summary, .. } if self.expanded => {
@@ -954,14 +1034,6 @@ impl Entry {
 }
 
 impl Tool {
-    /// The file its arguments name, if any.
-    fn path(&self) -> Option<String> {
-        let args: serde_json::Value = serde_json::from_str(&self.args).ok()?;
-        ["path", "from", "file"]
-            .iter()
-            .find_map(|key| args.get(key)?.as_str().map(str::to_owned))
-    }
-
     fn header(&self, width: usize, spinner: &str) -> String {
         let palette = palette();
         let glyph = match &self.state {
@@ -1149,10 +1221,23 @@ impl Agent {
     }
 }
 
+/// The file a call's arguments name, if any.
+fn path_in(args: &str) -> Option<String> {
+    let args: serde_json::Value = serde_json::from_str(args).ok()?;
+    ["path", "from", "file"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str().map(str::to_owned))
+}
+
+/// Columns a reply takes of `width`.
+fn reply_width(width: usize, style: &Style) -> usize {
+    style.wrap.map_or(width, |wrap| wrap.min(width))
+}
+
 /// `text` as a reply shows it: Markdown highlighted when that is on,
 /// wrapped as replies are.
 fn markdown(text: &str, width: usize, style: &Style) -> Vec<String> {
-    let width = style.wrap.map_or(width, |wrap| wrap.min(width));
+    let width = reply_width(width, style);
     let text = text.trim_matches('\n');
     match style.highlight {
         true => render::reply_rows(text, render::current_theme(), width),
@@ -1197,6 +1282,10 @@ mod tests {
                 Kind::Error(_) => "error",
             })
             .collect()
+    }
+
+    fn shown(rows: &[Arc<str>]) -> Vec<&str> {
+        rows.iter().map(|row| &**row).collect()
     }
 
     #[test]
@@ -1307,12 +1396,15 @@ mod tests {
             call: Some(CallId::from_wire("c")),
         });
         let thinking = transcript.entries[0].rows(40, &style, "*");
-        assert_eq!(thinking, ["◇ Thought for 3s · 6 lines"]);
-        assert_eq!(transcript.entries[1].rows(40, &style, "*"), ["* shell ls"]);
+        assert_eq!(shown(&thinking), ["◇ Thought for 3s · 6 lines"]);
+        assert_eq!(
+            shown(&transcript.entries[1].rows(40, &style, "*")),
+            ["* shell ls"]
+        );
 
         transcript.entries[1].set_expanded(true);
         assert_eq!(
-            transcript.entries[1].rows(40, &style, "*"),
+            shown(&transcript.entries[1].rows(40, &style, "*")),
             ["* shell ls", "│ $ ls"]
         );
         transcript.entries[0].set_expanded(true);

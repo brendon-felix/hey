@@ -142,15 +142,72 @@ impl Reply {
 pub fn rows(text: &str, theme: Arc<Theme>, width: usize) -> Vec<String> {
     let mut highlighter = Highlighter::new(theme).ok();
     text.lines()
-        .flat_map(|line| {
-            let line = format!("{}\n", line.replace('\t', "    "));
-            let segments = segments(Part::Text, highlighter.as_mut(), &line, Stage::Complete);
-            wrap::rows(line.trim_end_matches('\n'), width)
-                .iter()
-                .map(|row| paint(&line, &segments, &wrap::trimmed(&line, row)))
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|line| line_rows(line, highlighter.as_mut(), width, Stage::Complete))
         .collect()
+}
+
+fn line_rows(
+    line: &str,
+    highlighter: Option<&mut Highlighter>,
+    width: usize,
+    stage: Stage,
+) -> Vec<String> {
+    let line = format!("{}\n", line.replace('\t', "    "));
+    let segments = segments(Part::Text, highlighter, &line, stage);
+    wrap::rows(line.trim_end_matches('\n'), width)
+        .iter()
+        .map(|row| paint(&line, &segments, &wrap::trimmed(&line, row)))
+        .collect()
+}
+
+/// The rows of a text that only ever grows at its end. Lines already
+/// complete keep their rows, so more text costs only the lines it touches.
+pub struct Grown {
+    width: usize,
+    highlighter: Option<Highlighter>,
+    /// Bytes of the text in complete lines, and the rows those took.
+    read: usize,
+    settled: usize,
+    rows: Vec<Arc<str>>,
+}
+
+impl Grown {
+    /// Rows `width` columns wide, as Markdown highlighted with `theme` if
+    /// there is one, else plain.
+    pub fn new(width: usize, theme: Option<Arc<Theme>>) -> Self {
+        Self {
+            width,
+            highlighter: theme.and_then(|theme| Highlighter::new(theme).ok()),
+            read: 0,
+            settled: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    /// The rows of `text`, which starts with all the text given before.
+    /// `finish` makes each wrapped row the one shown, or drops it.
+    pub fn rows(&mut self, text: &str, finish: impl Fn(String) -> Option<String>) -> &[Arc<str>] {
+        self.rows.truncate(self.settled);
+        let complete = text.rfind('\n').map_or(0, |at| at + 1).max(self.read);
+        for line in text[self.read..complete].lines() {
+            self.line(line, Stage::Complete, &finish);
+        }
+        self.read = complete;
+        self.settled = self.rows.len();
+        for line in text[complete..].lines() {
+            self.line(line, Stage::Open, &finish);
+        }
+        &self.rows
+    }
+
+    fn line(&mut self, line: &str, stage: Stage, finish: impl Fn(String) -> Option<String>) {
+        let rows = match &mut self.highlighter {
+            Some(highlighter) => line_rows(line, Some(highlighter), self.width, stage),
+            None => super::wrapped_line(line, self.width),
+        };
+        self.rows
+            .extend(rows.into_iter().filter_map(finish).map(Arc::from));
+    }
 }
 
 fn segments(
@@ -181,4 +238,27 @@ fn paint(line: &str, segments: &[Segment], row: &Range<usize>) -> String {
             (!span.is_empty()).then(|| line[span].paint(*style).to_string())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_growing_text_has_the_rows_it_has_whole() {
+        yansi::disable();
+        let text = "\n# Title\n\nSome **bold** words\tto wrap, 日本語 too.\r\n\n\n```rust\nlet x = \"a\nb\";\n```\nend\n\n";
+        for theme in [None, Some(theme::current())] {
+            let mut grown = Grown::new(12, theme.clone());
+            for end in (0..=text.len()).filter(|&end| text.is_char_boundary(end)) {
+                let text = text[..end].trim_matches('\n');
+                let whole = match &theme {
+                    Some(theme) => rows(text, theme.clone(), 12),
+                    None => super::super::wrapped(text, 12),
+                };
+                let grown: Vec<&str> = grown.rows(text, Some).iter().map(|row| &**row).collect();
+                assert_eq!(grown, whole, "at {end}");
+            }
+        }
+    }
 }

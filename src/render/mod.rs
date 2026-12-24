@@ -37,7 +37,7 @@ use preview::{Preview, Source};
 pub use code::Code;
 pub use diff::diff_rows;
 pub use link::linkify;
-pub use reply::{Reply, rows as reply_rows};
+pub use reply::{Grown, Reply, rows as reply_rows};
 pub use stream::{FRAME, Stream};
 pub use theme::{Color, Palette, Theme, palette, themes};
 
@@ -521,13 +521,15 @@ pub fn result_summary(text: &str) -> String {
 /// spaces, tabs as four spaces.
 pub fn wrapped(text: &str, width: usize) -> Vec<String> {
     text.lines()
-        .flat_map(|line| {
-            let line = line.replace('\t', "    ").replace('\r', "");
-            wrap::rows(&line, width)
-                .into_iter()
-                .map(|row| line[wrap::trimmed(&line, &row)].to_owned())
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|line| wrapped_line(line, width))
+        .collect()
+}
+
+fn wrapped_line(line: &str, width: usize) -> Vec<String> {
+    let line = line.replace('\t', "    ").replace('\r', "");
+    wrap::rows(&line, width)
+        .into_iter()
+        .map(|row| line[wrap::trimmed(&line, &row)].to_owned())
         .collect()
 }
 

@@ -21,6 +21,12 @@ pub fn rows(line: &str, width: usize) -> Vec<Range<usize>> {
             rows.push(start..at);
             (start, used) = (at, 0);
         }
+        // Most words are plain ASCII, a column a byte, and fit whole.
+        if word.len() <= width.saturating_sub(used) && word.bytes().all(|b| b.is_ascii_graphic()) {
+            used += piece.len();
+            at += piece.len();
+            continue;
+        }
         for (offset, char) in word.char_indices() {
             let char_width = display_width(char.encode_utf8(&mut [0; 4]));
             if used > 0 && used + char_width > width {
