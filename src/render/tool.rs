@@ -19,29 +19,31 @@ pub(super) fn shows_changes(name: &str) -> bool {
     matches!(name, "write" | "edit")
 }
 
-/// The lines a call to `write` or `edit` adds and removes in its file.
-pub(super) fn changes(name: &str, args: &str) -> Option<Vec<(Mark, String)>> {
+/// The lines a call to `write` or `edit` adds and removes in its file, for
+/// each place it changes.
+pub(super) fn changes(name: &str, args: &str) -> Option<Vec<Vec<(Mark, String)>>> {
     let args = serde_json::Value::Object(tool_args(args)?);
-    let lines = match name {
+    let hunks = match name {
         "write" => {
             let write = serde_json::from_value::<WriteArgs>(args).ok()?;
-            write
-                .content
-                .lines()
-                .map(|line| (Mark::Added, line.to_owned()))
-                .collect()
+            let lines = write.content.lines();
+            vec![lines.map(|line| (Mark::Added, line.to_owned())).collect()]
         }
         "edit" => {
             let edit = serde_json::from_value::<EditArgs>(args).ok()?;
             edit.edits
                 .iter()
-                .flat_map(|edit| diff(&edit.old_text, &edit.new_text))
-                .map(|(mark, line)| (mark, line.to_owned()))
+                .map(|edit| {
+                    diff(&edit.old_text, &edit.new_text)
+                        .into_iter()
+                        .map(|(mark, line)| (mark, line.to_owned()))
+                        .collect()
+                })
                 .collect()
         }
         _ => return None,
     };
-    Some(lines)
+    Some(hunks)
 }
 
 /// The lines a call to `todo` shows: its list, each item marked.
@@ -238,8 +240,8 @@ pub(super) fn line(mark: Mark, text: &str) -> String {
     let muted = palette().muted;
     match mark {
         Mark::Printed => format!("  {} {}", muted.paint("│"), muted.paint(text)),
-        Mark::Added => format!("  {}", format!("+ {text}").green()),
-        Mark::Removed => format!("  {}", format!("- {text}").red()),
+        Mark::Added => format!("  {}{text}", mark.sign().green()),
+        Mark::Removed => format!("  {}{text}", mark.sign().red()),
     }
 }
 
@@ -323,7 +325,7 @@ mod tests {
         let args = r#"{"path": "a.md", "content": "hi\n", "machine": "turing"}"#;
         assert_eq!(
             changes("write", args),
-            Some(vec![(Mark::Added, "hi".to_owned())])
+            Some(vec![vec![(Mark::Added, "hi".to_owned())]])
         );
         let explicit = r#"{"path":"a.md","content":"hi\n","mode":"overwrite","machine":"turing"}"#;
         assert_eq!(changes("write", explicit), changes("write", args));

@@ -1013,41 +1013,12 @@ impl Tool {
             return table.lines().map(gutter).collect();
         }
         match (
-            render::changed_lines(&self.name, &self.args),
+            render::diff_rows(&self.name, &self.args, style, width),
             render::todo_rows(&self.name, &self.args),
         ) {
-            (Some(lines), _) => {
+            (Some(changes), _) => {
                 rows.extend(muted("Requested changes"));
-                let mut added = render::Code::new(path.as_deref(), style.highlight);
-                let mut removed = render::Code::new(path.as_deref(), style.highlight);
-                for (mark, line) in lines {
-                    let code = if mark == '-' {
-                        &mut removed
-                    } else {
-                        &mut added
-                    };
-                    if code.is_on() {
-                        let sign = match mark {
-                            '-' => "- ".red().to_string(),
-                            _ => "+ ".green().to_string(),
-                        };
-                        for (n, row) in code
-                            .wrapped(&line, width.saturating_sub(2))
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let sign = if n == 0 { sign.as_str() } else { "  " };
-                            rows.push(gutter(&format!("{sign}{row}")));
-                        }
-                        continue;
-                    }
-                    for row in render::wrapped(&format!("{mark} {line}"), width) {
-                        rows.push(gutter(&match mark {
-                            '-' => row.red().to_string(),
-                            _ => row.green().to_string(),
-                        }));
-                    }
-                }
+                rows.extend(changes.iter().map(|row| gutter(row)));
             }
             (None, Some(todos)) => rows.extend(todos.iter().map(|todo| gutter(todo.trim_start()))),
             (None, None) => match self.name.as_str() {
@@ -1318,6 +1289,7 @@ mod tests {
             thinking_output: crate::config::Output::Preview,
             tool_output: crate::config::Output::Preview,
             subagent_output: crate::config::Output::Preview,
+            diff_layout: crate::config::DiffLayout::Unified,
             preview_after: Duration::ZERO,
             notify_after: None,
         };

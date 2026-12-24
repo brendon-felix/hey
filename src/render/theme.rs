@@ -39,6 +39,21 @@ impl Theme {
             palette,
         }
     }
+
+    /// The background of an added or removed line: a little green or red
+    /// mixed into the theme's own, so code keeps its contrast. Themes that
+    /// leave the background to the terminal have none.
+    pub fn tint(&self, added: bool) -> Option<Color> {
+        const PERCENT: u16 = 15;
+        let Color::Rgb(r, g, b) = self.syntax.settings.background?.into() else {
+            return None;
+        };
+        let (tr, tg, tb) = if added { (0, 180, 60) } else { (220, 40, 50) };
+        let mix = |base: u8, tint: u16| {
+            ((u16::from(base) * (100 - PERCENT) + tint * PERCENT) / 100) as u8
+        };
+        Some(Color::Rgb(mix(r, tr), mix(g, tg), mix(b, tb)))
+    }
 }
 
 pub fn themes() -> Vec<String> {
@@ -160,6 +175,38 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tints_keep_most_of_a_themes_contrast() {
+        let luminance = |r: u8, g: u8, b: u8| {
+            let channel = |value: u8| {
+                let value = f64::from(value) / 255.0;
+                match value <= 0.04045 {
+                    true => value / 12.92,
+                    false => ((value + 0.055) / 1.055).powf(2.4),
+                }
+            };
+            0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+        };
+        let contrast = |a: f64, b: f64| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        for name in [
+            "gruvbox-dark",
+            "gruvbox-light",
+            "Monokai Extended",
+            "GitHub",
+        ] {
+            let theme = Theme::load(name).unwrap();
+            let text = theme.syntax.settings.foreground.unwrap();
+            let text = luminance(text.r, text.g, text.b);
+            for added in [true, false] {
+                let Some(Color::Rgb(r, g, b)) = theme.tint(added) else {
+                    panic!("{name} has no tint");
+                };
+                assert!(contrast(text, luminance(r, g, b)) >= 7.0, "{name}");
+            }
+        }
+        assert_eq!(Theme::load("ansi").unwrap().tint(true), None);
+    }
 
     #[test]
     fn tool_roles_follow_the_theme_and_keep_read_search_and_edit_distinct() {

@@ -3,6 +3,7 @@
 /* -------------------------------------------------------------------------- */
 
 mod code;
+mod diff;
 mod group;
 mod highlight;
 mod link;
@@ -26,7 +27,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use yansi::Paint;
 
 use crate::compaction;
-use crate::config::{Display, Output};
+use crate::config::{DiffLayout, Display, Output};
 use crate::mention;
 use crate::protocol::Event;
 use crate::route;
@@ -34,6 +35,7 @@ use crate::steer;
 use preview::{Preview, Source};
 
 pub use code::Code;
+pub use diff::diff_rows;
 pub use link::linkify;
 pub use reply::{Reply, rows as reply_rows};
 pub use stream::{FRAME, Stream};
@@ -76,6 +78,7 @@ pub struct Style {
     pub thinking_output: Output,
     pub tool_output: Output,
     pub subagent_output: Output,
+    pub diff_layout: DiffLayout,
     /// How long an activity runs before its REPL preview can appear.
     pub preview_after: std::time::Duration,
     /// How long an answer goes before its end is notified.
@@ -90,6 +93,7 @@ impl From<&Display> for Style {
             thinking_output: display.thinking_output,
             tool_output: display.tool_output,
             subagent_output: display.subagent_output,
+            diff_layout: display.diff_layout,
             preview_after: std::time::Duration::from_secs(display.preview_after_secs),
             notify_after: (display.notify_after_secs > 0)
                 .then(|| std::time::Duration::from_secs(display.notify_after_secs)),
@@ -458,17 +462,6 @@ pub fn call_input(args: &str) -> String {
     tool_args(args)
         .and_then(|map| serde_json::to_string_pretty(&serde_json::Value::Object(map)).ok())
         .unwrap_or_else(|| args.to_owned())
-}
-
-/// The lines a call to `write` or `edit` adds, marked `+`, and removes,
-/// marked `-`.
-pub fn changed_lines(name: &str, args: &str) -> Option<Vec<(char, String)>> {
-    let changes = tool::changes(name, args)?;
-    let lines = changes.into_iter().map(|(mark, text)| match mark {
-        tool::Mark::Removed => ('-', text),
-        tool::Mark::Added | tool::Mark::Printed => ('+', text),
-    });
-    Some(lines.collect())
 }
 
 /// The file a call's arguments name, if any.

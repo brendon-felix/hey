@@ -194,7 +194,9 @@ fn change(line: &str, width: usize) -> Row {
         Some(b'-') => Style::new().red(),
         _ => Style::new(),
     };
-    Row::new(&[(&clip(line, width), style)])
+    let line = clip(line, width);
+    let (sign, text) = line.split_at_checked(1).unwrap_or((&line, ""));
+    Row::new(&[(sign, style), (text, Style::new())])
 }
 
 fn reasoning(line: &str, width: usize) -> Vec<Row> {

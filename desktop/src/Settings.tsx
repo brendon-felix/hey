@@ -1,5 +1,6 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react';
 import { Bell, Cpu, Keyboard, Monitor, Plug } from 'lucide-react';
+import type { DiffLayout } from './diffLines';
 import './Settings.css';
 
 export type SettingsSection = 'appearance' | 'notifications' | 'keyboard' | 'connection' | 'models';
@@ -53,12 +54,20 @@ export function SettingsLayout({ section, navigate, connecting, connectionForm, 
   </div>;
 }
 
-export function AppearanceSettings({ mode, onChange }: { mode: AppearanceMode; onChange: (mode: AppearanceMode) => void }) {
+export function AppearanceSettings({ mode, onChange, diffLayout, onDiffLayout }: {
+  mode: AppearanceMode; onChange: (mode: AppearanceMode) => void; diffLayout: DiffLayout; onDiffLayout: (layout: DiffLayout) => void;
+}) {
   return <div className="form settings-card">
     <div className="settings-row">
       <label htmlFor="settings-appearance">Theme</label>
       <select id="settings-appearance" value={mode} onChange={event => onChange(event.target.value as AppearanceMode)}>
         <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select>
+    </div>
+    <div className="settings-row">
+      <label htmlFor="settings-diff-layout">File changes</label>
+      <select id="settings-diff-layout" value={diffLayout} onChange={event => onDiffLayout(event.target.value as DiffLayout)}>
+        <option value="unified">Unified</option><option value="split">Side by side</option>
       </select>
     </div>
   </div>;

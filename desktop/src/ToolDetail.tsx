@@ -3,20 +3,21 @@ import { ChevronRight, CircleAlert, LoaderCircle } from 'lucide-react';
 import { changesOf, distinctLiveOutput, extraArgs, findTool, isShell, pretty, resultImages, toolArgs, toolLabel, toolOutcome, toolResult, withoutShellStatus } from './protocol';
 import type { Part, ToolPart } from './protocol';
 import { CopyButton } from './ResponseActions';
+import { Diff } from './Diff';
 import { Code, TranscriptImage } from './Views';
 import './ToolDetail.css';
 
 const PREVIEW_LINES = 16;
 
 /** Long text starts as a preview: its end while it is written or for a command, else its beginning. */
-function Excerpt({ text, language, preview, tail }: { text: string; language?: string; preview: boolean; tail: boolean }) {
+function Excerpt({ text, language, preview, tail, diff = false }: { text: string; language?: string; preview: boolean; tail: boolean; diff?: boolean }) {
   const [full, setFull] = useState(false);
   const lines = text.split('\n');
   const long = preview && lines.length > PREVIEW_LINES + 4;
   const shown = !long || full ? text : (tail ? lines.slice(-PREVIEW_LINES) : lines.slice(0, PREVIEW_LINES)).join('\n');
   const toggle = long && <button type="button" className="tool-more" aria-expanded={full} onClick={() => setFull(!full)}>
     {full ? 'Show less' : `Show all ${lines.length} lines`}</button>;
-  return <>{tail && toggle}<Code code={shown} language={language} bare />{!tail && toggle}</>;
+  return <>{tail && toggle}{diff ? <Diff text={shown} language={language} /> : <Code code={shown} language={language} bare />}{!tail && toggle}</>;
 }
 
 function ToolCall({ part, running, bundled }: { part: ToolPart; running: boolean; bundled: boolean }) {
@@ -28,13 +29,13 @@ function ToolCall({ part, running, bundled }: { part: ToolPart; running: boolean
   const extras = extraArgs(part);
   const live = distinctLiveOutput(part, result);
   const output = shell ? withoutShellStatus(result) : result;
-  const language = part.name === 'read' ? target.match(/\.([a-z0-9]+)$/i)?.[1] : undefined;
+  const language = part.name === 'read' || changes ? target.match(/\.([a-z0-9]+)$/i)?.[1] : undefined;
   return <div className="tool-call-body">
     {shell && target && <pre className="tool-command"><span aria-hidden>$ </span>{target}</pre>}
     {!!extras.length && <dl className="tool-args">{extras.map(([name, value]) => <div key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{pretty(value)}</dd></div>)}</dl>}
-    {changes && <Excerpt text={changes} language="diff" preview={bundled || running} tail={running} />}
+    {changes && <Excerpt text={changes} language={language} diff preview={bundled || running} tail={running} />}
     {live && !output && <Excerpt text={live} preview tail />}
-    {output && <Excerpt text={output} language={language} preview={bundled} tail={shell} />}
+    {output && <Excerpt text={output} language={part.name === 'read' ? language : undefined} preview={bundled} tail={shell} />}
     {live && output && <details className="tool-extra"><summary>Live output</summary><Code code={live} bare /></details>}
     {images.map((src, i) => <TranscriptImage key={i} src={src} alt="Tool output image" />)}
     {!output && !live && !images.length && !(running && changes) && <p className="tool-empty muted">{running ? part.draft ? 'Writing the call…' : 'Waiting for output…' : part.result == null ? 'No result recorded.' : 'No output.'}</p>}

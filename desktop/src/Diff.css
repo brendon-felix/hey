@@ -1,0 +1,11 @@
+.diff { padding:6px 0; font:12px/1.55 var(--mono); tab-size:4; }
+.diff-hunk + .diff-hunk { margin-top:6px; border-top:1px solid var(--line); padding-top:6px; }
+.diff-line { display:grid; grid-template-columns:2ch minmax(0,1fr); min-height:1.55em; padding:0 12px; }
+.diff-line code { white-space:pre-wrap; overflow-wrap:anywhere; }
+.diff-sign { user-select:none; font-weight:600; }
+.diff-added { background:color-mix(in srgb, var(--green) 14%, transparent); }
+.diff-removed { background:color-mix(in srgb, var(--danger) 14%, transparent); }
+.diff-added > .diff-sign { color:var(--green); }
+.diff-removed > .diff-sign { color:var(--danger); }
+.diff-pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.diff-pair > .diff-line + .diff-line { border-left:1px solid var(--line); }

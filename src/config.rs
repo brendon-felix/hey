@@ -339,6 +339,8 @@ pub struct Display {
     pub thinking_output: Output,
     pub tool_output: Output,
     pub subagent_output: Output,
+    /// How the changes a call makes to a file are laid out.
+    pub diff_layout: DiffLayout,
     /// Seconds an activity runs before its REPL preview can appear.
     pub preview_after_secs: u64,
     /// Seconds an answer takes before its end is notified; 0 never does.
@@ -356,6 +358,7 @@ impl Default for Display {
             thinking_output: Output::Hidden,
             tool_output: Output::Hidden,
             subagent_output: Output::Preview,
+            diff_layout: DiffLayout::Unified,
             preview_after_secs: 5,
             notify_after_secs: 0,
         }
@@ -370,6 +373,15 @@ pub enum Output {
     Full,
     Preview,
     Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffLayout {
+    /// Removed lines above the added ones.
+    Unified,
+    /// Removed lines beside the added ones.
+    Split,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1161,6 +1173,7 @@ mod tests {
             documented.display.subagent_output,
             built_in.display.subagent_output
         );
+        assert_eq!(documented.display.diff_layout, built_in.display.diff_layout);
         assert_eq!(documented.editor.mode, built_in.editor.mode);
         assert_eq!(documented.editor.history_size, built_in.editor.history_size);
         assert_eq!(documented.editor.right_prompt, built_in.editor.right_prompt);

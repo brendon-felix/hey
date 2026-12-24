@@ -5,7 +5,7 @@
 use textwrap::core::display_width;
 
 use super::highlight::Highlighter;
-use super::theme;
+use super::theme::{self, Color};
 
 /// Lines of one file highlighted in its language, or left plain when it
 /// has none or highlighting is off.
@@ -27,12 +27,32 @@ impl Code {
     /// The next line wrapped into rows of at most `width` columns, tabs as
     /// four spaces, each row highlighted.
     pub fn wrapped(&mut self, line: &str, width: usize) -> Vec<String> {
+        self.wrapped_on(line, width, None)
+    }
+
+    /// [`Self::wrapped`], over a background when given one.
+    pub fn wrapped_on(
+        &mut self,
+        line: &str,
+        width: usize,
+        background: Option<Color>,
+    ) -> Vec<String> {
+        let paint = |color: Color, text: &str| match background {
+            Some(background) => color.paint(text).bg(background.into()).to_string(),
+            None => color.paint(text).to_string(),
+        };
         let line = line.replace('\t', "    ").replace('\r', "");
         let rows = super::wrap::rows(&line, width);
         let Some(highlighter) = &mut self.0 else {
             return rows
                 .iter()
-                .map(|row| line[super::wrap::trimmed(&line, row)].to_owned())
+                .map(|row| {
+                    let text = &line[super::wrap::trimmed(&line, row)];
+                    match background {
+                        Some(_) => paint(Color::Default, text),
+                        None => text.to_owned(),
+                    }
+                })
                 .collect();
         };
         let text = format!("{line}\n");
@@ -44,7 +64,7 @@ impl Code {
                     .iter()
                     .filter_map(|(color, range)| {
                         let range = range.start.max(row.start)..range.end.min(row.end);
-                        (range.start < range.end).then(|| color.paint(&text[range]).to_string())
+                        (range.start < range.end).then(|| paint(*color, &text[range]))
                     })
                     .collect()
             })

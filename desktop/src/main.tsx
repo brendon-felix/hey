@@ -7,6 +7,8 @@ import { api, canSteer, defaultUrl, emptyDraft, historyRows, mergeAttachments, m
 import type { Connection, Draft, Part, Request, Row, Thread } from './protocol';
 import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, copy } from './Views';
+import { DiffLayoutContext } from './Diff';
+import type { DiffLayout } from './diffLines';
 import { ToolDetail } from './ToolDetail';
 import { toolsTitle } from './ResponseActivity';
 import type { ToolPart } from './protocol';
@@ -104,6 +106,8 @@ function App() {
   const [sidebar, setSidebar] = useState(stored('sidebar', 'open') === 'open');
   const [vimEnabled, setVimEnabled] = useState(stored('vim', 'on') === 'on');
   useEffect(() => { store('vim', vimEnabled ? 'on' : 'off'); }, [vimEnabled]);
+  const [diffLayout, setDiffLayout] = useState<DiffLayout>(() => stored('diff-layout') === 'split' ? 'split' : 'unified');
+  useEffect(() => { store('diff-layout', diffLayout); }, [diffLayout]);
   const [desktopNotifications, setDesktopNotifications] = useState(() => stored('desktop-notifications') === 'on');
   useEffect(() => { store('desktop-notifications', desktopNotifications ? 'on' : 'off'); }, [desktopNotifications]);
   const vi = useRef(new ViNavigation());
@@ -840,13 +844,13 @@ function App() {
         connect={(command, args) => void connect(command, args)} forget={() => void forgetConnection()} working={connecting} error={connectError} feedback={connectFeedback} prompt={devicePrompt}
         openVerification={url => { setConnectError(''); void invoke('open_link', { url }).catch(e => setConnectError(messageOf(e))); }}
         cancelSignIn={() => void invoke('cancel_workos').catch(e => setConnectError(messageOf(e)))} onDirty={markConnectionDirty} />}>
-      {sh.section === 'appearance' && <AppearanceSettings mode={mode} onChange={setMode} />}
+      {sh.section === 'appearance' && <AppearanceSettings mode={mode} onChange={setMode} diffLayout={diffLayout} onDiffLayout={setDiffLayout} />}
       {sh.section === 'notifications' && <NotificationSettings enabled={desktopNotifications} onChange={setDesktopNotifications} />}
       {sh.section === 'keyboard' && <KeyboardSettings isMac={isMac} vimEnabled={vimEnabled} onChange={setVimEnabled} />}
       {sh.section === 'models' && <ModelSettings connection={connection} model={model} models={workspace.models} onSelect={setModel} onKeyDown={pickerKeys}
         thinking={thinking} setThinking={setThinking} systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt} />}
     </SettingsLayout>;
-    if (sh.type === 'tool') return <ToolDetail tools={sh.tools} focus={sh.focus} saved={rows.flatMap(row => row.parts ?? [])} live={view?.run && !view.run.end ? view.run.parts : []} />;
+    if (sh.type === 'tool') return <DiffLayoutContext.Provider value={diffLayout}><ToolDetail tools={sh.tools} focus={sh.focus} saved={rows.flatMap(row => row.parts ?? [])} live={view?.run && !view.run.end ? view.run.parts : []} /></DiffLayoutContext.Provider>;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
     if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} onDirty={onDirty} submit={(text) => void attempt(async () => {
       savingEdit.current = sh.type === 'text' && text !== (sh.initial ?? '');

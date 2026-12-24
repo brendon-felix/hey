@@ -76,6 +76,10 @@ thinking_output = "hidden"
 tool_output = "hidden"
 # Subagent activity, with a separate preview for each subagent.
 subagent_output = "preview"
+# How file changes show in the outline and in full tool output. "unified" puts
+# removed lines above added ones, "split" side by side where there is room
+# (about 80 columns). Preview boxes are always unified.
+diff_layout = "unified"
 # Seconds each activity runs before the REPL shows a preview box. 0 shows
 # previews immediately. Explicit "full" output, tables and errors are not
 # delayed. With tool_output = "preview", slow result-only calls show a box

@@ -16,7 +16,7 @@ use super::preview::{Call, Preview, Source};
 use super::reply::{Part, Reply};
 use super::tool::{self, Mark, line};
 use super::{
-    CallStatus, Style, animations, call_line, call_path, clip, compacted, link, live_clock,
+    CallStatus, Style, animations, call_line, call_path, clip, compacted, diff, link, live_clock,
     machine_arg, palette, screen, summarize_args, terminal_height, terminal_width, theme, thought,
     thought_text,
 };
@@ -617,7 +617,7 @@ impl Stream {
             self.end_preview(Ending::Interrupted);
             let mut preview = Preview::new(Source::Changes);
             preview.code_of(self.style.highlight.then_some(path).flatten());
-            for (mark, text) in changes {
+            for (mark, text) in changes.iter().flatten() {
                 preview.push(&format!("{}{text}\n", mark.sign()));
             }
             self.preview_since = entry.started;
@@ -634,15 +634,24 @@ impl Stream {
             ..entry
         });
         match self.style.tool_output {
-            Output::Full => changes
+            // Piped output keeps its lines whole.
+            Output::Full if !std::io::stdout().is_terminal() => changes
                 .iter()
+                .flatten()
                 .for_each(|(mark, text)| screen::line(line(*mark, text))),
+            Output::Full => {
+                let width = self.style.width().saturating_sub(2);
+                diff::rows(&changes, path.as_deref(), &self.style, width)
+                    .iter()
+                    .for_each(|row| screen::line(format_args!("  {row}")));
+            }
             Output::Preview => {
                 let mut preview = Preview::new(Source::Changes);
                 preview.code_of(self.style.highlight.then_some(path).flatten());
                 preview.push(
                     &changes
                         .iter()
+                        .flatten()
                         .map(|(mark, text)| format!("{}{text}\n", mark.sign()))
                         .collect::<String>(),
                 );
@@ -1259,6 +1268,7 @@ mod tests {
             thinking_output: Output::Hidden,
             tool_output,
             subagent_output: Output::Hidden,
+            diff_layout: crate::config::DiffLayout::Unified,
             preview_after: Duration::ZERO,
             notify_after: None,
         }

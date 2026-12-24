@@ -970,6 +970,7 @@ mod tests {
             thinking_output: crate::config::Output::Preview,
             tool_output: crate::config::Output::Preview,
             subagent_output: crate::config::Output::Preview,
+            diff_layout: crate::config::DiffLayout::Unified,
             preview_after: Duration::ZERO,
             notify_after: None,
         }
