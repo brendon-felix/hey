@@ -1,7 +1,7 @@
 import { createContext, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleHelp, Clipboard, Code2, FileText, GitFork, Layers3, LoaderCircle, Pencil, Search, Settings2, Square, Terminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, CircleHelp, Clipboard, Code2, FileText, GitFork, Layers3, LoaderCircle, Pencil, Search, Settings2, Square, Terminal, X } from 'lucide-react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -10,7 +10,7 @@ import 'katex/dist/katex.min.css';
 import { MermaidDiagram } from './MermaidDiagram';
 import { bracketMath, imageSource } from './richContent';
 import type { Ask, Part, Row } from './protocol';
-import { changesOf, isFileChange, isShell, pretty, replyText, resultImages, toolLabel, toolResult } from './protocol';
+import { changesOf, distinctLiveOutput, isFileChange, isShell, pretty, replyText, resultImages, toolLabel, toolOutcome, toolResult } from './protocol';
 
 export const copy = (text: string) => navigator.clipboard.writeText(text);
 export function IconButton({ label, children, onClick, className = '', disabled = false }: { label: string; children: ReactNode; onClick: () => void; className?: string; disabled?: boolean }) {
@@ -85,14 +85,21 @@ const toolIcons = { command: Terminal, 'file change': Pencil, 'file read': FileT
 const counted = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
 type ActivityItem = { start: number; tools: ToolPart[] } | { start: number; part: Exclude<Part, ToolPart> };
 
+function FailureCount({ count }: { count: number }) {
+  if (!count) return null;
+  return <span className="activity-failure"><CircleAlert aria-hidden />{count} failed</span>;
+}
+
 function ToolRow({ part, inspect }: { part: ToolPart; inspect: (part: Part) => void }) {
   const category = toolCategory(part);
   const Icon = toolIcons[category];
   const detail = toolLabel(part);
+  const outcome = toolOutcome(part);
   return <button type="button" className="action-row" data-tool-category={category} onClick={() => inspect(part)}>
     <Icon className="action-icon" aria-hidden /><strong>{part.name.replaceAll('_', ' ')}</strong>
     <span className="action-target" title={detail}>{detail}</span>
     {part.machine && <small className="action-machine" title={part.machine}>{part.machine}</small>}
+    {outcome?.failed && <span className="action-failure" title={outcome.label}><CircleAlert aria-hidden />{outcome.label}</span>}
     <ChevronRight aria-hidden />
   </button>;
 }
@@ -112,7 +119,7 @@ function ActivityList({ parts, inspect }: { parts: Part[]; inspect: (part: Part)
       if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={inspect} />;
       const category = toolCategory(first);
       const Icon = toolIcons[category];
-      return <details className="activity-branch" data-tool-category={category} key={item.start}><summary><ChevronRight /><Icon className="action-icon" /><strong>{counted(item.tools.length, category)}</strong></summary>
+      return <details className="activity-branch" data-tool-category={category} key={item.start}><summary><ChevronRight /><Icon className="action-icon" /><strong>{counted(item.tools.length, category)}</strong><FailureCount count={item.tools.filter(tool => toolOutcome(tool)?.failed).length} /></summary>
         <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={inspect} />)}</div>
       </details>;
     }
@@ -150,8 +157,9 @@ export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: 
         else if (p.kind === 'agent') totals.subagent++;
         else if (p.kind === 'thought') totals['reasoning block']++;
       }
+      const failed = batch.filter(p => p.kind === 'tool' ? toolOutcome(p)?.failed : p.kind === 'agent' && p.error).length;
       const label = Object.entries(totals).map(([name, count]) => counted(count, name)).filter(Boolean).join(' · ');
-      return <details className="activity-group" key={start}><summary><ChevronRight /><Layers3 /><strong>{label}</strong></summary>
+      return <details className="activity-group" key={start}><summary><ChevronRight /><Layers3 /><strong>{label}</strong><FailureCount count={failed} /></summary>
         <ActivityList parts={batch} inspect={inspect} /></details>;
     }
     if (part.kind === 'text') return <RichText key={start} source={part.text} complete={part.closed === true} />;
@@ -177,13 +185,23 @@ export function ToolDetail({ part }: { part: Extract<Part, { kind: 'tool' }> }) 
   const result = toolResult(part.result);
   const changes = changesOf(part);
   const images = resultImages(part.result);
-  return <div className="tool-detail">{part.machine && <p className="muted">Executed on {part.machine}</p>}
+  const target = toolLabel(part);
+  const outcome = toolOutcome(part);
+  const output = distinctLiveOutput(part, result);
+  return <div className="tool-detail">
+    {(target || part.machine || outcome) && <dl className="tool-context">
+      {target && <div className="tool-context-target"><dt>{isShell(part.name) ? 'Command' : 'Target'}</dt><dd><code>{target}</code></dd></div>}
+      {part.machine && <div><dt>Machine</dt><dd>{part.machine}</dd></div>}
+      {outcome && <div><dt>Result</dt><dd className={outcome.failed ? 'action-error' : ''}>{outcome.label}</dd></div>}
+    </dl>}
     {changes && <Code code={changes} language="diff" label="File changes" />}
-    {part.output && <Code code={part.output} label="Live output" />}
     {result && <Code code={result} label={isShell(part.name) ? 'Command result' : 'Result'} />}
     {images.map((src, i) => <TranscriptImage key={i} src={src} alt="Tool output image" />)}
-    {!result && !part.output && !images.length && <p className="muted">No output recorded yet.</p>}
-    {args && <details open={!changes && !result && !part.output}><summary>Inputs</summary><Code code={args} language="json" /></details>}</div>;
+    {output && (result || images.length ? <details className="tool-extra"><summary>Live output</summary><Code code={output} label="Live output" /></details>
+      : <Code code={output} label="Live output" />)}
+    {!changes && !result && !output && !images.length && <p className="tool-empty muted">No output recorded yet.</p>}
+    {args && <details className="tool-extra" open={!changes && !result && !output && !images.length}><summary>Inputs</summary><Code code={args} language="json" /></details>}
+  </div>;
 }
 
 export function ApprovalCard({ ask, answer, busy }: { ask: Ask; answer: (decision: string | { answer: string }) => void; busy: boolean }) {

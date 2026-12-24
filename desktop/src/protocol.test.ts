@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { applyEvent, canSteer, historyRows, mergeAttachments, newThreadId, readFiles, replyText, toolResult } from './protocol';
+import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, newThreadId, readFiles, replyText, toolOutcome, toolResult } from './protocol';
 import type { Event, Run } from './protocol';
 
 const emptyRun = (): Run => ({ cursor: -1, prompt: '', approvals: {}, parts: [], status: 'Waiting' });
@@ -152,4 +152,21 @@ test('the total attachment budget is checked across independent picks', () => {
 test('new IDs use the server’s file-safe timestamp and random suffix format', () => {
   const id = newThreadId(new Date(2026, 11, 16, 22, 21, 5, 470), 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
   assert.equal(id, '20261216-222105470_aaaaaaaabbbbcccc');
+});
+
+test('tool outcomes distinguish process exit, timeout, failure and unfinished calls', () => {
+  const shell = { kind: 'tool', name: 'shell', args: {} } as const;
+  const result = (text: string) => ({ content: [{ text }, { text: 'Hook notes' }] });
+  assert.equal(toolOutcome(shell), undefined);
+  assert.deepEqual(toolOutcome({ ...shell, result: result('[exit code 1]\nnoise\n[exit code 0]') }), { label: 'Exit 0', failed: false });
+  assert.deepEqual(toolOutcome({ ...shell, result: result('output\n[exit code 17]') }), { label: 'Exit 17', failed: true });
+  assert.deepEqual(toolOutcome({ ...shell, result: result('[timed out after 5s and stopped. It printed nothing]') }), { label: 'Timed out', failed: true });
+  assert.deepEqual(toolOutcome({ ...shell, name: 'read', result: { is_error: true } }), { label: 'Failed', failed: true });
+});
+
+test('the inspector keeps distinct live output but drops duplicate terminal logs', () => {
+  const part = { kind: 'tool', name: 'shell', args: {}, output: 'hello\n' } as const;
+  assert.equal(distinctLiveOutput(part, 'hello\n[exit code 1]'), '');
+  assert.equal(distinctLiveOutput(part, 'final\n[exit code 0]'), 'hello\n');
+  assert.equal(distinctLiveOutput({ ...part, name: 'read' }, 'hello'), '');
 });

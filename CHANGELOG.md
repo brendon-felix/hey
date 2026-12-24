@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Surface failed calls in desktop activity and organize the tool inspector around its target, outcome, and output.
 - Use theme-aware tool labels and quieter paths across the REPL, outline, desktop activity, and Android action review.
 - Support native Windows machine runners for bounded reads and separately enabled shell commands.
 

@@ -245,6 +245,27 @@ export function toolResult(result: unknown): string {
   return blocks.filter(block => block?.type !== 'image').map(block => typeof block?.text === 'string' ? block.text : pretty(block)).join('\n');
 }
 
+const shellStatus = /(?:^|\n)\[(?:exit code (-?\d+)|(timed out|stopped)[^\r\n]*)\]\s*$/;
+
+export function distinctLiveOutput(part: Extract<Part, { kind: 'tool' }>, result: string): string {
+  const live = part.output?.trimEnd();
+  const final = isShell(part.name) ? result.replace(shellStatus, '') : result;
+  return live && live !== final.trimEnd() && live !== result.trimEnd() ? part.output ?? '' : '';
+}
+
+// A command can fail even when the host returned a normal tool result.
+// Only the final status in its primary block counts, not arbitrary output.
+export function toolOutcome(part: Extract<Part, { kind: 'tool' }>): { label: string; failed: boolean } | undefined {
+  if (part.result == null) return;
+  const result = part.result as { is_error?: boolean; content?: { text?: string }[] };
+  const primary = Array.isArray(result.content) ? result.content.find(block => typeof block?.text === 'string')?.text : undefined;
+  const status = isShell(part.name) ? primary?.match(shellStatus) : undefined;
+  if (result.is_error === true) return { label: 'Failed', failed: true };
+  if (status?.[1] !== undefined) return { label: `Exit ${status[1]}`, failed: Number(status[1]) !== 0 };
+  if (status) return { label: status[2] === 'timed out' ? 'Timed out' : 'Stopped', failed: true };
+  return { label: 'Completed', failed: false };
+}
+
 export function resultImages(result: unknown): string[] {
   const blocks = (result as Block | undefined)?.content;
   return Array.isArray(blocks) ? blocks.flatMap(block => {
