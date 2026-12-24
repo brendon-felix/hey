@@ -265,6 +265,8 @@ test('expand saved reasoning and grouped live activity; inspect wrapped output',
     emit({ event: 'tool_call', name: 'shell', args: '{"command":"example two"}', call: 'two' });
     emit({ event: 'agent_started', agent: 'reader', label: 'Review files' });
     emit({ event: 'agent', agent: 'reader', step: { event: 'tool_call', name: 'read', args: '{"path":"README.md"}' } });
+    emit({ event: 'agent', agent: 'reader', step: { event: 'tool_call', name: 'search', args: '{"pattern":"setup"}', machine: 'fermi' } });
+    emit({ event: 'agent', agent: 'reader', step: { event: 'tool_call', name: 'edit', args: '{"path":"README.md"}' } });
     emit({ event: 'agent_ended', agent: 'reader' });
   }, line);
   await page.getByText('2 commands · 1 subagent · 1 reasoning block', { exact: true }).click();
@@ -273,8 +275,19 @@ test('expand saved reasoning and grouped live activity; inspect wrapped output',
   await page.getByText('2 commands', { exact: true }).click();
   await expect(tool).toBeVisible();
   await page.getByText('Review files', { exact: true }).click();
-  await page.getByText('1 action', { exact: true }).click();
-  await expect(page.getByRole('button', { name: /read.*README.md/ })).toBeVisible();
+  await page.getByText('1 file change · 1 file read · 1 search', { exact: true }).click();
+  const read = page.getByRole('button', { name: /read.*README.md/ });
+  const search = page.getByRole('button', { name: /search.*setup.*fermi/ });
+  const edit = page.getByRole('button', { name: /edit.*README.md/ });
+  await expect(read).toBeVisible();
+  await expect(search).toBeVisible();
+  await expect(edit).toBeVisible();
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    const colors = await Promise.all([read, search, edit].map(row => row.locator('strong').evaluate(el => getComputedStyle(el).color)));
+    expect(new Set(colors).size).toBe(3);
+    await expect(search.locator('.action-machine')).toHaveCSS('color', await read.locator('.action-target').evaluate(el => getComputedStyle(el).color));
+  }
   await page.getByText('Reasoning', { exact: true }).click();
   await expect(page.getByText('Live reasoning is readable.')).toBeVisible();
   await tool.click();

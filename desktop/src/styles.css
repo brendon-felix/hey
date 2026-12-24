@@ -192,6 +192,14 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 .action-row { display:flex; align-items:center; gap:7px; padding:5px 8px; width:100%; text-align:left; border-radius:7px; font-size:12px; color:var(--muted); }
 .action-row strong,.activity-branch > summary strong { color:var(--ink); font-weight:600; overflow-wrap:anywhere; min-width:0; }
 .action-row span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--mono); font-size:11px; }
+[data-tool-category="file read"] { --action-tone:var(--green); }
+[data-tool-category="search"] { --action-tone:var(--accent); }
+[data-tool-category="file change"] { --action-tone:var(--orange); }
+[data-tool-category="command"] { --action-tone:var(--ink); }
+.action-row[data-tool-category] strong,.activity-branch[data-tool-category] > summary strong,
+[data-tool-category] .action-icon { color:var(--action-tone,var(--ink)); }
+.action-row .action-target,.action-machine { color:var(--muted); }
+.action-machine { flex:none; max-width:22%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
 :is(.activity-group,.activity-branch) > summary > svg,.action-row > svg { flex:none; width:13px; height:13px; }
 .activity-branch > summary .action-error,.agent-activity > .action-error { color:var(--danger); overflow-wrap:anywhere; }
 .agent-activity { padding-block:2px; }

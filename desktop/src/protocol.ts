@@ -255,8 +255,8 @@ export function resultImages(result: unknown): string[] {
 
 export function toolLabel(part: Extract<Part, { kind: 'tool' }>): string {
   const safe = typeof part.args === 'string' ? parse(part.args) : part.args;
-  const args = safe as { path?: string; command?: string; query?: string; url?: string; from?: string; to?: string } | null;
-  return [args?.path, args?.command, args?.query, args?.url, args?.from && args?.to && `${args.from} → ${args.to}`].find((item): item is string => typeof item === 'string') ?? '';
+  const args = safe as { path?: string; command?: string; query?: string; pattern?: string; url?: string; from?: string; to?: string } | null;
+  return [args?.path, args?.command, args?.query, args?.pattern, args?.url, args?.from && args?.to && `${args.from} → ${args.to}`].find((item): item is string => typeof item === 'string') ?? '';
 }
 
 export const isFileChange = (name: string) => ['write', 'edit', 'move', 'delete'].includes(name);

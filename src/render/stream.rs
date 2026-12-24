@@ -874,7 +874,7 @@ impl Stream {
     }
 
     pub fn agent_step(&mut self, id: AgentId, event: &Event) {
-        let Some(step) = super::agent_step(event) else {
+        let Some(step) = super::AgentStep::from_event(event) else {
             return;
         };
         let at = self.agents.iter().position(|agent| agent.id == id);
@@ -885,12 +885,11 @@ impl Stream {
             (Output::Full, _) | (Output::Preview, true) => {
                 self.settle();
                 let label = at.map_or(id.as_str(), |at| self.agents[at].label.as_str());
-                let step = format!("{label} › {step}");
-                let muted = palette().muted;
-                screen::line(format_args!(
-                    "  {}",
-                    muted.paint(&clip(&step, terminal_width().saturating_sub(2)))
-                ));
+                let width = terminal_width().saturating_sub(2);
+                let label = clip(&super::one_row(label), width / 2);
+                let prefix = format!("{label} › ");
+                let row = step.row(width.saturating_sub(textwrap::core::display_width(&prefix)));
+                screen::line(format_args!("  {}{row}", palette().muted.paint(&prefix)));
             }
             (Output::Preview | Output::Hidden, _) => {
                 let at = at.unwrap_or_else(|| {
@@ -898,7 +897,7 @@ impl Stream {
                     self.agents.push(AgentPreview::new(id, label));
                     self.agents.len() - 1
                 });
-                self.agents[at].preview.push(&format!("{step}\n"));
+                self.agents[at].preview.step(step);
             }
         }
     }

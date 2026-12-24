@@ -11,7 +11,7 @@ use yansi::{Paint, Style};
 
 use super::code::Code;
 use super::tool::PREVIEW_LINES;
-use super::{CallStatus, call_line, clip, palette, summarize, wrap};
+use super::{AgentStep, CallStatus, call_line, clip, palette, summarize, wrap};
 use crate::route;
 
 /// Most rows of the text being written the box shows.
@@ -50,6 +50,7 @@ pub struct Preview {
     lines: VecDeque<String>,
     /// How many lines it has been given.
     total: usize,
+    steps: VecDeque<AgentStep>,
     /// The file whose code it shows, to highlight in its language.
     path: Option<String>,
 }
@@ -61,6 +62,7 @@ impl Preview {
             label: String::new(),
             lines: VecDeque::new(),
             total: 0,
+            steps: VecDeque::new(),
             path: None,
         }
     }
@@ -76,6 +78,13 @@ impl Preview {
 
     pub fn label(&mut self, label: String) {
         self.label = label;
+    }
+
+    pub(super) fn step(&mut self, step: AgentStep) {
+        if self.steps.len() == PREVIEW_LINES {
+            self.steps.pop_front();
+        }
+        self.steps.push_back(step);
     }
 
     pub fn push(&mut self, text: &str) {
@@ -156,7 +165,12 @@ impl Preview {
                     _ => change(&line, width),
                 })
                 .collect(),
-            Source::Command | Source::Returned | Source::Agent => lines
+            Source::Agent => self
+                .steps
+                .iter()
+                .map(|step| Row::painted(step.row(width)))
+                .collect(),
+            Source::Command | Source::Returned => lines
                 .map(|line| Row::new(&[(&clip(&line, width), Style::new())]))
                 .collect(),
             Source::Changes => lines.map(|line| change(&line, width)).collect(),
@@ -198,6 +212,11 @@ pub struct Row {
 }
 
 impl Row {
+    fn painted(painted: String) -> Self {
+        let width = display_width(&painted);
+        Self { painted, width }
+    }
+
     /// A line of code, highlighted, after its `sign` when it has one.
     fn code(code: &mut Code, sign: &str, line: &str, width: usize) -> Self {
         let (painted, taken) = code.sized(line, width.saturating_sub(sign.len()));
@@ -238,22 +257,34 @@ pub fn framed(
     width: usize,
 ) -> Vec<String> {
     let inner = inner(width);
-    let muted = palette().muted;
-    let border = |left: &str, label: &str, right: &str| {
+    let palette = palette();
+    let muted = palette.muted;
+    let border = |left: &str, label: &str, right: &str, title: bool| {
         let label = match label.is_empty() || inner < 4 {
             true => String::new(),
             false => format!(" {} ", clip(label, inner - 2)),
         };
         let rule = "─".repeat((inner + 1).saturating_sub(display_width(&label)));
-        format!("  {}", muted.paint(&format!("{left}─{label}{rule}{right}")))
+        let leading = format!("{left}─");
+        let trailing = format!("{rule}{right}");
+        let label = if title && !label.is_empty() {
+            palette.name.paint(&label).bold().to_string()
+        } else {
+            muted.paint(&label).to_string()
+        };
+        format!(
+            "  {}{label}{}",
+            muted.paint(&leading),
+            muted.paint(&trailing)
+        )
     };
     let side = muted.paint("│");
-    std::iter::once(border("╭", top, "╮"))
+    std::iter::once(border("╭", top, "╮", true))
         .chain(rows.into_iter().map(|row| {
             let padding = " ".repeat(inner.saturating_sub(row.width));
             format!("  {side} {}{padding} {side}", row.painted)
         }))
-        .chain(std::iter::once(border("╰", bottom, "╯")))
+        .chain(std::iter::once(border("╰", bottom, "╯", false)))
         .collect()
 }
 
@@ -493,6 +524,25 @@ mod tests {
         changes.push("+ a\n");
         let bottom = changes.framed(30, "wrote 1 line").pop().unwrap();
         assert!(bottom.starts_with("  ╰─ wrote 1 line ─") && display_width(&bottom) == 30);
+    }
+
+    #[test]
+    fn agent_box_keeps_labeled_steps_aligned_with_wide_paths() {
+        let mut preview = Preview::new(Source::Agent);
+        preview.label("Review files".into());
+        for name in ["read", "search", "edit"] {
+            preview.step(AgentStep::Tool {
+                name: name.into(),
+                machine: Some("fermi".into()),
+                summary: "/資料/another-long-directory/main.rs".into(),
+            });
+        }
+        let rows = preview.framed(30, "");
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|row| display_width(row) == 30));
+        for (row, name) in rows[1..4].iter().zip(["read", "search", "edit"]) {
+            assert!(row.contains(name) && row.contains("…"));
+        }
     }
 
     #[test]

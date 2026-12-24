@@ -107,7 +107,7 @@ struct Agent {
     /// The `spawn_agents` call it is part of, and its place among the call's
     /// tasks, which the call's result reports in the same order.
     spawn: Option<(CallId, usize)>,
-    steps: Vec<String>,
+    steps: Vec<render::AgentStep>,
     state: AgentState,
 }
 
@@ -319,7 +319,7 @@ impl Transcript {
             }),
             Event::AgentStarted { agent, label } => self.agent_started(agent, label),
             Event::Agent { agent, step } => {
-                if let Some(step) = step_line(step) {
+                if let Some(step) = render::AgentStep::from_event(step) {
                     self.with_agent(agent, |card| card.steps.push(step));
                 }
             }
@@ -741,27 +741,6 @@ fn spawned(args: &str, call: Option<&CallId>) -> Vec<Agent> {
         .collect()
 }
 
-/// What a subagent did, as a line under its card.
-fn step_line(step: &Event) -> Option<String> {
-    let line = match step {
-        Event::ToolCall {
-            name,
-            args,
-            machine,
-            ..
-        } => {
-            let on = machine.clone().or_else(|| render::call_machine(args));
-            let on = on
-                .map(|machine| format!(" on {machine}"))
-                .unwrap_or_default();
-            format!("{name}{on} {}", render::call_summary(args))
-        }
-        Event::Notice { text } => text.clone(),
-        _ => return None,
-    };
-    Some(line.replace('\n', " "))
-}
-
 impl Entry {
     fn new(kind: Kind) -> Self {
         Self {
@@ -987,7 +966,7 @@ impl Tool {
         let palette = palette();
         let glyph = match &self.state {
             ToolState::Writing | ToolState::Running => palette.accent.paint(spinner).to_string(),
-            ToolState::Done(_) => palette.name.paint("●").to_string(),
+            ToolState::Done(_) => palette.muted.paint("●").to_string(),
             ToolState::Failed(_) => "✗".red().to_string(),
             ToolState::Unanswered => palette.muted.paint("○").to_string(),
         };
@@ -998,25 +977,14 @@ impl Tool {
             ToolState::Writing => "writing".to_owned(),
             ToolState::Running => String::new(),
         });
-        let on = self
-            .machine
-            .as_ref()
-            .map(|machine| format!(" on {machine}"))
-            .unwrap_or_default();
-        let summary = render::call_summary(&self.args).replace(['\n', '\t'], " ");
-        let room = width.saturating_sub(2 + self.name.chars().count() + on.chars().count() + 1);
-        let outcome = render::clip(&outcome, room / 2);
-        let summary = render::clip(&summary, room.saturating_sub(outcome.chars().count() + 3));
-        let outcome = match (&self.state, outcome.is_empty()) {
-            (_, true) => String::new(),
-            (ToolState::Failed(_), false) => format!(" · {outcome}").red().to_string(),
-            (_, false) => palette.muted.paint(&format!(" · {outcome}")).to_string(),
-        };
-        format!(
-            "{glyph} {}{} {}{outcome}",
-            self.name.as_str().bold(),
-            palette.muted.paint(&on),
-            palette.muted.paint(&summary)
+        render::call_row(
+            &self.name,
+            self.machine.as_deref(),
+            &render::call_summary(&self.args),
+            &glyph,
+            &outcome,
+            matches!(self.state, ToolState::Failed(_)),
+            width,
         )
     }
 
@@ -1153,7 +1121,11 @@ impl Agent {
             AgentState::Failed(_) => format!(" · {said}").red().to_string(),
             _ => palette.muted.paint(&format!(" · {said}")).to_string(),
         };
-        format!("{glyph} {}{}{said}", label.bold(), palette.muted.paint(&id))
+        format!(
+            "{glyph} {}{}{said}",
+            palette.name.paint(&label).bold(),
+            palette.muted.paint(&id)
+        )
     }
 
     fn body(&self, width: usize, style: &Style) -> Vec<String> {
@@ -1172,11 +1144,20 @@ impl Agent {
             ));
         }
         for step in &self.steps[skipped..] {
-            rows.extend(
-                render::wrapped(&format!("› {step}"), width)
-                    .iter()
-                    .map(|row| gutter(&palette.muted.paint(row).to_string())),
-            );
+            match step {
+                render::AgentStep::Notice(text) => rows.extend(
+                    render::wrapped(&format!("› {text}"), width)
+                        .iter()
+                        .map(|row| gutter(&palette.muted.paint(row).to_string())),
+                ),
+                render::AgentStep::Tool { .. } => {
+                    let marker = palette.muted.paint("›");
+                    rows.push(gutter(&format!(
+                        "{marker} {}",
+                        step.row(width.saturating_sub(2))
+                    )));
+                }
+            }
         }
         match &self.state {
             AgentState::Done(output) if !output.trim().is_empty() => {
@@ -1304,7 +1285,7 @@ mod tests {
         let Kind::Agent(read) = &transcript.entries[4].kind else {
             unreachable!()
         };
-        assert_eq!(read.steps, ["busy"]);
+        assert_eq!(read.steps, [render::AgentStep::Notice("busy".into())]);
         let Kind::Reply { text, .. } = &transcript.entries[2].kind else {
             unreachable!()
         };

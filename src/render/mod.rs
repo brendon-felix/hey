@@ -134,40 +134,71 @@ pub(super) fn call_line(
     width: usize,
 ) -> String {
     let palette = palette();
-    let glyph = match status {
-        CallStatus::Running | CallStatus::RunningFor(_) | CallStatus::Done(_) => {
-            palette.name.paint("●").to_string()
+    let (glyph, outcome, failed) = match status {
+        CallStatus::Running => (palette.muted.paint("●").to_string(), "", false),
+        CallStatus::RunningFor(text) | CallStatus::Done(text) => {
+            (palette.muted.paint("●").to_string(), text, false)
         }
-        CallStatus::Failed(_) => "✗".red().to_string(),
+        CallStatus::Failed(text) => ("✗".red().to_string(), text, true),
     };
-    let on = machine
-        .map(|machine| format!(" on {machine}"))
-        .unwrap_or_default();
-    let summary = summary.replace(['\n', '\t'], " ");
-    let room = width.saturating_sub(2 + name.chars().count() + on.chars().count() + 1);
-    let outcome = match status {
-        CallStatus::Running => String::new(),
-        CallStatus::RunningFor(outcome)
-        | CallStatus::Done(outcome)
-        | CallStatus::Failed(outcome) => clip(outcome, room / 2),
+    call_row(name, machine, summary, &glyph, outcome, failed, width)
+}
+
+/// Shared by the REPL, its subagent previews, and the outline. Clip plain
+/// text in terminal columns before applying styles, never through an escape.
+pub(crate) fn call_row(
+    name: &str,
+    machine: Option<&str>,
+    summary: &str,
+    glyph: &str,
+    outcome: &str,
+    failed: bool,
+    width: usize,
+) -> String {
+    let palette = palette();
+    let prefix = if glyph.is_empty() { 0 } else { 2 };
+    let room = width.saturating_sub(prefix);
+    let color = palette.tool_color(name);
+    let name = clip(&one_row(name), room);
+    let room = room.saturating_sub(display_width(&name));
+    let outcome_room = if machine.is_none() && summary.is_empty() {
+        room.saturating_sub(3)
+    } else {
+        room.saturating_sub(3) / 2
     };
-    let summary = match outcome.is_empty() {
-        true => clip(&summary, room),
-        false => clip(&summary, room.saturating_sub(display_width(&outcome) + 3)),
+    let outcome = clip(&one_row(outcome), outcome_room);
+    let room = room.saturating_sub(if outcome.is_empty() {
+        0
+    } else {
+        display_width(&outcome) + 3
+    });
+    let detail = match (machine, summary.is_empty()) {
+        (Some(machine), false) => format!(" on {machine} {summary}"),
+        (Some(machine), true) => format!(" on {machine}"),
+        (None, false) => format!(" {summary}"),
+        (None, true) => String::new(),
     };
-    let outcome = match (status, outcome.is_empty()) {
-        (_, true) | (CallStatus::Running, _) => String::new(),
-        (CallStatus::RunningFor(_) | CallStatus::Done(_), false) => {
-            palette.muted.paint(&format!(" · {outcome}")).to_string()
+    let detail = clip(&one_row(&detail), room);
+    let mut row = if width >= prefix && prefix != 0 {
+        format!("{glyph} ")
+    } else {
+        String::new()
+    };
+    row.push_str(&color.paint(&name).bold().to_string());
+    row.push_str(&palette.muted.paint(&detail).to_string());
+    if !outcome.is_empty() {
+        let separator = palette.muted.paint(" · ");
+        if failed {
+            row.push_str(&format!("{separator}{}", outcome.red()));
+        } else {
+            row.push_str(&format!("{separator}{}", palette.muted.paint(&outcome)));
         }
-        (CallStatus::Failed(_), false) => format!(" · {outcome}").red().to_string(),
-    };
-    format!(
-        "{glyph} {}{} {}{outcome}",
-        name.bold(),
-        palette.muted.paint(&on),
-        palette.muted.paint(&summary)
-    )
+    }
+    row
+}
+
+fn one_row(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 /// The machine a call's `machine` argument names.
@@ -185,25 +216,45 @@ fn agent_started(label: &str) {
     ));
 }
 
-/// What a subagent did, as a line: a tool call or a notice.
-fn agent_step(event: &Event) -> Option<String> {
-    let step = match event {
-        Event::ToolCall {
-            name,
-            args,
-            machine,
-            ..
-        } => {
-            let on = machine.clone().or_else(|| machine_arg(args));
-            let on = on
-                .map(|machine| format!(" on {machine}"))
-                .unwrap_or_default();
-            format!("{name}{on} {}", summarize_args(args))
+/// Keep tool names and arguments separate until the view knows its width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentStep {
+    Tool {
+        name: String,
+        machine: Option<String>,
+        summary: String,
+    },
+    Notice(String),
+}
+
+impl AgentStep {
+    pub(crate) fn from_event(event: &Event) -> Option<Self> {
+        match event {
+            Event::ToolCall {
+                name,
+                args,
+                machine,
+                ..
+            } => Some(Self::Tool {
+                name: name.clone(),
+                machine: machine.clone().or_else(|| machine_arg(args)),
+                summary: summarize_args(args),
+            }),
+            Event::Notice { text } => Some(Self::Notice(one_row(text))),
+            _ => None,
         }
-        Event::Notice { text } => text.clone(),
-        _ => return None,
-    };
-    Some(step.trim_end().replace('\n', " "))
+    }
+
+    pub(crate) fn row(&self, width: usize) -> String {
+        match self {
+            Self::Tool {
+                name,
+                machine,
+                summary,
+            } => call_row(name, machine.as_deref(), summary, "", "", false, width),
+            Self::Notice(text) => palette().muted.paint(&clip(text, width)).to_string(),
+        }
+    }
 }
 
 fn agent_ended(label: &str, error: Option<&str>) {
@@ -536,6 +587,9 @@ fn summarize(map: &serde_json::Map<String, serde_json::Value>) -> String {
 
 /// The first line of `text`, cut to `width` columns.
 pub fn clip(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
     let line = text.lines().next().unwrap_or_default();
     if display_width(line) <= width && !text.contains('\n') {
         return line.to_owned();

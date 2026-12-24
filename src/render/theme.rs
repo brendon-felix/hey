@@ -117,6 +117,18 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Keep observations, discovery, mutations and execution easy to scan.
+    pub fn tool_color(self, name: &str) -> Color {
+        use super::group::Kind;
+        match Kind::of_tool(name) {
+            Some(Kind::Read | Kind::List) => self.name,
+            Some(Kind::Search | Kind::WebSearch | Kind::ToolLookup) => self.accent,
+            Some(Kind::Edit) => self.input,
+            Some(Kind::Command) => self.value,
+            _ => Color::Default,
+        }
+    }
+
     /// The colours of scopes every theme styles, falling back along related
     /// scopes and then to the terminal's palette, since some themes leave even
     /// `string` or `keyword` unstyled.
@@ -141,6 +153,23 @@ impl Palette {
                 Some(rgb @ Color::Rgb(..)) => rgb,
                 _ => Color::Ansi(8),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_roles_follow_the_theme_and_keep_read_search_and_edit_distinct() {
+        for theme in ["ansi", "Monokai Extended", "GitHub"] {
+            let palette = Theme::load(theme).unwrap().palette;
+            let [read, search, edit] =
+                ["read", "search", "edit"].map(|name| palette.tool_color(name));
+            assert!(read != search && search != edit && read != edit, "{theme}");
+            assert_eq!(palette.tool_color("write"), edit);
+            assert_eq!(palette.tool_color("web_search"), search);
         }
     }
 }

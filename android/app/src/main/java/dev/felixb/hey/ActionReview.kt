@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -123,7 +124,8 @@ private fun ActionReview(
                 itemsIndexed(calls) { index, call ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (index > 0) HorizontalDivider(Modifier.padding(bottom = 6.dp))
-                        Text(actionTitle(call), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                        Text(actionTitle(call), Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleSmall, color = colors.actionTone(call))
                         val status = call.outcome ?: if (complete) "No result" else "In progress"
                         Text(listOfNotNull(status, call.machine).joinToString(" · "),
                             style = MaterialTheme.typography.labelMedium,
@@ -150,4 +152,10 @@ private fun actionTitle(call: ReplySection.Call): String = when (call.name) {
     "list" -> "List directory"
     "search" -> "Search files"
     else -> call.name.replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private fun ColorScheme.actionTone(call: ReplySection.Call) = if (call.isFileChange) tertiary else when (call.name) {
+    "search", "web_search", "tool_search" -> primary
+    "read", "list" -> secondary
+    else -> onSurface
 }

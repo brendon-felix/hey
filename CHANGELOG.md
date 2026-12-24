@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Use theme-aware tool labels and quieter paths across the REPL, outline, desktop activity, and Android action review.
 - Support native Windows machine runners for bounded reads and separately enabled shell commands.
 
 - Give Hey Desktop wider, soft-wrapped tool inspectors and expandable activity groups, including readable reasoning and nested live subagent actions.

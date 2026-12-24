@@ -32,7 +32,7 @@ internal fun ActionOutput(call: ReplySection.Call) {
             when {
                 call.isCommand -> TerminalOutput(call)
                 call.isFileChange -> {
-                    call.label?.let { CodeText(AnnotatedString(it)) }
+                    call.label?.let { CodeText(AnnotatedString(it, SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant))) }
                     call.changes?.let { FileDiff(it, call.label, call.name == "write") }
                     val output = call.output.let { text ->
                         // The file tool's one-line status already appears above the preview.
@@ -42,7 +42,7 @@ internal fun ActionOutput(call: ReplySection.Call) {
                     if (output.isNotBlank()) SourceOutput(call, output)
                 }
                 else -> {
-                    call.label?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    call.label?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     if (call.output.isNotBlank()) SourceOutput(call, call.output)
                 }
             }

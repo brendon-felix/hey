@@ -1,7 +1,7 @@
 import { createContext, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleHelp, Clipboard, Code2, FileText, GitFork, Layers3, LoaderCircle, Pencil, Settings2, Square, Terminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronRight, CircleHelp, Clipboard, Code2, FileText, GitFork, Layers3, LoaderCircle, Pencil, Search, Settings2, Square, Terminal, X } from 'lucide-react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -74,16 +74,26 @@ export const RichText = memo(function RichText({ source, complete = true }: { so
 });
 
 type ToolPart = Extract<Part, { kind: 'tool' }>;
-const toolCategory = (part: ToolPart) => isShell(part.name) ? 'command' : isFileChange(part.name) ? 'file change' : 'action';
-const toolIcons = { command: Terminal, 'file change': FileText, action: Code2 };
+const toolCategory = (part: ToolPart) => {
+  if (isShell(part.name)) return 'command';
+  if (isFileChange(part.name)) return 'file change';
+  if (['read', 'list'].includes(part.name)) return 'file read';
+  if (['search', 'web_search', 'tool_search'].includes(part.name)) return 'search';
+  return 'action';
+};
+const toolIcons = { command: Terminal, 'file change': Pencil, 'file read': FileText, search: Search, action: Code2 };
 const counted = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
 type ActivityItem = { start: number; tools: ToolPart[] } | { start: number; part: Exclude<Part, ToolPart> };
 
 function ToolRow({ part, inspect }: { part: ToolPart; inspect: (part: Part) => void }) {
-  const Icon = toolIcons[toolCategory(part)];
-  const detail = [toolLabel(part), part.machine].filter(Boolean).join(' · ');
-  return <button type="button" className="action-row" onClick={() => inspect(part)}>
-    <Icon /><strong>{part.name.replaceAll('_', ' ')}</strong><span title={detail}>{detail}</span><ChevronRight />
+  const category = toolCategory(part);
+  const Icon = toolIcons[category];
+  const detail = toolLabel(part);
+  return <button type="button" className="action-row" data-tool-category={category} onClick={() => inspect(part)}>
+    <Icon className="action-icon" aria-hidden /><strong>{part.name.replaceAll('_', ' ')}</strong>
+    <span className="action-target" title={detail}>{detail}</span>
+    {part.machine && <small className="action-machine" title={part.machine}>{part.machine}</small>}
+    <ChevronRight aria-hidden />
   </button>;
 }
 
@@ -102,7 +112,7 @@ function ActivityList({ parts, inspect }: { parts: Part[]; inspect: (part: Part)
       if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={inspect} />;
       const category = toolCategory(first);
       const Icon = toolIcons[category];
-      return <details className="activity-branch" key={item.start}><summary><ChevronRight /><Icon /><strong>{counted(item.tools.length, category)}</strong></summary>
+      return <details className="activity-branch" data-tool-category={category} key={item.start}><summary><ChevronRight /><Icon className="action-icon" /><strong>{counted(item.tools.length, category)}</strong></summary>
         <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={inspect} />)}</div>
       </details>;
     }
@@ -134,7 +144,7 @@ export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: 
   return <>{groups.map(({ start, parts: batch, activity }) => {
     const part = batch[0];
     if (activity) {
-      const totals = { command: 0, 'file change': 0, action: 0, subagent: 0, 'reasoning block': 0 };
+      const totals = { command: 0, 'file change': 0, 'file read': 0, search: 0, action: 0, subagent: 0, 'reasoning block': 0 };
       for (const p of batch) {
         if (p.kind === 'tool') totals[toolCategory(p)]++;
         else if (p.kind === 'agent') totals.subagent++;
