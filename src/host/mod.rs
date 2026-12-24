@@ -714,6 +714,26 @@ impl Host {
         }
     }
 
+    /// Returns the canonical task list without joining a run or loading its transcript.
+    pub(crate) fn tasks(&self, id: &SessionId) -> Result<Option<Vec<crate::notes::Todo>>> {
+        let threads = self.lock();
+        if self.sessions.is_trashed(id)? {
+            return Ok(None);
+        }
+        if let Some(thread) = threads.get(id)
+            && thread.run.is_some()
+        {
+            return Ok(Some(thread.notes.todos()));
+        }
+        if self.sessions.modified_at(id).is_none() {
+            return Ok(None);
+        }
+        if let Some(thread) = threads.get(id) {
+            return Ok(Some(thread.notes.todos()));
+        }
+        Ok(Some(Notes::saved_todos(&self.notes_file(id))?))
+    }
+
     /// Where the notes of thread `id` are saved.
     fn notes_file(&self, id: &SessionId) -> PathBuf {
         self.sessions

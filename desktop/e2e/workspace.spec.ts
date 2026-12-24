@@ -29,6 +29,10 @@ test.beforeEach(async ({ page }, testInfo) => {
       { id: 'rich', title: 'Rich content', status: 'idle' },
       { id: 'long', title: 'Long conversation', status: 'idle' },
     ];
+    const tasks = { alpha: [{ text: 'Review desktop changes', status: 'done' }, { text: 'Verify the compact layout', status: 'in_progress' }] };
+    Object.defineProperty(window, 'heyChangeTaskStatus', { value: () => { tasks.alpha[1].status = 'done'; } });
+    const memories = ['Prefer concise release notes.'];
+    const projects: Record<string, unknown> = { 'desktop-demo': { locations: { fermi: '/work/desktop-demo' } } };
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1cAAAAASUVORK5CYII=';
     const histories: Record<string, unknown[]> = {
       long: Array.from({ length: 225 }, (_, index) => ({
@@ -132,7 +136,18 @@ test.beforeEach(async ({ page }, testInfo) => {
         requests.push({ method, path, body });
         if (path === '/v1/threads') return Promise.resolve(threads);
         if (path === '/v1/models') return Promise.resolve({ models: [] });
-        if (path === '/v1/projects') return Promise.resolve({});
+        if (path === '/v1/projects') return Promise.resolve({ ...projects });
+        if (path.endsWith('/tasks') && method === 'GET') {
+          const id = path.split('/')[3];
+          if (id === 'rich') return Promise.reject('404 Not Found');
+          return Promise.resolve({ tasks: id === 'alpha' ? tasks.alpha.map(item => ({ ...item })) : [] });
+        }
+        if (path === '/v1/memories') {
+          if (method === 'GET') return Promise.resolve([...memories]);
+          if (method === 'POST') { memories.push(body); return Promise.resolve(null); }
+          if (method === 'DELETE') { const i = memories.indexOf(body); if (i >= 0) memories.splice(i, 1); return Promise.resolve(null); }
+          if (method === 'PUT') { const i = memories.indexOf(body.old); if (i >= 0) memories[i] = body.new; return Promise.resolve(null); }
+        }
         if (path === '/v1/skills') return Promise.resolve({ skills: [{ name: 'review', description: 'Review changes' }] });
         if (path === '/v1/shared') return Promise.resolve(['docs/Quick Start.md']);
         if (path.endsWith('/outbox') && method === 'GET') return Promise.resolve({ items: [...queue], paused });
@@ -167,6 +182,7 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
   const setting = page.getByRole('checkbox', { name: 'Desktop notifications' });
   await expect(page.getByRole('button', { name: /Alpha project/ })).toBeVisible();
   await openSettings();
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await expect(setting).not.toBeChecked();
   await activity('asking');
   expect(await notify()).toEqual([]);
@@ -183,7 +199,70 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
   await expect.poll(notify).toEqual(['completion', 'action']);
   await page.reload();
   await openSettings();
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await expect(setting).toBeChecked();
+});
+
+test('settings navigate by keyboard at a compact width and restore focus', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 600 });
+  await page.keyboard.press('Meta+,');
+  const dialog = page.getByRole('dialog', { name: 'Hey settings' });
+  await expect(dialog.getByRole('heading', { name: 'Appearance' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await expect(dialog.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeFocused();
+  await expect(dialog).toContainText('Open settings');
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+});
+
+test('conversation tasks update live and stay scoped to the current thread', async ({ page }) => {
+  const open = async (name: string) => {
+    await page.getByRole('button', { name, exact: true }).click();
+    await page.getByRole('button', { name: 'Conversation tasks', exact: true }).click();
+    return page.getByRole('dialog', { name: 'Conversation tasks' });
+  };
+  const alpha = await open('Alpha project');
+  await expect(alpha.getByRole('status')).toHaveText('1 of 2 done · 1 in progress');
+  await page.evaluate(() => (window as any).heyChangeTaskStatus());
+  await expect(alpha.getByRole('status')).toHaveText('2 of 2 done');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Conversation tasks', exact: true })).toBeFocused();
+  const beta = await open('Beta notes');
+  await expect(beta.getByText('Review desktop changes')).toHaveCount(0);
+  await expect(beta.getByRole('status')).toHaveText('No tasks yet.');
+  await page.keyboard.press('Escape');
+  const old = await open('Rich content');
+  await expect(old.getByRole('status')).toContainText('aren’t available');
+});
+
+test('manage host memories and browse registered project locations', async ({ page }) => {
+  await page.keyboard.press('Meta+Shift+K');
+  await page.getByRole('textbox', { name: 'Filter commands' }).fill('memories');
+  await page.getByRole('textbox', { name: 'Filter commands' }).press('Enter');
+  const memories = page.getByRole('dialog', { name: 'Host memories' });
+  await expect(memories.getByRole('searchbox')).toBeFocused();
+  await expect(memories.getByText('Prefer concise release notes.')).toBeVisible();
+  await memories.getByRole('button', { name: 'Add memory' }).click();
+  await memories.getByLabel('Memory text').fill('Review the changelog.');
+  await page.keyboard.press('Meta+,');
+  await expect(memories.getByLabel('Memory text')).toHaveValue('Review the changelog.');
+  await memories.getByRole('button', { name: 'Add memory' }).click();
+  const added = memories.getByRole('listitem').filter({ hasText: 'Review the changelog.' });
+  await added.getByRole('button', { name: 'Edit memory' }).click();
+  await memories.getByLabel('Memory text').fill('Review the release draft.');
+  await memories.getByRole('button', { name: 'Save changes' }).click();
+  const revised = memories.getByRole('listitem').filter({ hasText: 'Review the release draft.' });
+  await revised.getByRole('button', { name: 'Forget memory' }).click();
+  await expect(memories.getByRole('heading', { name: 'Forget this memory?' })).toBeVisible();
+  await memories.getByRole('button', { name: 'Forget memory' }).click();
+  await expect(revised).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Projects', exact: true }).click();
+  const projects = page.getByRole('dialog', { name: 'Host projects' });
+  await expect(projects.getByText('/work/desktop-demo')).toBeVisible();
+  await projects.getByRole('button', { name: 'Show conversations for desktop-demo' }).click();
+  await expect(page.getByRole('button', { name: 'desktop-demo', exact: true })).toBeVisible();
 });
 
 test('imports a connection explicitly, restores it before the CLI, and can forget it', async ({ page }) => {
@@ -241,14 +320,12 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   expect((await requests()).map((r: any) => r.path)).toEqual(['connect_saved']);
 });
 
-test('expand saved reasoning and grouped live activity; inspect wrapped output', async ({ page }) => {
+test('show thinking status without reasoning text and inspect grouped activity', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
-  await page.getByText('1 reasoning block', { exact: true }).click();
-  const saved = page.getByText('Saved reasoning text.', { exact: true });
-  await expect(saved).toBeHidden();
-  await page.getByText('Reasoning', { exact: true }).click();
-  await expect(saved).toBeVisible();
+  await expect(page.getByText('Thinking complete', { exact: true })).toBeVisible();
+  await expect(page.getByText('Saved reasoning text.', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Copy response', exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
@@ -269,7 +346,7 @@ test('expand saved reasoning and grouped live activity; inspect wrapped output',
     emit({ event: 'agent', agent: 'reader', step: { event: 'tool_call', name: 'edit', args: '{"path":"README.md"}' } });
     emit({ event: 'agent_ended', agent: 'reader' });
   }, line);
-  const group = page.locator('.activity-group > summary').filter({ hasText: '2 commands · 1 subagent · 1 reasoning block' });
+  const group = page.locator('.activity-group > summary').filter({ hasText: '2 commands · 1 subagent' });
   await expect(group.getByText('1 failed')).toBeVisible();
   await group.click();
   const tool = page.getByRole('button', { name: /shell.*example one/ });
@@ -291,8 +368,8 @@ test('expand saved reasoning and grouped live activity; inspect wrapped output',
     expect(new Set(colors).size).toBe(3);
     await expect(search.locator('.action-machine')).toHaveCSS('color', await read.locator('.action-target').evaluate(el => getComputedStyle(el).color));
   }
-  await page.getByText('Reasoning', { exact: true }).click();
-  await expect(page.getByText('Live reasoning is readable.')).toBeVisible();
+  await expect(group.locator('..').getByText('Thinking complete', { exact: true })).toBeVisible();
+  await expect(page.getByText('Live reasoning is readable.')).toHaveCount(0);
   await tool.click();
   const dialog = page.getByRole('dialog', { name: 'shell' });
   const output = dialog.locator('pre').first();

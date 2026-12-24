@@ -172,6 +172,7 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/mcp/login", post(begin_mcp_login))
         .route("/v1/mcp/login/complete", post(complete_mcp_login))
         .route("/v1/threads/{id}", get(open).delete(delete))
+        .route("/v1/threads/{id}/tasks", get(tasks))
         .route("/v1/threads/{id}/run", post(start).delete(stop))
         .route("/v1/threads/{id}/runs/{run}", get(follow))
         .route("/v1/threads/{id}/steer", post(steer).delete(unsteer))
@@ -544,6 +545,22 @@ async fn open(
         opened.events.unwrap_or_else(|| stream::empty().boxed()),
     ));
     Ok(ndjson_response(lines))
+}
+
+#[derive(Serialize)]
+struct TaskList {
+    tasks: Vec<crate::notes::Todo>,
+}
+
+async fn tasks(State(host): State<Arc<Host>>, Path(id): Path<SessionId>) -> Reply<Response> {
+    let list = tokio::task::spawn_blocking(move || host.tasks(&id))
+        .await
+        .map_err(anyhow::Error::from)??;
+    let result = match list {
+        Some(tasks) => Json(TaskList { tasks }).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response())
 }
 
 #[derive(Deserialize)]

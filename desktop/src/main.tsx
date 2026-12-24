@@ -2,16 +2,22 @@ import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEve
 import { createRoot } from 'react-dom/client';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, ClipboardList, Brain, CornerDownLeft, Ellipsis, FileText, Folder, GitFork, Layers3, LoaderCircle, Menu as MenuIcon, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, Search, Settings, SlidersHorizontal, SquarePen, Terminal, Trash2, X } from 'lucide-react';
 import { api, canSteer, defaultUrl, emptyDraft, historyRows, mergeAttachments, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
-import type { Connection, Draft, Part, Request, Row, Snapshot, Thread } from './protocol';
+import type { Connection, Draft, Part, Request, Row, Thread } from './protocol';
 import { useWorkspace } from './useWorkspace';
 import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
 import { VimEditor, type VimHandle } from './VimEditor';
 import { ViNavigation } from './viNavigation';
 import { desktopShortcut, type DesktopAction } from './shortcuts';
 import { mentionAt, mentionChoices, replaceMention, type Mention, type MentionChoice, type Skill } from './mentions';
+import { TasksPanel, useTasks } from './Tasks';
+import { MemoriesManager, ProjectsManager } from './Managers';
+import { ToolInventory } from './ToolInventory';
 import './styles.css';
+import { AppearanceSettings, KeyboardSettings, NotificationSettings, SettingsLayout, type AppearanceMode, type SettingsSection } from './Settings';
+import { SettingsConnection, type ConnectionCommand, type DevicePrompt } from './SettingsConnection';
+import { ModelSettings, SettingsModelPicker } from './SettingsModelPicker';
 
 const isMac = /Mac/.test(navigator.platform);
 const mod = isMac ? '⌘' : 'Ctrl+';
@@ -32,14 +38,17 @@ type Sheet = { title: string; type: 'text'; initial?: string; help?: string; pla
   | { title: string; type: 'confirm'; help: string; label: string; danger?: boolean; apply: () => Promise<void> | void }
   | { title: string; type: 'tool'; tool: Extract<Part, { kind: 'tool' }> }
   | { title: string; type: 'data'; data: unknown }
-  | { title: string; type: 'search' | 'connection' | 'model' | 'project' | 'settings' | 'commands' | 'keys' };
+  | { title: string; type: 'settings'; section: SettingsSection }
+  | { title: string; type: 'search' | 'model' | 'project' | 'memories' | 'tasks' | 'tools' | 'commands' };
+
+const settingsSheet = (section: SettingsSection = 'appearance', title = 'Hey settings'): Sheet => ({ type: 'settings', section, title });
 
 const baseCommands = [
   ['/new', 'Start a new conversation'], ['/resume', 'Search conversations'], ['/model', 'Choose a model'], ['/think', 'Choose reasoning effort'],
   ['/plan', 'Toggle plan mode'], ['/goal', 'Set or clear a goal'], ['/compact', 'Compact the conversation'], ['/fork', 'Branch this conversation'],
   ['/edit', 'Edit the most recent prompt'], ['/copy', 'Copy the latest response'], ['/copy-all', 'Copy the visible transcript'], ['/undo', 'Undo the last file-changing response'],
-  ['/agents', 'Inspect subagents'], ['/tools', 'Inspect tools and permissions'], ['/projects', 'Browse host projects'], ['/skills', 'Browse host skills'],
-  ['/prompts', 'Browse MCP prompt templates'], ['/memories', 'View host memories'], ['/shared', 'List shared files'], ['/settings', 'Open settings'], ['/keys', 'Show Vim and keyboard shortcuts'],
+  ['/tasks', 'View conversation tasks'], ['/agents', 'Inspect subagents'], ['/tools', 'Inspect tools and permissions'], ['/projects', 'Browse host projects'], ['/skills', 'Browse host skills'],
+  ['/prompts', 'Browse MCP prompt templates'], ['/memories', 'Manage host memories'], ['/shared', 'List shared files'], ['/settings', 'Open settings'], ['/keys', 'Show Vim and keyboard shortcuts'],
 ];
 
 function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; vimEnabled: boolean }) {
@@ -70,63 +79,15 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   }}>{popup.items.map(item => <button key={item.label} role="menuitem" disabled={item.disabled} className={item.danger ? 'danger' : ''} onClick={() => { close(); item.run(); }}>{item.icon}{item.label}</button>)}</div>;
 }
 
-type DevicePrompt = { verification_uri: string; prefilled: boolean; user_code: string };
-type ConnectionCommand = 'connect' | 'connect_workos' | 'import_cli';
-
-function ConnectionForm({ connect, forget, working, error, prompt, openVerification, cancelSignIn, onDirty }: {
-  connect: (command: ConnectionCommand, args?: Record<string, unknown>) => void;
-  forget: () => void; working: boolean; error: string; prompt: DevicePrompt | null;
-  openVerification: (url: string) => void; cancelSignIn: () => void; onDirty: (dirty: boolean) => void;
-}) {
-  const [initialUrl] = useState(() => stored('origin', defaultUrl));
-  const [url, setUrl] = useState(initialUrl);
-  const [token, setToken] = useState('');
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [id, setId] = useState('');
-  const [secret, setSecret] = useState('');
-  useLayoutEffect(() => { onDirty(url !== initialUrl || !!(token || id || secret)); });
-  return <form className="form" onSubmit={event => {
-    event.preventDefault();
-    const headers: Record<string, string> = {};
-    if (id.trim()) headers['CF-Access-Client-Id'] = id.trim();
-    if (secret.trim()) headers['CF-Access-Client-Secret'] = secret.trim();
-    const submitter = (event.nativeEvent as SubmitEvent).submitter;
-    if (submitter?.getAttribute('value') === 'token') {
-      if (token) connect('connect', { url, token, headers });
-    } else {
-      setCopiedCode(false);
-      connect('connect_workos', { url, headers });
-    }
-  }}>
-    <p className="muted">Use your existing hey CLI remote, or enter your server and choose how to sign in. Hey saves a successful connection in your system credential store.</p>
-    <button className="pill wide" type="button" disabled={working} onClick={() => connect('import_cli')}><Terminal size={16} /> Use my hey CLI remote</button>
-    <div className="form-divider"><span>or connect manually</span></div>
-    <label>Server URL<input type="url" required disabled={working} value={url} onChange={event => setUrl(event.target.value)} placeholder={defaultUrl} /></label>
-
-    <details className="proxy"><summary>Cloudflare Access service token</summary><label>Client ID<input value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label><label>Client secret<input type="password" value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label></details>
-    {error && <div className="error" role="alert">{error}</div>}
-    {prompt ? <>
-      <p role="status">{prompt.prefilled ? 'Confirm this code in your browser:' : 'If your browser asks for a code, paste:'} <code>{prompt.user_code}</code></p>
-      <button className="pill wide" type="button" onClick={() => void copy(prompt.user_code).then(() => setCopiedCode(true), () => setCopiedCode(false))}>{copiedCode ? 'Code copied' : 'Copy code'}</button>
-      <button className="pill primary wide" type="button" onClick={() => openVerification(prompt.verification_uri)}>Open WorkOS sign-in</button>
-      <button className="pill wide" type="button" onClick={cancelSignIn}>Cancel sign-in</button>
-    </> : <>
-      <button className="pill primary wide" type="submit" disabled={working}>{working ? 'Connecting…' : 'Sign in with WorkOS'}</button>
-      <details className="proxy"><summary>Use a server token instead</summary>
-        <label>Server token<input type="password" disabled={working} value={token} onChange={event => setToken(event.target.value)} placeholder="Bearer token" /></label>
-        <button className="pill wide" type="submit" value="token" disabled={working || !token}>Connect with server token</button>
-      </details>
-    </>}
-    <button className="pill wide" type="button" disabled={working} onClick={forget}>Forget saved connection</button>
-  </form>;
-}
-
 function App() {
   const [connection, setConnection] = useState<Connection | null>(null);
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState('');
+  const [connectFeedback, setConnectFeedback] = useState('');
+  const connectionDirty = useRef(false);
+  const markConnectionDirty = useCallback((dirty: boolean) => { connectionDirty.current = dirty; }, []);
   const [devicePrompt, setDevicePrompt] = useState<DevicePrompt | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [navigation, setNavigation] = useState<{ list: (string | null)[]; index: number }>({ list: [null], index: 0 });
@@ -161,13 +122,18 @@ function App() {
   const [goals, setGoals] = useState<Record<string, string>>({});
   const [systemPrompt, setSystemPrompt] = useState('');
   const [newPlan, setNewPlan] = useState(false);
-  const [mode, setMode] = useState<'system' | 'light' | 'dark'>(() => {
+  const [mode, setMode] = useState<AppearanceMode>(() => {
     const setting = stored('theme', 'system');
     return setting === 'light' || setting === 'dark' ? setting : 'system';
   });
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const dirtySheet = useRef<Sheet | null>(null);
   const savingEdit = useRef(false);
+  const managerBusy = useRef(false);
+  const managerDirty = useRef(false);
+  const managerStateChanged = useCallback((busy: boolean, dirty: boolean) => {
+    managerBusy.current = busy; managerDirty.current = dirty;
+  }, []);
   const pendingFiles = useRef(new Set<{ connection: Connection | null }>());
   const [exitRequest, setExitRequest] = useState<'close' | 'quit' | null>(null);
   const desktopAction = useRef<(action: DesktopAction) => void>(() => {});
@@ -203,6 +169,7 @@ function App() {
   const queuedFiles = useRef(new Map<string, Draft['files']>());
   const connectingRef = useRef(false);
   const workspace = useWorkspace(connection, selected, desktopNotifications);
+  const tasks = useTasks({ connection, threadId: selected, open: sheet?.type === 'tasks', online: workspace.online });
   const { view, activity, threads } = workspace;
   const hasTranscript = !!view;
   const thread = threads.find(item => item.id === selected);
@@ -255,12 +222,12 @@ function App() {
   async function connect(command: ConnectionCommand | 'startup', args?: Record<string, unknown>) {
     if (connectingRef.current) return;
     connectingRef.current = true;
-    setConnecting(true); setConnectError('');
+    setConnecting(true); setConnectError(''); setConnectFeedback('');
     const onPrompt = command === 'connect_workos' || command === 'import_cli'
       ? new Channel<DevicePrompt>(prompt => {
           setDevicePrompt(prompt);
           void invoke('open_link', { url: prompt.verification_uri }).catch(() => {
-            if (connectingRef.current) inform('Browser did not open. Use Open WorkOS sign-in.', true);
+            if (connectingRef.current) setConnectError('Browser did not open. Use Open WorkOS sign-in.');
           });
         }) : null;
     try {
@@ -283,7 +250,7 @@ function App() {
       if (connection) focusComposer();
     } catch (e) {
       setConnectError(messageOf(e));
-      if (command === 'startup') setSheet({ type: 'connection', title: 'Connection settings' });
+      if (command === 'startup') setSheet(settingsSheet('connection', 'Connection settings'));
     }
     finally {
       if (onPrompt) onPrompt.onmessage = () => {};
@@ -293,10 +260,10 @@ function App() {
   async function forgetConnection() {
     if (connectingRef.current) return;
     connectingRef.current = true;
-    setConnecting(true); setConnectError('');
+    setConnecting(true); setConnectError(''); setConnectFeedback('');
     try {
       await invoke('forget_saved_connection');
-      inform('Saved connection removed. This window stays connected until you quit.');
+      setConnectFeedback(connection ? 'Saved connection removed. This window stays connected until you quit.' : 'Saved connection removed.');
     } catch (e) { setConnectError(messageOf(e)); }
     finally { setConnecting(false); connectingRef.current = false; }
   }
@@ -500,7 +467,7 @@ function App() {
   }
   async function start(prompt: string, args = request(prompt), consume = true) {
     const id = selected ?? newThreadId();
-    if (!connection) { setSheet({ type: 'connection', title: 'Connect to hey' }); return; }
+    if (!connection) { setSheet(settingsSheet('connection', 'Connect to hey')); return; }
     if (!selected && newPlan) await api('PUT', threadPath(id, '/plan'), true);
     await api('POST', threadPath(id, '/run'), args, true);
     if (consume) consumeDraft(draft, key);
@@ -611,12 +578,6 @@ function App() {
   }
   function inspect(part: Part) {
     if (part.kind === 'tool') setSheet({ type: 'tool', title: part.name.replaceAll('_', ' '), tool: part });
-    else if (part.kind === 'agent' && selected) {
-      void attempt(async () => {
-        const snapshot = await api<Snapshot & { label?: string; working?: unknown }>('GET', threadPath(selected, `/agents/${encodeURIComponent(part.id)}`));
-        setSheet({ type: 'data', title: snapshot.label ?? part.label, data: snapshot });
-      });
-    }
   }
   const openData = (title: string, path: string) => void attempt(async () => { setSheet({ type: 'data', title, data: await api('GET', path) }); });
   function executeSlash(input: string, fromComposer = false) {
@@ -627,7 +588,7 @@ function App() {
       case 'new': select(null, true); break;
       case 'resume': setSheet({ type: 'search', title: 'Find conversation' }); break;
       case 'model': setSheet({ type: 'model', title: 'Choose a model' }); break;
-      case 'think': setSheet({ type: 'settings', title: 'Hey settings' }); break;
+      case 'think': setSheet(settingsSheet('models')); break;
       case 'plan': void attempt(() => togglePlan(rest === 'on' ? true : rest === 'off' ? false : undefined)); break;
       case 'goal': setGoal(rest || undefined); break;
       case 'compact': void attempt(async () => { if (running) await api('POST', threadPath(requireThread(), '/compact'), rest); else { requireThread(); await start(rest, request(rest, [], 'compact'), false); } }); break;
@@ -636,11 +597,14 @@ function App() {
       case 'copy': void attempt(async () => { await copy(replyText(view?.run?.parts ?? rows.findLast(r => r.role === 'assistant')?.parts)); inform('Response copied'); }); break;
       case 'copy-all': void attempt(async () => { await copy(rows.map(r => `${r.role === 'user' ? 'You' : 'Hey'}: ${r.text ?? replyText(r.parts)}`).join('\n\n')); inform('Visible transcript copied'); }); break;
       case 'undo': if (selected) setSheet({ type: 'confirm', title: 'Undo file changes?', help: 'Restore the files changed by the latest answer that changed any.', label: 'Undo changes', apply: async () => { const result = await api('POST', threadPath(selected, '/undo')); inform(result ? 'File changes undone' : 'No file changes to undo'); } }); break;
-      case 'tools': case 'agents': if (selected) openData(name === 'tools' ? 'Tools and permissions' : 'Conversation agents', threadPath(selected, `/${name}`)); else inform('Open a conversation first'); break;
+      case 'tasks': setSheet({ type: 'tasks', title: 'Conversation tasks' }); break;
+      case 'tools': setSheet({ type: 'tools', title: 'Tools and permissions' }); break;
+      case 'agents': if (selected) openData('Conversation agents', threadPath(selected, '/agents')); else inform('Open a conversation first'); break;
       case 'projects': setSheet({ type: 'project', title: 'Host projects' }); break;
-      case 'skills': case 'prompts': case 'memories': case 'shared': openData(`Host ${name}`, `/v1/${name}`); break;
-      case 'settings': setSheet({ type: 'settings', title: 'Hey settings' }); break;
-      case 'keys': setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); break;
+      case 'memories': setSheet({ type: 'memories', title: 'Host memories' }); break;
+      case 'skills': case 'prompts': case 'shared': openData(`Host ${name}`, `/v1/${name}`); break;
+      case 'settings': setSheet(settingsSheet()); break;
+      case 'keys': setSheet(settingsSheet('keyboard', 'Keyboard shortcuts')); break;
     }
     return true;
   }
@@ -726,9 +690,9 @@ function App() {
       windowAction(action);
       return;
     }
-    if (exitRequest) return;
+    if (exitRequest || managerBusy.current) return;
     if (action === 'close' || action === 'quit') {
-      const hasLocalWork = (sheet !== null && dirtySheet.current === sheet) || savingEdit.current
+      const hasLocalWork = managerDirty.current || (sheet !== null && dirtySheet.current === sheet) || (sheet?.type === 'settings' && connectionDirty.current) || savingEdit.current
         || !!systemPrompt.trim() || !!goals[newDraft]
         || Object.values(draftsRef.current).some(draft => draft.text.length || draft.files.length)
         || [...pendingFiles.current].some(read => read.connection === connectionRef.current);
@@ -740,15 +704,15 @@ function App() {
       return;
     }
     // Do not replace a prompt edit or interrupt a connection form while it submits.
-    if (connecting || sheet?.type === 'text') return;
+    if (connecting || managerDirty.current || sheet?.type === 'text') return;
     if (action === 'next-pane' || action === 'previous-pane') { cyclePane(action === 'next-pane' ? 1 : -1); return; }
     setMenu(null);
     switch (action) {
       case 'new': select(null, true); break;
       case 'open': setSheet({ type: 'search', title: 'Find conversation' }); break;
       case 'commands': setSheet({ type: 'commands', title: 'Commands' }); break;
-      case 'settings': setSheet({ type: 'settings', title: 'Hey settings' }); break;
-      case 'help': setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); break;
+      case 'settings': setSheet(settingsSheet()); break;
+      case 'help': setSheet(settingsSheet('keyboard', 'Keyboard shortcuts')); break;
       case 'sidebar': toggleSidebar(); break;
       case 'back': navigate(-1); break;
       case 'forward': navigate(1); break;
@@ -782,7 +746,7 @@ function App() {
       const rail = sidebarView.current;
       const active = document.activeElement;
       const inRail = !!active && !!rail?.contains(active);
-      if (event.key === '?' && !event.ctrlKey) { event.preventDefault(); setSheet({ type: 'keys', title: 'Keyboard shortcuts' }); return; }
+      if (event.key === '?' && !event.ctrlKey) { event.preventDefault(); setSheet(settingsSheet('keyboard', 'Keyboard shortcuts')); return; }
       const motion = vi.current.key(event.key, event.ctrlKey, inRail ? 'sidebar' : 'main');
       if (motion === 'pending') { event.preventDefault(); return; }
       const activate = !event.ctrlKey && event.key === 'o' && inRail;
@@ -819,7 +783,6 @@ function App() {
   function toggleSidebar() { if (narrow) setOverlay(!overlay); else { setOverlay(false); setSidebar(!sidebar); } }
 
   const visible = threads.filter(t => (t.archived ?? false) === archive && (!projectFilter || t.project === projectFilter));
-  const projectNames = Object.keys(workspace.projects).sort();
   const commandResults = baseCommands.filter(([cmd, description]) => `${cmd} ${description}`.toLowerCase().includes(quickText.toLowerCase()));
   const filteredThreads = threads.filter(t => `${t.title} ${t.id} ${t.project ?? ''}`.toLowerCase().includes(quickText.toLowerCase())).slice(0, 40);
 
@@ -829,7 +792,7 @@ function App() {
     const key = event.key;
     const down = key === 'ArrowDown' || vimEnabled && (event.ctrlKey && key === 'n' || !editing && !event.ctrlKey && key === 'j');
     const up = key === 'ArrowUp' || vimEnabled && (event.ctrlKey && key === 'p' || !editing && !event.ctrlKey && key === 'k');
-    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.picker button'));
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.picker button:not(:disabled), [data-picker-action]:not([aria-disabled=true])'));
     if (!buttons.length) return;
     if (editing && key === 'Enter' && !event.ctrlKey) { event.preventDefault(); buttons[0].click(); return; }
     if (!down && !up) return;
@@ -852,9 +815,18 @@ function App() {
 
   function renderSheet(sh: Sheet) {
     const onDirty = (dirty: boolean) => { dirtySheet.current = dirty ? sh : null; };
-    if (sh.type === 'connection') return <ConnectionForm connect={(command, args) => void connect(command, args)} forget={() => void forgetConnection()} working={connecting} error={connectError} prompt={devicePrompt}
-      openVerification={url => { setConnectError(''); void invoke('open_link', { url }).catch(e => setConnectError(messageOf(e))); }}
-      cancelSignIn={() => void invoke('cancel_workos').catch(e => setConnectError(messageOf(e)))} onDirty={onDirty} />;
+    if (sh.type === 'settings') return <SettingsLayout section={sh.section} connecting={connecting}
+      navigate={section => { if (!connecting && section !== sh.section) setSheet(settingsSheet(section)); }}
+      connectionForm={<SettingsConnection initialUrl={stored('origin', defaultUrl)} defaultUrl={defaultUrl} connectedUrl={connection?.url} online={workspace.online}
+        connect={(command, args) => void connect(command, args)} forget={() => void forgetConnection()} working={connecting} error={connectError} feedback={connectFeedback} prompt={devicePrompt}
+        openVerification={url => { setConnectError(''); void invoke('open_link', { url }).catch(e => setConnectError(messageOf(e))); }}
+        cancelSignIn={() => void invoke('cancel_workos').catch(e => setConnectError(messageOf(e)))} onDirty={markConnectionDirty} />}>
+      {sh.section === 'appearance' && <AppearanceSettings mode={mode} onChange={setMode} />}
+      {sh.section === 'notifications' && <NotificationSettings enabled={desktopNotifications} onChange={setDesktopNotifications} />}
+      {sh.section === 'keyboard' && <KeyboardSettings isMac={isMac} vimEnabled={vimEnabled} onChange={setVimEnabled} />}
+      {sh.section === 'models' && <ModelSettings connection={connection} model={model} models={workspace.models} onSelect={setModel} onKeyDown={pickerKeys}
+        thinking={thinking} setThinking={setThinking} systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt} />}
+    </SettingsLayout>;
     if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
     if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} onDirty={onDirty} submit={(text) => void attempt(async () => {
@@ -864,30 +836,15 @@ function App() {
       catch (e) { setSheet(existing => existing ?? sh); throw e; }
       finally { savingEdit.current = false; }
     })} close={() => setSheet(null)} />;
-    if (sh.type === 'keys') return <ShortcutGuide vimEnabled={vimEnabled} />;
-    if (sh.type === 'settings') return <div className="form">
-      <p className="muted">Appearance and defaults for this desktop window.</p>
-      <label className="check-setting"><input type="checkbox" checked={vimEnabled} onChange={event => setVimEnabled(event.target.checked)} /> Vim editing and navigation</label>
-      <button className="pill" onClick={() => setSheet({ type: 'keys', title: 'Keyboard shortcuts' })}>Keyboard shortcuts</button>
-      <label className="check-setting"><input type="checkbox" checked={desktopNotifications} aria-describedby="desktop-notifications-help" onChange={event => setDesktopNotifications(event.target.checked)} /> Desktop notifications</label>
-      <p className="muted" id="desktop-notifications-help">Get alerts when a conversation needs your attention or a run ends, while Hey is open, connected, and not focused.</p>
-      <label>Appearance<select value={mode} onChange={event => setMode(event.target.value as typeof mode)}><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-      <label>Reasoning effort<select value={thinking ?? ''} onChange={event => setThinking(event.target.value || null)}>
-        {[['', 'Model default'], ['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max']].map(([value, name]) => <option value={value} key={value}>{name}</option>)}
-      </select></label>
-      <label>System prompt override<textarea value={systemPrompt} onChange={event => setSystemPrompt(event.target.value)} placeholder="Use the host’s configured instructions" rows={3} /></label>
-      <button className="pill" onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connection settings' }); }}>Connection settings</button>
-      <p className="muted">{connection?.url ?? 'Not connected'}</p>
-    </div>;
-    if (sh.type === 'project') return <div className="picker"><button onClick={() => { setProjectFilter(''); setSheet(null); }}>All projects</button>{projectNames.map(name => <button key={name} onClick={() => { setProjectFilter(name); setArchive(false); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760); }}><Folder size={16} />{name}</button>)}{!projectNames.length && <p className="muted">No projects are registered on this server.</p>}</div>;
-    if (sh.type === 'model') {
-      const choices = workspace.models.filter(candidate => `${candidate.reference} ${candidate.name ?? ''}`.toLowerCase().includes(quickText.toLowerCase()));
-      return <div className="form" onKeyDown={pickerKeys}><input autoFocus data-dialog-autofocus aria-label="Filter models or enter model reference" placeholder="Search or enter a model reference" value={quickText} onChange={event => setQuickText(event.target.value)} />
-        <div className="picker">{choices.slice(0, 70).map(candidate => <button className={candidate.reference === model ? 'selected' : ''} key={candidate.reference} onClick={() => { setModel(candidate.reference); setSheet(null); focusComposer(); }}><span>{candidate.name ?? candidate.reference}</span><small>{candidate.reference}</small></button>)}</div>
-        {quickText.includes('/') && !choices.some(choice => choice.reference === quickText) && <button className="pill" onClick={() => void attempt(async () => { const validated = await api<{ reference: string }>('GET', `/v1/model?reference=${encodeURIComponent(quickText.trim())}`); setModel(validated.reference); setSheet(null); focusComposer(); })}>Use {quickText}</button>}
-        {!choices.length && !quickText && <p className="muted">Using {model || 'the host default'}. Enter a provider/model reference to change it.</p>}
-      </div>;
-    }
+
+    if (sh.type === 'project') return <ProjectsManager connection={connection} onStateChange={managerStateChanged} projectFilter={projectFilter} onFilterChange={name => {
+      setProjectFilter(name); setArchive(false); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760);
+    }} onProjectsLoaded={projects => { if (connection) workspace.adoptProjects(connection, projects); }} onProjectUnregistered={name => setProjectFilter(current => current === name ? '' : current)} />;
+    if (sh.type === 'memories') return <MemoriesManager connection={connection} onStateChange={managerStateChanged} />;
+    if (sh.type === 'tasks') return <TasksPanel state={tasks.state} onRetry={tasks.retry} />;
+    if (sh.type === 'tools') return connection && selected ? <ToolInventory connection={connection} id={selected} /> : <p className="muted">Open a conversation to see its tools and permissions.</p>;
+    if (sh.type === 'model') return <SettingsModelPicker key="composer-model" model={model} models={workspace.models} onKeyDown={pickerKeys}
+      onSelect={reference => { setModel(reference); setSheet(null); focusComposer(); }} />;
     if (sh.type === 'commands') return <div className="form" onKeyDown={pickerKeys}><input aria-label="Filter commands" autoFocus data-dialog-autofocus placeholder="Find a command…" value={quickText} onChange={event => setQuickText(event.target.value)} />
       <div className="picker">{commandResults.map(([cmd, about]) => <button key={cmd} onClick={() => { setSheet(null); executeSlash(cmd); }}><code>{cmd}</code><span>{about}</span></button>)}</div></div>;
     return <div className="form" onKeyDown={pickerKeys}><input aria-label="Search conversations" autoFocus data-dialog-autofocus value={quickText} placeholder="Search by title or project…" onChange={event => setQuickText(event.target.value)} />
@@ -945,6 +902,7 @@ function App() {
           <button className={`sidebar-action ${!selected && !archive ? 'selected' : ''}`} onClick={() => { setArchive(false); select(null, true); }}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
           <button className="sidebar-action" onClick={() => setSheet({ type: 'search', title: 'Find conversation' })}><Search size={17} /> Search <kbd>{mod}K</kbd></button>
           <button className={`sidebar-action secondary ${projectFilter ? 'selected' : ''}`} onClick={() => setSheet({ type: 'project', title: 'Host projects' })}><Folder size={17} /><span>{projectFilter || 'Projects'}</span></button>
+          <button className="sidebar-action secondary" onClick={() => setSheet({ type: 'memories', title: 'Host memories' })}><Brain size={17} /><span>Memories</span></button>
           <div className="rail-separator" />
           <div className="thread-scroll">
             {!!visible.some(t => t.pinned) && <section><h2>Pinned</h2>{visible.filter(t => t.pinned).map(renderThread)}</section>}
@@ -952,8 +910,8 @@ function App() {
           </div>
         </div>
         <footer className="sidebar-footer"><button className={`sidebar-action ${archive ? 'selected' : ''}`} onClick={() => { setArchive(!archive); setProjectFilter(''); }}><Archive size={16} />{archive ? 'Back to recent' : 'Archived'}</button>
-          <button className="sidebar-action status-button" onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connection settings' }); }}><i className={workspace.online ? 'online' : connection ? 'reconnecting' : ''} /> <span>{connection ? new URL(connection.url).hostname : 'Disconnected'}</span></button>
-          <IconButton label="Settings" onClick={() => setSheet({ type: 'settings', title: 'Hey settings' })}><Settings /></IconButton></footer>
+          <button className="sidebar-action status-button" onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connection settings')); }}><i className={workspace.online ? 'online' : connection ? 'reconnecting' : ''} /> <span>{connection ? new URL(connection.url).hostname : 'Disconnected'}</span></button>
+          <IconButton label="Settings" onClick={() => setSheet(settingsSheet())}><Settings /></IconButton></footer>
       </aside>
     </div>
     {docked && <div className="rail-grip" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin={190} aria-valuemax={310} aria-valuenow={railWidth} tabIndex={0}
@@ -972,16 +930,19 @@ function App() {
         <div className="history-arrows glass"><IconButton label="Back" disabled={navigation.index === 0} onClick={() => navigate(-1)}><ArrowLeft /></IconButton><IconButton label="Forward" disabled={navigation.index >= navigation.list.length - 1} onClick={() => navigate(1)}><ArrowRight /></IconButton></div>
         <div className="toolbar-title" data-tauri-drag-region>{selected ? thread?.title ?? 'Conversation' : 'Hey'}</div>
         <span className="toolbar-fill" data-tauri-drag-region />
+        {selected && <IconButton label="Conversation tasks" className="glass" onClick={() => setSheet({ type: 'tasks', title: 'Conversation tasks' })}><ClipboardList /></IconButton>}
         {selected && running && <span className="running-indicator"><i /> <span>{view?.run?.status ?? 'Working'}</span></span>}
         <SettingsButton open={() => { const btn = document.activeElement as HTMLElement | null; const b = btn?.getBoundingClientRect(); setMenu({ x: b ? b.right - 220 : innerWidth - 240, y: b ? b.bottom + 6 : 54, items: [
           { label: currentPlan ? 'Leave plan mode' : 'Enter plan mode', icon: <Layers3 />, run: () => void attempt(() => togglePlan()) },
           { label: 'Set conversation goal…', icon: <Pencil />, run: () => setGoal() },
           { label: 'Edit latest prompt…', icon: <Pencil />, disabled: !selected, run: () => void attempt(() => editLatest()) },
+          { label: 'Tools and permissions', icon: <Terminal />, disabled: !selected, run: () => setSheet({ type: 'tools', title: 'Tools and permissions' }) },
           { label: 'Commands', icon: <MenuIcon />, run: () => setSheet({ type: 'commands', title: 'Commands' }) },
+          { label: 'Settings…', icon: <Settings />, run: () => setSheet(settingsSheet()) },
           ...(thread ? threadMenu(thread) : []),
         ] }); }} />
       </header>
-      {!signedIn ? <div className="welcome disconnected"><img src="/hey.svg" alt="" /><div className="eyebrow">A SUBROUTINE APP</div><h1>Your space to work.</h1><p>Pick up a conversation from any hey client, or start with a new idea.</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet({ type: 'connection', title: 'Connect to hey' }); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
+      {!signedIn ? <div className="welcome disconnected"><img src="/hey.svg" alt="" /><div className="eyebrow">A SUBROUTINE APP</div><h1>Your space to work.</h1><p>Pick up a conversation from any hey client, or start with a new idea.</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connect to hey')); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
       : !selected ? <div className="welcome"><img src="/hey.svg" alt="" /><div className="eyebrow">NEW CONVERSATION</div><h1>What are we working on?</h1><p>Ask a question, plan a project, or hand something off to hey.</p><div className="welcome-composer">{composer}<div className="welcome-hint"><button onClick={() => setSheet({ type: 'commands', title: 'Commands' })}><kbd>/</kbd> Commands</button><span>Runs on {new URL(connection.url).hostname}</span></div></div></div>
       : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => updateScroll(event.currentTarget)}>
         <div className="transcript" ref={transcript}>
@@ -994,7 +955,7 @@ function App() {
           {view && !rows.length && !view.run && !workspace.loading && <div className="loading">No messages in this conversation yet.</div>}
           {rows.map(row => <Message key={row.key} row={row} inspect={inspect} onEdit={row.role === 'user' ? () => editMessage(row) : undefined} onFork={row.role === 'assistant' ? () => void attempt(() => fork(selected, row.index)) : undefined} />)}
           {view?.run && <><Message row={{ key: 'live-user', role: 'user', index: -1, text: view.run.prompt }} inspect={inspect} onEdit={() => void attempt(() => editLatest())} />
-            <div className="message assistant live"><ReplyParts parts={view.run.parts} inspect={inspect} />{!view.run.end && <div className="live-status"><LoaderCircle size={14} className="spin" />{view.run.status}</div>}</div>
+            <div className="message assistant live"><ReplyParts parts={view.run.parts} inspect={inspect} live={!view.run.end} />{!view.run.end && <div className="live-status"><LoaderCircle size={14} className="spin" />{view.run.status}</div>}</div>
             {Object.entries(view.run.approvals).map(([id, ask]) => <ApprovalCard key={id} ask={ask} busy={busy} answer={decision => void attempt(async () => {
               const run = view.run?.id;
               if (!run) throw new Error('Wait for the connection to identify this run.');
@@ -1016,7 +977,7 @@ function App() {
       </div></div></>}
     </main>
     {menu && <Menu popup={menu} close={() => setMenu(null)} vimEnabled={vimEnabled} />}
-    {sheet && <Dialog title={sheet.title} review={sheet.type === 'tool' || sheet.type === 'data'} close={() => { if (!connecting) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
+    {sheet && <Dialog title={sheet.title} review={sheet.type === 'tool' || sheet.type === 'data'} close={() => { if (!connecting && !managerBusy.current && !managerDirty.current) setSheet(null); }}>{renderSheet(sheet)}</Dialog>}
     {exitRequest && <Dialog title={exitRequest === 'quit' ? 'Quit Hey?' : 'Close Hey?'} close={() => setExitRequest(null)}>
       <p>Unsaved work in this window will be lost.</p>
       <div className="dialog-buttons"><button type="button" className="pill" data-dialog-autofocus onClick={() => setExitRequest(null)}>Cancel</button>
@@ -1041,34 +1002,6 @@ function EditSheet({ sheet, busy, submit, close, vimEnabled, onDirty }: { sheet:
     {sheet.type === 'text' && (sheet.multiline ? (vimEnabled ? <VimEditor autoFocus label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={setValue} onLeave={close} onModeChange={setVimMode} /> : <textarea autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} rows={5} />) : <input autoFocus data-dialog-autofocus aria-label={sheet.title} placeholder={sheet.placeholder} value={value} onChange={event => setValue(event.target.value)} />)}
     <div className="dialog-buttons">{vimEnabled && sheet.type === 'text' && sheet.multiline && <VimModeBadge mode={vimMode} />}<button type="button" className="pill" onClick={close}>Cancel</button><button type="submit" className={`pill ${sheet.type === 'confirm' && sheet.danger ? 'destructive' : 'primary'}`} disabled={busy}>{sheet.type === 'confirm' ? sheet.label : 'Save'}</button></div>
   </form>;
-}
-
-function ShortcutGuide({ vimEnabled }: { vimEnabled: boolean }) {
-  const windowKeys = [
-    [`${mod}N`, 'New conversation'], [`${mod}O / ${mod}K`, 'Open a conversation by title or project'],
-    [isMac ? '⌘[ / ⌘]' : 'Alt+← / Alt+→', 'Go back or forward in conversation history'],
-    ['F6 / Shift+F6', 'Focus the next or previous pane'], [`${mod}B`, 'Toggle the sidebar'],
-    [`${mod}Shift+K`, 'Open the command palette'], [`${mod},`, 'Open settings'], [`${mod}R`, 'Refresh conversations without reloading the window'],
-    [isMac ? '⌘W' : 'Alt+F4', 'Close the window'],
-    ...(isMac ? [['⌘M / ⌘H', 'Minimize the window or hide Hey']] : []),
-    [isMac ? 'Ctrl+⌘F' : 'F11', 'Toggle full screen'], [`${mod}Q`, 'Quit Hey'], [`F1 / ${mod}?`, 'Show keyboard shortcuts'],
-  ];
-  const vimKeys = [
-    ['h / l', 'Move between the sidebar, transcript, and composer; l opens the focused conversation.'],
-    ['j / k', 'Move through the sidebar or scroll the transcript. Prefix with a count, e.g. 5j.'],
-    ['gg / G', 'Go to the top or bottom.'], ['Ctrl+u / Ctrl+d', 'Move up or down half a page.'],
-    ['Ctrl+n / Ctrl+p', 'Move through search, model, and command results without leaving the keyboard.'],
-    ['i', 'Focus the composer in Insert mode.'], ['Esc', 'Return to Normal mode; press again to leave the editor.'],
-    ['w b e 0 $ f t', 'Move by word, to a line edge, or to a character in the editor.'],
-    ['d c y p u .', 'Delete, change, yank, put, undo, or repeat an edit; v selects.'],
-  ];
-  const composerKeys = [
-    ['Enter / Shift+Enter', `Send${vimEnabled ? ' in Insert mode' : ''} / insert a newline`], [`${mod}Enter`, 'Send or queue'],
-    ['@', 'Attach local files or mention a host skill, conversation, or shared file'],
-  ];
-  const list = (keys: string[][]) => <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>;
-  return <><h3>Window and navigation</h3>{list(windowKeys)}<h3>Composer</h3>{list(composerKeys)}
-    {vimEnabled && <><h3>Vim</h3>{list(vimKeys)}</>}</>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

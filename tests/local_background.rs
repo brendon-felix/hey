@@ -16,11 +16,14 @@ struct Store(PathBuf);
 
 impl Store {
     fn new() -> Self {
-        // Unix socket paths have a small length limit; don't use a long TMPDIR.
-        #[cfg(unix)]
-        let tmp = PathBuf::from("/tmp");
-        #[cfg(windows)]
         let tmp = std::env::temp_dir();
+        // Unix socket paths have a small length limit. Honor short TMPDIRs.
+        #[cfg(unix)]
+        let tmp = if tmp.as_os_str().len() <= 50 {
+            tmp
+        } else {
+            PathBuf::from("/tmp")
+        };
         let root = tmp.join(format!("hey-bg-{:x}", getrandom::u64().unwrap()));
         fs::create_dir(&root).unwrap();
         Self(root)
@@ -251,6 +254,15 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
             .find(|thread| thread["id"] == id)
             .expect("submitted thread is visible");
         assert_eq!(active["status"], "running");
+        let tasks = http
+            .get(format!("http://localhost/v1/threads/{id}/tasks"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(tasks.headers()["cache-control"], "no-store");
+        assert_eq!(tasks.json::<Value>().await.unwrap(), json!({"tasks": []}));
         let events = http
             .get(format!("http://localhost/v1/threads/{id}"))
             .send()

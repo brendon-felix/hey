@@ -1,5 +1,11 @@
 # Agent harness audit follow-through
 
+## Desktop workspace UX
+
+- [x] Group Settings by device and host; add Tasks, Memories, Projects, and a tools inventory; make response actions and activity easier to find.
+- [x] Verify the task endpoint against an isolated worker and exercise the desktop flows in Playwright. Tasks require an updated host and are read-only.
+- [ ] Before release, smoke-test the packaged app in macOS WKWebView and Windows WebView2, including VoiceOver/Narrator and Windows contrast settings.
+
 ## Windows machine runner
 
 - Goal: run an enrolled `hey --machine-runner` natively on Windows with bounded reads and separately opted-in shell execution.

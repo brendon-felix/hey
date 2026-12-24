@@ -87,7 +87,7 @@ export async function readFiles(files: FileList | File[]): Promise<Attachment[]>
 
 export type Part =
   | { kind: 'text' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
-  | { kind: 'thought'; text: string; closed?: boolean; duration?: Duration }
+  | { kind: 'thought'; closed?: boolean; duration?: Duration }
   | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string; parts?: Part[] }
   | { kind: 'image'; src: string; alt: string }
   | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string };
@@ -123,18 +123,22 @@ function reduceEvent(run: Run, e: Event): Run {
   const last = run.parts.at(-1);
   switch (e.event) {
     case 'began': next.id = e.run; break;
-    case 'text': case 'reasoning': {
-      const kind = e.event === 'text' ? 'text' : 'thought';
+    case 'text': {
       const text = e.text ?? '';
-      next.status = kind === 'text' ? 'Responding' : 'Thinking';
-      if (last?.kind === kind && !last.closed) replaceLast({ ...last, text: last.text + text });
-      else push({ kind, text });
+      next.status = 'Responding';
+      if (last?.kind === 'text' && !last.closed) replaceLast({ ...last, text: last.text + text });
+      else push({ kind: 'text', text });
       break;
     }
+    case 'reasoning':
+      // Record that the model is thinking, not the contents of its reasoning.
+      next.status = 'Thinking';
+      if (last?.kind !== 'thought' || last.closed) push({ kind: 'thought' });
+      break;
     case 'part_end': if (last?.kind === 'text') next.parts = closeLastPart(run.parts); break;
     case 'thought': {
       const open = last?.kind === 'thought' && !last.closed;
-      const part: Part = { kind: 'thought', text: open ? last.text : '', closed: true, ...(e.duration && { duration: e.duration }) };
+      const part: Part = { kind: 'thought', closed: true, ...(e.duration && { duration: e.duration }) };
       if (open) replaceLast(part);
       else push(part);
       break;
@@ -203,7 +207,7 @@ export function historyRows(messages: SavedMessage[], start = 0): Row[] {
       for (const b of blocks) {
         if (b.type === 'text' && b.text) parts.push({ kind: 'text', text: b.text, closed: true });
         if (b.type === 'image') { const src = imageUrl(b); if (src) parts.push({ kind: 'image', src, alt: 'Response image' }); }
-        if (b.type === 'reasoning') parts.push({ kind: 'thought', text: b.text ?? '', closed: true });
+        if (b.type === 'reasoning') parts.push({ kind: 'thought', closed: true });
         if (b.type === 'toolcall' && b.function) parts.push({ kind: 'tool', name: b.function.name, id: stringify(b.id), args: b.function.arguments });
       }
     }

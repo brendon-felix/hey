@@ -28,6 +28,10 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   notificationsEnabled.current = desktopNotifications;
   const threadRequest = useRef(0);
 
+  const adoptProjects = useCallback((source: Connection, value: Record<string, Project>) => {
+    if (currentConnection.current === source) setProjects(value);
+  }, []);
+
   const reload = useCallback(async () => {
     if (!connection) return;
     const request = ++threadRequest.current;
@@ -195,7 +199,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     } : current);
   }, [selected, connection]);
 
-  return { threads, activity, models, projects, online, loading, problem, view: view?.id === selected ? view : undefined,
+  return { threads, activity, models, projects, adoptProjects, online, loading, problem, view: view?.id === selected ? view : undefined,
     outbox: queue?.id === selected ? queue?.value : undefined, queueSupported, reload, more, reloadQueue,
     refresh: () => refreshThread(n => n + 1) };
 }

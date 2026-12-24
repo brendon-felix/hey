@@ -26,33 +26,33 @@ test('timeline keeps a full-width run ID, skips replayed events, and matches too
   assert.deepEqual(run.approvals, {});
 });
 
-test('reasoning chunks stay in one part until Thought, including a timing-only fallback', () => {
+test('reasoning produces status and timing without retaining its contents', () => {
   const duration = { secs: 1, nanos: 250_000_000 };
   let run = applyEvent(emptyRun(), { event: 'reasoning', at: 1, text: 'First, ' });
   assert.equal(run.status, 'Thinking');
-  assert.deepEqual(run.parts, [{ kind: 'thought', text: 'First, ' }]);
+  assert.deepEqual(run.parts, [{ kind: 'thought' }]);
   run = applyEvent(run, { event: 'reasoning', at: 2, text: 'check the repo.' });
   run = applyEvent(run, { event: 'thought', at: 3, duration });
   run = applyEvent(run, { event: 'thought', at: 4, duration });
   run = applyEvent(run, { event: 'reasoning', at: 5, text: 'One last check.' });
   run = applyEvent(run, { event: 'end', at: 6, ending: { outcome: 'interrupted' } });
   assert.deepEqual(run.parts, [
-    { kind: 'thought', text: 'First, check the repo.', closed: true, duration },
-    { kind: 'thought', text: '', closed: true, duration },
-    { kind: 'thought', text: 'One last check.', closed: true },
+    { kind: 'thought', closed: true, duration },
+    { kind: 'thought', closed: true, duration },
+    { kind: 'thought', closed: true },
   ]);
   assert.equal(replyText(run.parts), '');
 });
 
-test('saved reasoning keeps its payload and stays separate from the reply', () => {
+test('saved reasoning becomes a status marker and stays separate from the reply', () => {
   const [row] = historyRows([{ role: 'assistant', content: [
     { type: 'reasoning', text: 'Check the lockfile.\n\nThen run the tests.' },
     { type: 'reasoning' },
     { type: 'text', text: 'The tests passed.' },
   ] }]);
   assert.deepEqual(row.parts, [
-    { kind: 'thought', text: 'Check the lockfile.\n\nThen run the tests.', closed: true },
-    { kind: 'thought', text: '', closed: true },
+    { kind: 'thought', closed: true },
+    { kind: 'thought', closed: true },
     { kind: 'text', text: 'The tests passed.', closed: true },
   ]);
   assert.equal(replyText(row.parts), 'The tests passed.');
@@ -89,7 +89,7 @@ test('agent steps update only the matching card in order and use the outer repla
   assert.equal(review.error, 'Review failed');
   assert.deepEqual(review.parts?.map(p => p.kind), ['thought', 'tool', 'notice']);
   const [thought, tool] = review.parts ?? [];
-  assert.deepEqual(thought, { kind: 'thought', text: 'Read the docs.', closed: true });
+  assert.deepEqual(thought, { kind: 'thought', closed: true });
   assert.equal(tool.kind, 'tool');
   assert.equal(tool.output, 'Running');
   assert.equal(toolResult(tool.result), 'ok');

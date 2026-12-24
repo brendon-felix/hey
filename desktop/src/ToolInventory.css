@@ -1,0 +1,9 @@
+.tool-inventory { display:grid; gap:18px; }
+.tool-inventory h3,.tool-inventory p,.tool-inventory ul { margin:0; }
+.tool-inventory h3 { margin-bottom:8px; }
+.tool-inventory ul { padding:0; list-style:none; border:1px solid var(--rim); border-radius:12px; background:var(--inset); }
+.tool-inventory li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; padding:10px 12px; overflow-wrap:anywhere; }
+.tool-inventory li + li { border-top:1px solid var(--line); }
+.tool-inventory li p { grid-column:1/-1; }
+.tool-inventory li span { text-align:end; color:var(--muted); }
+@media (max-width:420px) { .tool-inventory li { grid-template-columns:minmax(0,1fr); } .tool-inventory li span { text-align:start; } }

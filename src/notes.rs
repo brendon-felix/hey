@@ -114,6 +114,15 @@ impl Notes {
         }
     }
 
+    /// Reads only the saved tasks, without creating a live thread or changing its permissions.
+    pub fn saved_todos(file: &std::path::Path) -> anyhow::Result<Vec<Todo>> {
+        match std::fs::read_to_string(file) {
+            Ok(text) => Ok(serde_json::from_str::<Saved>(&text)?.todos),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The model and thinking level chosen for this conversation's subagents.
     pub fn crew(&self) -> Crew {
         self.crew
@@ -194,6 +203,7 @@ mod tests {
         notes.set_crew(crew.clone());
 
         let permissions = Arc::new(Permissions::default());
+        assert_eq!(Notes::saved_todos(&file).unwrap(), todos);
         let again = Notes::load(Some(file.clone()), permissions.clone());
         assert!(permissions.planning(), "plan mode reaches the permissions");
         assert_eq!(again.todos(), todos);

@@ -1,0 +1,97 @@
+.dialog:has(> .dialog-body > .settings-layout) {
+  width: min(860px, calc(100% - 34px));
+  height: min(650px, calc(100% - 52px));
+  max-height: calc(100% - 52px);
+  overflow: hidden;
+}
+.dialog[open]:has(> .dialog-body > .settings-layout) { display: flex; flex-direction: column; }
+.dialog:has(.settings-layout) > header { flex: none; }
+.dialog:has(.settings-layout) > .dialog-body { flex: 1; min-height: 0; padding: 0; }
+.settings-layout {
+  display: grid;
+  grid-template-columns: minmax(164px, 26%) minmax(0, 1fr);
+  height: 100%;
+  background: var(--paper);
+}
+.settings-nav, .settings-pane { overflow: auto; scrollbar-width: thin; }
+.settings-nav { padding: 18px 12px; background: var(--rail); border-inline-end: 1px solid var(--line); }
+.settings-nav > div + div { margin-block-start: 20px; }
+.settings-scope {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: .85rem;
+  font-weight: 650;
+}
+.settings-nav .settings-scope { padding-inline: 8px; }
+.settings-nav ul { display: grid; gap: 2px; padding: 0; margin: 0; list-style: none; }
+.settings-nav button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.settings-nav button:not(:disabled):hover { background: var(--hover); }
+.settings-nav button[aria-current] { border-color: var(--rim); background: var(--selected); font-weight: 650; }
+.settings-nav button[aria-current] svg { color: var(--accent); }
+.settings-pane { padding: clamp(16px, 3vw, 28px); }
+.settings-heading { margin-block-end: 19px; }
+.settings-heading h3 { margin: 0; font-size: 1.65rem; line-height: 1.2; letter-spacing: -.025em; }
+.settings-heading h3:focus-visible, .settings-pane .error:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 3px; }
+.settings-heading > p:last-child { color: var(--muted); margin: 6px 0 0; }
+.settings-card {
+  min-width: 0;
+  margin-block-end: 12px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--rail-solid);
+}
+.settings-card h4 { margin: 0; font-size: 1rem; }
+.settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.settings-row > div { flex: 1 1 175px; min-width: 0; }
+.settings-card label, .settings-model-picker label { color: var(--ink); font-weight: 600; }
+.settings-card :is(input, select, textarea), .settings-model-picker input { max-width: 100%; min-width: 0; font-weight: 400; }
+.settings-row p { margin: 3px 0 0; color: var(--muted); }
+.settings-row input[type=checkbox] { width: 20px; height: 20px; min-height: 0; margin: 2px 6px 2px 0; accent-color: var(--accent); }
+.settings-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-pane .pill, .settings-model-picker .pill { white-space: normal; text-align: center; overflow-wrap: anywhere; min-width: 0; }
+.settings-pane .proxy summary { min-height: 28px; color: var(--ink); }
+.settings-pane .proxy > button { margin-top: 8px; }
+.settings-connection-state { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.settings-connection-state strong { display: flex; align-items: center; gap: 7px; }
+.settings-connection-state i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.settings-connection-state .online { background: var(--green); }
+.settings-connection-state .reconnecting { background: var(--orange); }
+.settings-connection-state > span, .settings-wrap { overflow-wrap: anywhere; }
+.settings-device-prompt { padding: 12px; background: var(--inset); border: 1px solid var(--rim); border-radius: 8px; }
+.settings-layout .shortcut-guide > div { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.settings-layout .shortcut-guide > div:last-child { border-bottom: 0; }
+.settings-layout kbd { white-space: normal; color: var(--ink); }
+.settings-model-picker .picker { padding: 3px; }
+.settings-model-picker .picker button[aria-current] { background: var(--selected); }
+.settings-model-picker .picker :is(span, small) { overflow-wrap: anywhere; white-space: normal; }
+.settings-model-picker [aria-disabled=true] { opacity: .65; }
+.settings-pane #settings-model-choices:not([hidden]) { margin-block: 4px; }
+@media (max-width: 720px) {
+  .dialog:has(> .dialog-body > .settings-layout) { width: calc(100% - 24px); height: calc(100% - 36px); max-height: calc(100% - 36px); }
+  .settings-layout { display: block; overflow: auto; scrollbar-width: thin; }
+  .settings-nav, .settings-pane { overflow: visible; }
+  .settings-nav { padding: 10px 12px 12px; border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  .settings-nav > div + div { margin-block-start: 8px; }
+  .settings-nav ul { display: flex; flex-wrap: wrap; gap: 4px; }
+  .settings-nav li { max-width: 100%; }
+  .settings-nav button { min-height: 32px; }
+}
+@media (max-width: 360px) {
+  .settings-layout .shortcut-guide > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+@media (forced-colors: active) {
+  .settings-nav button[aria-current], .settings-model-picker button[aria-current] { border: 1px solid Highlight; }
+  .settings-heading h3:focus-visible, .settings-pane .error:focus-visible { outline-color: Highlight; }
+}

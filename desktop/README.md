@@ -68,6 +68,19 @@ the WorkOS session.
 
 ## Use
 
+- **Settings** separates this device’s appearance, notifications, and keyboard
+  behavior from the server connection and options sent with future requests.
+- **Conversation tasks** in the toolbar shows the assistant’s current task list
+  and progress. It’s read-only, scoped to the open conversation, and refreshes
+  while visible. Update the host as well as the desktop app to use this view.
+- **Memories** in the sidebar opens the connected host’s saved memories. Search,
+  add, edit, or forget an entry. **Projects** shows registered machine locations
+  and filters conversations. Unregistering removes the registry entry, not its
+  files or conversations.
+- Responses have visible copy and branch actions. **Activity** groups tools and
+  subagents and shows progress and failures. Thinking shows status and timing
+  when available, not the model’s internal reasoning text.
+
 - **⌘/Ctrl+N** opens a blank conversation. **⌘/Ctrl+O** or **⌘/Ctrl+K** searches
   by title or project. **⌘/Ctrl+Shift+K** opens commands, **⌘/Ctrl+,** opens
   settings, **⌘/Ctrl+B** toggles the sidebar, and **⌘/Ctrl+R** refreshes without

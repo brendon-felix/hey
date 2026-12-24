@@ -1,7 +1,7 @@
-import { createContext, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, memo, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Components } from 'react-markdown';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDown, ArrowUp, Check, ChevronRight, CircleAlert, CircleHelp, Clipboard, Code2, FileText, GitFork, Layers3, LoaderCircle, Pencil, Search, Settings2, Square, Terminal, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, CircleHelp, FileText, Layers3, LoaderCircle, Settings2, Square, X } from 'lucide-react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -10,18 +10,14 @@ import 'katex/dist/katex.min.css';
 import { MermaidDiagram } from './MermaidDiagram';
 import { bracketMath, imageSource } from './richContent';
 import type { Ask, Part, Row } from './protocol';
-import { changesOf, distinctLiveOutput, isFileChange, isShell, pretty, replyText, resultImages, toolLabel, toolOutcome, toolResult } from './protocol';
+import { changesOf, distinctLiveOutput, isShell, pretty, replyText, resultImages, toolLabel, toolOutcome, toolResult } from './protocol';
+import { CopyButton, ResponseActions } from './ResponseActions';
+import { isActivity, liveActivityLabel, ResponseActivity, type ActivityPart } from './ResponseActivity';
+import './Response.css';
 
-export const copy = (text: string) => navigator.clipboard.writeText(text);
+export { copy, CopyButton } from './ResponseActions';
 export function IconButton({ label, children, onClick, className = '', disabled = false }: { label: string; children: ReactNode; onClick: () => void; className?: string; disabled?: boolean }) {
   return <button type="button" className={`icon-button ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
-}
-
-export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  return <IconButton label={copied ? 'Copied' : label} onClick={() => {
-    void copy(value).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1300); }).catch(() => setCopied(false));
-  }}>{copied ? <Check /> : <Clipboard />}</IconButton>;
 }
 
 function Code({ code, language = '', label }: { code: string; language?: string; label?: string }) {
@@ -73,95 +69,21 @@ export const RichText = memo(function RichText({ source, complete = true }: { so
     urlTransform={(url, key, node) => key === 'src' && node.tagName === 'img' ? imageSource(url) : defaultUrlTransform(url)} components={richComponents}>{bracketMath(source)}</Markdown></div></CompleteReply.Provider>;
 });
 
-type ToolPart = Extract<Part, { kind: 'tool' }>;
-const toolCategory = (part: ToolPart) => {
-  if (isShell(part.name)) return 'command';
-  if (isFileChange(part.name)) return 'file change';
-  if (['read', 'list'].includes(part.name)) return 'file read';
-  if (['search', 'web_search', 'tool_search'].includes(part.name)) return 'search';
-  return 'action';
-};
-const toolIcons = { command: Terminal, 'file change': Pencil, 'file read': FileText, search: Search, action: Code2 };
-const counted = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
-type ActivityItem = { start: number; tools: ToolPart[] } | { start: number; part: Exclude<Part, ToolPart> };
+type Inspect = (part: Part) => void;
 
-function FailureCount({ count }: { count: number }) {
-  if (!count) return null;
-  return <span className="activity-failure"><CircleAlert aria-hidden />{count} failed</span>;
-}
-
-function ToolRow({ part, inspect }: { part: ToolPart; inspect: (part: Part) => void }) {
-  const category = toolCategory(part);
-  const Icon = toolIcons[category];
-  const detail = toolLabel(part);
-  const outcome = toolOutcome(part);
-  return <button type="button" className="action-row" data-tool-category={category} onClick={() => inspect(part)}>
-    <Icon className="action-icon" aria-hidden /><strong>{part.name.replaceAll('_', ' ')}</strong>
-    <span className="action-target" title={detail}>{detail}</span>
-    {part.machine && <small className="action-machine" title={part.machine}>{part.machine}</small>}
-    {outcome?.failed && <span className="action-failure" title={outcome.label}><CircleAlert aria-hidden />{outcome.label}</span>}
-    <ChevronRight aria-hidden />
-  </button>;
-}
-
-function ActivityList({ parts, inspect }: { parts: Part[]; inspect: (part: Part) => void }) {
-  // Group only adjacent tools of the same kind; don't move calls across reasoning or other actions.
-  const items: ActivityItem[] = [];
+function TranscriptParts({ parts, inspect, live }: { parts: Part[]; inspect: Inspect; live: boolean }) {
+  const groups: ({ start: number; activity: ActivityPart[] } | { start: number; part: Part })[] = [];
   parts.forEach((part, start) => {
-    const last = items.at(-1);
-    if (part.kind !== 'tool') items.push({ start, part });
-    else if (last && 'tools' in last && toolCategory(last.tools[0]) === toolCategory(part)) last.tools.push(part);
-    else items.push({ start, tools: [part] });
-  });
-  return <div className="action-list">{items.map(item => {
-    if ('tools' in item) {
-      const [first] = item.tools;
-      if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={inspect} />;
-      const category = toolCategory(first);
-      const Icon = toolIcons[category];
-      return <details className="activity-branch" data-tool-category={category} key={item.start}><summary><ChevronRight /><Icon className="action-icon" /><strong>{counted(item.tools.length, category)}</strong><FailureCount count={item.tools.filter(tool => toolOutcome(tool)?.failed).length} /></summary>
-        <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={inspect} />)}</div>
-      </details>;
-    }
-    const { part } = item;
-    if (part.kind === 'thought') return <details className="activity-branch" key={item.start}><summary><ChevronRight /><CircleHelp /><strong>Reasoning</strong>
-      <span>{part.closed ? (!part.text.trim() && 'No text recorded') : 'Thinking…'}</span></summary>
-      <div className="thought-content">{part.text.trim() ? <><div className="thought-copy"><CopyButton value={part.text} label="Copy reasoning" /></div><div className="thought-text">{part.text}</div></>
-        : <p className="muted">{part.closed ? 'The model did not provide readable reasoning for this block.' : 'Waiting for reasoning text…'}</p>}</div>
-    </details>;
-    if (part.kind === 'agent') return <details className="activity-branch" key={item.start}><summary><ChevronRight /><Layers3 /><strong>{part.label}</strong>
-      <span className={part.error ? 'action-error' : ''}>{part.error ? 'Failed' : part.done ? 'Finished' : 'In progress'}</span></summary>
-      <div className="action-list agent-activity">{part.error && <p className="action-error">{part.error}</p>}
-        {!!part.parts?.length && <ReplyParts parts={part.parts} inspect={inspect} />}
-        <button type="button" className="action-row" onClick={() => inspect(part)}><FileText /><strong>View subagent details</strong><span /><ChevronRight /></button>
-      </div>
-    </details>;
-    return null;
-  })}</div>;
-}
-
-export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: Part) => void }) {
-  const groups: { start: number; parts: Part[]; activity: boolean }[] = [];
-  parts.forEach((part, start) => {
-    const activity = part.kind === 'tool' || part.kind === 'thought' || part.kind === 'agent';
     const last = groups.at(-1);
-    if (activity && last?.activity) last.parts.push(part);
-    else groups.push({ start, parts: [part], activity });
+    if (!isActivity(part)) groups.push({ start, part });
+    else if (last && 'activity' in last) last.activity.push(part);
+    else groups.push({ start, activity: [part] });
   });
-  return <>{groups.map(({ start, parts: batch, activity }) => {
-    const part = batch[0];
-    if (activity) {
-      const totals = { command: 0, 'file change': 0, 'file read': 0, search: 0, action: 0, subagent: 0, 'reasoning block': 0 };
-      for (const p of batch) {
-        if (p.kind === 'tool') totals[toolCategory(p)]++;
-        else if (p.kind === 'agent') totals.subagent++;
-        else if (p.kind === 'thought') totals['reasoning block']++;
-      }
-      const failed = batch.filter(p => p.kind === 'tool' ? toolOutcome(p)?.failed : p.kind === 'agent' && p.error).length;
-      const label = Object.entries(totals).map(([name, count]) => counted(count, name)).filter(Boolean).join(' · ');
-      return <details className="activity-group" key={start}><summary><ChevronRight /><Layers3 /><strong>{label}</strong><FailureCount count={failed} /></summary>
-        <ActivityList parts={batch} inspect={inspect} /></details>;
-    }
+  return <>{groups.map(group => {
+    const { start } = group;
+    if ('activity' in group) return <ResponseActivity key={start} parts={group.activity} inspect={inspect} live={live}
+      renderAgent={(children, working) => <TranscriptParts parts={children} inspect={inspect} live={working} />} />;
+    const { part } = group;
     if (part.kind === 'text') return <RichText key={start} source={part.text} complete={part.closed === true} />;
     if (part.kind === 'image') return <TranscriptImage key={start} src={part.src} alt={part.alt} />;
     if (part.kind === 'steer') return <div className="bubble-row" key={start}><div className="bubble"><small>Steered</small>{part.text}</div></div>;
@@ -171,12 +93,20 @@ export function ReplyParts({ parts, inspect }: { parts: Part[]; inspect: (part: 
   })}</>;
 }
 
+export function ReplyParts({ parts, inspect, live = true }: { parts: Part[]; inspect: Inspect; live?: boolean }) {
+  return <>
+    <div className="response-announcement" role="status">{live ? liveActivityLabel(parts) : ''}</div>
+    <TranscriptParts parts={parts} inspect={inspect} live={live} />
+    <ResponseActions role="assistant" text={replyText(parts)} live={live} />
+  </>;
+}
+
 export function Message({ row, onEdit, onFork, inspect }: { row: Row; onEdit?: () => void; onFork?: () => void; inspect: (part: Part) => void }) {
   if (row.role === 'summary') return <details className="notice"><summary>Earlier conversation summarized</summary><RichText source={row.text ?? ''} /></details>;
-  const text = row.text ?? replyText(row.parts);
+  const text = row.role === 'user' ? row.text ?? '' : replyText(row.parts);
   return <article className={`message ${row.role}`} aria-label={row.role === 'user' ? 'Your message' : 'Hey response'}>
-    {row.role === 'user' ? <div className="bubble-row"><div className="bubble">{row.images?.map((src, i) => <TranscriptImage src={src} key={i} alt="Sent attachment" />)}{text}</div></div> : <ReplyParts parts={row.parts ?? []} inspect={inspect} />}
-    <div className="message-actions">{text && <CopyButton value={text} label="Copy message" />}{onEdit && <IconButton label="Edit prompt" onClick={onEdit}><Pencil /></IconButton>}{onFork && <IconButton label="Branch from here" onClick={onFork}><GitFork /></IconButton>}</div>
+    {row.role === 'user' ? <div className="bubble-row"><div className="bubble">{row.images?.map((src, i) => <TranscriptImage src={src} key={i} alt="Sent attachment" />)}{text}</div></div> : <TranscriptParts parts={row.parts ?? []} inspect={inspect} live={false} />}
+    <ResponseActions role={row.role} text={text} onEdit={onEdit} onFork={onFork} />
   </article>;
 }
 
@@ -228,6 +158,12 @@ export function Dialog({ title, children, close, review = false }: { title: stri
     element?.querySelector<HTMLElement>('[data-dialog-autofocus], [data-vim-autofocus] .cm-content')?.focus();
     return () => { element?.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element?.open && (!element.contains(document.activeElement) || document.activeElement === element)) {
+      (element.querySelector<HTMLElement>('[data-dialog-autofocus], [data-vim-autofocus] .cm-content') ?? element.querySelector<HTMLElement>('header button'))?.focus();
+    }
+  }, [title]);
   return <dialog ref={ref} className={`dialog frosted${review ? ' review-dialog' : ''}`} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => {
     if (event.target !== event.currentTarget) return;
     const bounds = event.currentTarget.getBoundingClientRect();
