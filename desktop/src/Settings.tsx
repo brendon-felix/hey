@@ -73,17 +73,17 @@ export function AppearanceSettings({ mode, onChange }: { mode: AppearanceMode; o
   </div>;
 }
 
-function SettingsCheck({ id, label, help, checked, onChange }: { id: string; label: string; help: string; checked: boolean; onChange: (value: boolean) => void }) {
+function SettingsSwitch({ id, label, help, checked, onChange }: { id: string; label: string; help: string; checked: boolean; onChange: (value: boolean) => void }) {
   return <div className="form settings-card">
     <div className="settings-row">
       <div><label htmlFor={id}>{label}</label><p id={`${id}-help`}>{help}</p></div>
-      <input id={id} type="checkbox" aria-describedby={`${id}-help`} checked={checked} onChange={event => onChange(event.target.checked)} />
+      <button id={id} type="button" className="settings-switch" role="switch" aria-checked={checked} aria-describedby={`${id}-help`} onClick={() => onChange(!checked)}><span aria-hidden="true" /></button>
     </div>
   </div>;
 }
 
 export function NotificationSettings({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
-  return <SettingsCheck id="settings-notifications" label="Desktop notifications" checked={enabled} onChange={onChange}
+  return <SettingsSwitch id="settings-notifications" label="Desktop notifications" checked={enabled} onChange={onChange}
     help="Get alerts when a conversation needs your attention or a run ends, while Hey is open, connected, and not focused." />;
 }
 
@@ -116,7 +116,7 @@ export function KeyboardSettings({ isMac, vimEnabled, onChange }: { isMac: boole
     <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>
   </div>;
   return <>
-    <SettingsCheck id="settings-vim" label="Vim editing and navigation" checked={vimEnabled} onChange={onChange}
+    <SettingsSwitch id="settings-vim" label="Vim editing and navigation" checked={vimEnabled} onChange={onChange}
       help="Use Vim modes in the editor and Vim keys to move around Hey." />
     {list('Window and navigation', windowKeys)}
     {list('Composer', composerKeys)}

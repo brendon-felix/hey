@@ -16,8 +16,8 @@ import { isActivity, liveActivityLabel, ResponseActivity, type ActivityPart } fr
 import './Response.css';
 
 export { copy, CopyButton } from './ResponseActions';
-export function IconButton({ label, children, onClick, className = '', disabled = false }: { label: string; children: ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void; className?: string; disabled?: boolean }) {
-  return <button type="button" className={`icon-button ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
+export function IconButton({ label, children, onClick, className = '', disabled = false, ...props }: { label: string; children: ReactNode; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void; className?: string; disabled?: boolean } & Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-expanded' | 'aria-haspopup'> & { 'data-conversation-options'?: boolean }) {
+  return <button {...props} type="button" className={`icon-button ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
 function Code({ code, language = '', label }: { code: string; language?: string; label?: string }) {
@@ -176,4 +176,4 @@ export function QueueIcon({ running, sending, hasDraft }: { running: boolean; se
 }
 export function BottomJump({ onClick }: { onClick: () => void }) { return <IconButton label="Jump to latest" className="glass jump" onClick={onClick}><ArrowDown /></IconButton>; }
 export function AttachmentChip({ name, remove }: { name: string; remove: () => void }) { return <span className="attachment"><FileText size={13} />{name}<IconButton label={`Remove ${name}`} onClick={remove}><X size={12} /></IconButton></span>; }
-export function SettingsButton({ open }: { open: () => void }) { return <IconButton label="Conversation options" className="glass" onClick={open}><Settings2 /></IconButton>; }
+export function SettingsButton({ open, expanded }: { open: (event: React.MouseEvent<HTMLButtonElement>) => void; expanded: boolean }) { return <IconButton label="Conversation options" className="glass" aria-haspopup="menu" aria-expanded={expanded} data-conversation-options onClick={open}><Settings2 /></IconButton>; }

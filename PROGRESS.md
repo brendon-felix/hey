@@ -4,7 +4,9 @@
 
 - [x] Group Settings by device and host; add Tasks, Memories, Projects, and a tools inventory; make response actions and activity easier to find.
 - [x] Verify the task endpoint against an isolated worker and exercise the desktop flows in Playwright. Tasks require an updated host and are read-only.
-- [ ] Before release, smoke-test the packaged app in macOS WKWebView and Windows WebView2, including VoiceOver/Narrator and Windows contrast settings.
+- [x] Add connection recovery and cross-browser CI; refine connection setup, archive navigation, anchored menus, focus, and progressive disclosure in manager dialogs.
+- [ ] Before release, prevent draft/attachment loss in edit, send, and queue withdrawal flows; exercise attachment round trips against a real host.
+- [ ] Smoke-test the packaged app in macOS WKWebView and Windows WebView2, including VoiceOver/Narrator and Windows contrast settings. Set up signed, verifiable distribution and a host/desktop compatibility gate.
 
 ## Windows machine runner
 

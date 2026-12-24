@@ -1,0 +1,77 @@
+.connection-settings { container-type: inline-size; }
+.connection-settings .settings-card { padding: clamp(13px, 3cqi, 18px); }
+.connection-settings-current { display: grid; gap: 7px; }
+.connection-settings-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 12px;
+  min-width: 0;
+}
+.connection-settings-state strong { display: inline-flex; align-items: center; gap: 7px; }
+.connection-settings-state i { flex: none; inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--faint); }
+.connection-settings-state i.online { background: var(--green); }
+.connection-settings-state i.reconnecting { background: var(--orange); }
+.connection-settings-state > span { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+
+.connection-settings .connection-settings-setup { gap: 16px; }
+.connection-settings-methods { min-inline-size: 0; margin: 0; border: 0; padding: 0; }
+.connection-settings-methods legend { margin-block-end: 6px; padding: 0; font-weight: 600; }
+.connection-settings-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.connection-settings .connection-settings-option {
+  display: grid;
+  grid-template: 'icon choice' auto 'title title' auto 'help help' 1fr / minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 5px 8px;
+  padding: 10px;
+  min-width: 0;
+  border: 1px solid var(--rim);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.connection-settings-option:not(:has(:disabled)) { cursor: pointer; }
+.connection-settings-option:not(:has(:disabled)):hover { background: var(--hover); }
+.connection-settings-option:has(:checked) { border-color: var(--ring); background: var(--selected); }
+.connection-settings-option:has(:checked:not(:disabled)):hover { background: var(--selected); }
+.connection-settings .connection-settings-option input {
+  grid-area: choice;
+  place-self: start end;
+  inline-size: 15px;
+  block-size: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+.connection-settings-option svg { grid-area: icon; color: var(--accent); }
+.connection-settings-option-name { grid-area: title; color: var(--ink); overflow-wrap: anywhere; }
+.connection-settings-option-help { grid-area: help; color: var(--muted); font-size: .9em; font-weight: 400; overflow-wrap: anywhere; }
+
+.connection-settings-fields { display: grid; gap: 12px; min-width: 0; }
+.connection-settings-proxy { border-block: 1px solid var(--line); }
+.connection-settings-proxy summary { padding: 9px 0; cursor: pointer; font-weight: 600; }
+.connection-settings-proxy summary small {
+  margin-inline-start: 4px;
+  padding: 1px 5px;
+  border: 1px solid var(--rim);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: .8em;
+  font-weight: 500;
+}
+.connection-settings-proxy-body { display: grid; gap: 10px; padding-block-end: 12px; }
+.connection-settings-proxy-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.connection-settings-prompt { padding: 12px; border: 1px solid var(--rim); border-radius: 8px; background: var(--inset); }
+.connection-settings-prompt code { color: var(--accent); font-family: var(--mono); overflow-wrap: anywhere; }
+
+@container (max-width: 400px) {
+  .connection-settings-options, .connection-settings-proxy-fields { grid-template-columns: minmax(0, 1fr); }
+  .connection-settings .connection-settings-option {
+    grid-template: 'icon title choice' auto '. help help' auto / auto minmax(0, 1fr) auto;
+  }
+}
+@media (forced-colors: active) {
+  .connection-settings-option:has(:checked) { border-color: Highlight; }
+  .connection-settings .connection-settings-option input:focus-visible { outline-color: Highlight; }
+}

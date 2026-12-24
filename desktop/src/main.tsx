@@ -15,6 +15,8 @@ import { TasksPanel, useTasks } from './Tasks';
 import { MemoriesManager, ProjectsManager } from './Managers';
 import { ToolInventory } from './ToolInventory';
 import './styles.css';
+import './ConnectionStatus.css';
+import { ConnectionStatus, RefreshWorkspaceButton, useWindowOffline } from './ConnectionStatus';
 import { AppearanceSettings, KeyboardSettings, NotificationSettings, SettingsLayout, type AppearanceMode, type SettingsSection } from './Settings';
 import { SettingsConnection, type ConnectionCommand, type DevicePrompt } from './SettingsConnection';
 import { ModelSettings, SettingsModelPicker } from './SettingsModelPicker';
@@ -33,7 +35,7 @@ const store = (key: string, value: string) => localStorage.setItem(`hey.${key}`,
 const stored = (key: string, fallback = '') => localStorage.getItem(`hey.${key}`) ?? fallback;
 
 interface Choice { label: string; icon?: ReactNode; run: () => void; disabled?: boolean; danger?: boolean }
-interface Popup { x: number; y: number; items: Choice[] }
+type Popup = { items: Choice[] } & ({ x: number; y: number; anchor?: never } | { anchor: HTMLElement; align?: 'start' | 'end'; x?: never; y?: never });
 type Sheet = { title: string; type: 'text'; initial?: string; help?: string; placeholder?: string; multiline?: boolean; apply: (text: string) => Promise<void> | void }
   | { title: string; type: 'confirm'; help: string; label: string; danger?: boolean; apply: () => Promise<void> | void }
   | { title: string; type: 'tool'; tool: Extract<Part, { kind: 'tool' }> }
@@ -56,12 +58,16 @@ function Menu({ popup, close, vimEnabled }: { popup: Popup; close: () => void; v
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const previous = document.activeElement as HTMLElement | null;
+    const previous = popup.anchor ?? document.activeElement as HTMLElement | null;
     const width = el.offsetWidth, height = el.offsetHeight;
-    el.style.left = `${Math.max(8, Math.min(popup.x, innerWidth - width - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(popup.y, innerHeight - height - 8))}px`;
+    const bounds = popup.anchor?.getBoundingClientRect();
+    const below = bounds ? bounds.bottom + 5 : popup.y!;
+    const x = bounds ? ('align' in popup && popup.align === 'end' ? bounds.right - width : bounds.left) : popup.x!;
+    const y = bounds && below + height > innerHeight - 8 && bounds.top - 5 - height >= 8 ? bounds.top - 5 - height : below;
+    el.style.left = `${Math.max(8, Math.min(x, innerWidth - width - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
     el.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    const dismiss = (e: PointerEvent) => { if (!el.contains(e.target as Node)) close(); };
+    const dismiss = (e: PointerEvent) => { if (!el.contains(e.target as Node) && !popup.anchor?.contains(e.target as Node)) close(); };
     const resized = () => close();
     window.addEventListener('pointerdown', dismiss, true);
     window.addEventListener('resize', resized);
@@ -113,7 +119,7 @@ function App() {
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
   }, []);
-  const [archive, setArchive] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [projectFilter, setProjectFilter] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const draftsRef = useRef(drafts);
@@ -169,10 +175,12 @@ function App() {
   const queuedFiles = useRef(new Map<string, Draft['files']>());
   const connectingRef = useRef(false);
   const workspace = useWorkspace(connection, selected, desktopNotifications);
+  const offline = useWindowOffline();
   const tasks = useTasks({ connection, threadId: selected, open: sheet?.type === 'tasks', online: workspace.online });
   const { view, activity, threads } = workspace;
   const hasTranscript = !!view;
   const thread = threads.find(item => item.id === selected);
+  useEffect(() => { if (thread?.archived) setArchiveOpen(true); }, [selected, thread?.archived]);
   const key = selected ?? newDraft;
   currentKey.current = key;
   const draft = drafts[key] ?? emptyDraft;
@@ -519,8 +527,7 @@ function App() {
 
   function showMenu(event: MouseEvent, items: Choice[], context = false) {
     event.preventDefault(); event.stopPropagation();
-    const bounds = event.currentTarget.getBoundingClientRect();
-    setMenu({ x: context ? event.clientX : bounds.left, y: context ? event.clientY : bounds.bottom + 5, items });
+    setMenu(context ? { x: event.clientX, y: event.clientY, items } : { anchor: event.currentTarget as HTMLElement, items });
   }
   function requireThread(): string { if (!selected) throw new Error('Open a conversation first.'); return selected; }
   function refreshList() { void workspace.reload().catch(e => inform(messageOf(e), true)); }
@@ -542,7 +549,9 @@ function App() {
       { label: 'Branch conversation', icon: <GitFork />, run: () => void attempt(() => fork(t.id)) },
       { label: 'Copy conversation ID', icon: <FileText />, run: () => void attempt(async () => { await copy(t.id); inform('Conversation ID copied'); }) },
       { label: t.archived ? 'Restore' : 'Archive', icon: t.archived ? <ArchiveRestore /> : <Archive />, disabled: ['running', 'asking'].includes(activity[t.id]?.status ?? t.status), run: () => void attempt(async () => {
-        await api('PUT', threadPath(t.id, '/archived'), !t.archived); if (selected === t.id) select(null); refreshList();
+        await api('PUT', threadPath(t.id, '/archived'), !t.archived);
+        inform(t.archived ? 'Conversation restored to Recent' : 'Conversation archived');
+        refreshList();
       }) },
       { label: 'Move to Trash…', icon: <Trash2 />, danger: true, disabled: ['running', 'asking'].includes(activity[t.id]?.status ?? t.status), run: () => setSheet({ type: 'confirm', title: 'Move conversation to Trash?', help: `“${t.title}” will be removed from the conversation list on all clients.`, label: 'Move to Trash', danger: true, apply: async () => {
         await api('DELETE', threadPath(t.id)); if (selected === t.id) select(null); refreshList();
@@ -716,7 +725,10 @@ function App() {
       case 'sidebar': toggleSidebar(); break;
       case 'back': navigate(-1); break;
       case 'forward': navigate(1); break;
-      case 'refresh': void attempt(async () => { if (selected) workspace.refresh(); await workspace.reload(); }); break;
+      case 'refresh':
+        if (connection) void workspace.refreshWorkspace();
+        else setSheet(settingsSheet('connection', 'Connect to hey'));
+        break;
     }
   };
   useEffect(() => {
@@ -782,7 +794,9 @@ function App() {
   });
   function toggleSidebar() { if (narrow) setOverlay(!overlay); else { setOverlay(false); setSidebar(!sidebar); } }
 
-  const visible = threads.filter(t => (t.archived ?? false) === archive && (!projectFilter || t.project === projectFilter));
+  const visible = threads.filter(t => !projectFilter || t.project === projectFilter);
+  const recent = visible.filter(t => !t.archived);
+  const archived = visible.filter(t => t.archived);
   const commandResults = baseCommands.filter(([cmd, description]) => `${cmd} ${description}`.toLowerCase().includes(quickText.toLowerCase()));
   const filteredThreads = threads.filter(t => `${t.title} ${t.id} ${t.project ?? ''}`.toLowerCase().includes(quickText.toLowerCase())).slice(0, 40);
 
@@ -806,7 +820,7 @@ function App() {
     return <div className={`thread-item ${selected === t.id ? 'selected' : ''}`} key={t.id} onContextMenu={event => showMenu(event, threadMenu(t), true)}>
       <button className="thread-link" title={t.title} aria-current={selected === t.id ? 'page' : undefined} onClick={() => select(t.id)} onKeyDown={event => {
         if (vimEnabled && event.key === 'Enter') { event.preventDefault(); select(t.id); focusReading(); }
-        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); const el = event.currentTarget.getBoundingClientRect(); setMenu({ x: el.left + 20, y: el.bottom, items: threadMenu(t) }); }
+        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') { event.preventDefault(); setMenu({ anchor: event.currentTarget, items: threadMenu(t) }); }
       }}>
         <span className={`thread-status ${state}`} title={state}>{state === 'running' ? <LoaderCircle className="spin" /> : state === 'asking' ? <CircleAlert /> : state === 'unseen' ? <i /> : t.pinned ? <Pin /> : <MessageCircle />}</span><span className="thread-title">{t.title || t.id}</span></button>
       <button className="row-more icon-button" aria-label={`Actions for ${t.title}`} title="Conversation actions" onClick={event => showMenu(event, threadMenu(t))}><Ellipsis /></button>
@@ -838,7 +852,7 @@ function App() {
     })} close={() => setSheet(null)} />;
 
     if (sh.type === 'project') return <ProjectsManager connection={connection} onStateChange={managerStateChanged} projectFilter={projectFilter} onFilterChange={name => {
-      setProjectFilter(name); setArchive(false); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760);
+      setProjectFilter(name); setSheet(null); setSidebar(true); setOverlay(innerWidth <= 760);
     }} onProjectsLoaded={projects => { if (connection) workspace.adoptProjects(connection, projects); }} onProjectUnregistered={name => setProjectFilter(current => current === name ? '' : current)} />;
     if (sh.type === 'memories') return <MemoriesManager connection={connection} onStateChange={managerStateChanged} />;
     if (sh.type === 'tasks') return <TasksPanel state={tasks.state} onRetry={tasks.retry} />;
@@ -899,17 +913,20 @@ function App() {
       <aside ref={sidebarView} id="hey-sidebar" className="sidebar" aria-label="Conversations" inert={!docked && !overlay}>
         <div className="sidebar-top" data-tauri-drag-region />
         <div className="sidebar-content">
-          <button className={`sidebar-action ${!selected && !archive ? 'selected' : ''}`} onClick={() => { setArchive(false); select(null, true); }}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
+          <button className={`sidebar-action ${!selected ? 'selected' : ''}`} onClick={() => select(null, true)}><SquarePen size={17} /> New conversation <kbd>{mod}N</kbd></button>
           <button className="sidebar-action" onClick={() => setSheet({ type: 'search', title: 'Find conversation' })}><Search size={17} /> Search <kbd>{mod}K</kbd></button>
           <button className={`sidebar-action secondary ${projectFilter ? 'selected' : ''}`} onClick={() => setSheet({ type: 'project', title: 'Host projects' })}><Folder size={17} /><span>{projectFilter || 'Projects'}</span></button>
           <button className="sidebar-action secondary" onClick={() => setSheet({ type: 'memories', title: 'Host memories' })}><Brain size={17} /><span>Memories</span></button>
           <div className="rail-separator" />
           <div className="thread-scroll">
-            {!!visible.some(t => t.pinned) && <section><h2>Pinned</h2>{visible.filter(t => t.pinned).map(renderThread)}</section>}
-            <section><h2>{archive ? 'Archived' : 'Recent'}</h2>{visible.filter(t => !t.pinned).map(renderThread)}{!visible.length && <p className="empty-rail">{!connection ? 'Connect to see your conversations.' : archive ? 'No archived conversations.' : 'No conversations yet.'}</p>}</section>
+            {recent.some(t => t.pinned) && <section><h2>Pinned</h2>{recent.filter(t => t.pinned).map(renderThread)}</section>}
+            <section><h2>Recent</h2>{recent.filter(t => !t.pinned).map(renderThread)}{!recent.length && <p className="empty-rail">{!connection ? 'Connect to see your conversations.' : !workspace.listLoaded ? 'Conversation list not loaded.' : 'No recent conversations.'}</p>}</section>
+            <section className="archive-section"><h2><button className="sidebar-action archive-toggle" aria-expanded={archiveOpen} aria-controls="archived-threads" onClick={() => setArchiveOpen(open => !open)}><Archive size={16} />Archived <span aria-hidden="true">{archived.length || ''}</span></button></h2>
+              <div id="archived-threads" hidden={!archiveOpen}>{archived.map(renderThread)}{!archived.length && <p className="empty-rail">No archived conversations.</p>}</div>
+            </section>
           </div>
         </div>
-        <footer className="sidebar-footer"><button className={`sidebar-action ${archive ? 'selected' : ''}`} onClick={() => { setArchive(!archive); setProjectFilter(''); }}><Archive size={16} />{archive ? 'Back to recent' : 'Archived'}</button>
+        <footer className="sidebar-footer">
           <button className="sidebar-action status-button" onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connection settings')); }}><i className={workspace.online ? 'online' : connection ? 'reconnecting' : ''} /> <span>{connection ? new URL(connection.url).hostname : 'Disconnected'}</span></button>
           <IconButton label="Settings" onClick={() => setSheet(settingsSheet())}><Settings /></IconButton></footer>
       </aside>
@@ -931,8 +948,9 @@ function App() {
         <div className="toolbar-title" data-tauri-drag-region>{selected ? thread?.title ?? 'Conversation' : 'Hey'}</div>
         <span className="toolbar-fill" data-tauri-drag-region />
         {selected && <IconButton label="Conversation tasks" className="glass" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setSheet({ type: 'tasks', title: 'Conversation tasks' }); }}><ClipboardList /></IconButton>}
-        {selected && running && <span className="running-indicator"><i /> <span>{view?.run?.status ?? 'Working'}</span></span>}
-        <SettingsButton open={() => { const btn = document.activeElement as HTMLElement | null; const b = btn?.getBoundingClientRect(); setMenu({ x: b ? b.right - 220 : innerWidth - 240, y: b ? b.bottom + 6 : 54, items: [
+        {selected && running && workspace.online && <span className="running-indicator"><i /> <span>{view?.run?.status ?? 'Working'}</span></span>}
+        {connection && <RefreshWorkspaceButton pending={workspace.refreshState === 'pending'} shortcut={`${mod}R`} onRefresh={() => void workspace.refreshWorkspace()} />}
+        <SettingsButton expanded={!!menu && !!menu.anchor?.matches('[data-conversation-options]')} open={event => { if (menu?.anchor === event.currentTarget) { setMenu(null); return; } setMenu({ anchor: event.currentTarget, align: 'end', items: [
           { label: currentPlan ? 'Leave plan mode' : 'Enter plan mode', icon: <Layers3 />, run: () => void attempt(() => togglePlan()) },
           { label: 'Set conversation goal…', icon: <Pencil />, run: () => setGoal() },
           { label: 'Edit latest prompt…', icon: <Pencil />, disabled: !selected, run: () => void attempt(() => editLatest()) },
@@ -942,11 +960,13 @@ function App() {
           ...(thread ? threadMenu(thread) : []),
         ] }); }} />
       </header>
-      {!signedIn ? <div className="welcome disconnected"><img src="/hey.svg" alt="" /><div className="eyebrow">A SUBROUTINE APP</div><h1>Your space to work.</h1><p>Pick up a conversation from any hey client, or start with a new idea.</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connect to hey')); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
+      {connection && <ConnectionStatus link={workspace.link} offline={offline} refresh={workspace.refreshState}
+        onSettings={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connection settings')); }} />}
+      {!signedIn ? <div className="welcome disconnected" data-testid="connection-status" data-connection-state={connecting ? 'connecting' : 'disconnected'}><img src="/hey.svg" alt="" /><div className="eyebrow">{connecting ? 'CONNECTING' : 'NOT CONNECTED'}</div><h1>Your space to work.</h1><p>Connect to a hey server to open your conversations or start a new one.{offline && <><br />Network appears offline.</>}</p><button className="pill primary" disabled={connecting} onClick={() => { setConnectError(''); setSheet(settingsSheet('connection', 'Connect to hey')); }}>{connecting ? 'Connecting…' : 'Connect to hey'} <ArrowUpRight size={16} /></button></div>
       : !selected ? <div className="welcome"><img src="/hey.svg" alt="" /><div className="eyebrow">NEW CONVERSATION</div><h1>What are we working on?</h1><p>Ask a question, plan a project, or hand something off to hey.</p><div className="welcome-composer">{composer}<div className="welcome-hint"><button onClick={() => setSheet({ type: 'commands', title: 'Commands' })}><kbd>/</kbd> Commands</button><span>Runs on {new URL(connection.url).hostname}</span></div></div></div>
       : <><div className="transcript-scroll" ref={scroll} tabIndex={0} aria-label="Conversation transcript" onScroll={event => updateScroll(event.currentTarget)}>
         <div className="transcript" ref={transcript}>
-          {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} <button className="pill" onClick={workspace.refresh}>Retry</button></div>}
+          {workspace.problem && <div className="error inline-error" role="status">{workspace.problem} Use Refresh to try again.</div>}
           {workspace.loading && !view && <div className="loading"><LoaderCircle className="spin" size={19} /> Opening conversation…</div>}
           {!!historyStart && <div key={selected} className="older" ref={historyBoundary} data-before={historyStart}>
             {paging && <span className="loading" role="status"><LoaderCircle className="spin" size={16} /> Loading older messages…</span>}
@@ -955,7 +975,7 @@ function App() {
           {view && !rows.length && !view.run && !workspace.loading && <div className="loading">No messages in this conversation yet.</div>}
           {rows.map(row => <Message key={row.key} row={row} inspect={inspect} onEdit={row.role === 'user' ? () => editMessage(row) : undefined} onFork={row.role === 'assistant' ? () => void attempt(() => fork(selected, row.index)) : undefined} />)}
           {view?.run && <><Message row={{ key: 'live-user', role: 'user', index: -1, text: view.run.prompt }} inspect={inspect} onEdit={() => void attempt(() => editLatest())} />
-            <div className="message assistant live"><ReplyParts parts={view.run.parts} inspect={inspect} live={!view.run.end} />{!view.run.end && <div className="live-status"><LoaderCircle size={14} className="spin" />{view.run.status}</div>}</div>
+            <div className="message assistant live"><ReplyParts parts={view.run.parts} inspect={inspect} live={!view.run.end} />{!view.run.end && <div className="live-status">{workspace.online ? <><LoaderCircle size={14} className="spin" />{view.run.status}</> : 'Run status may be out of date.'}</div>}</div>
             {Object.entries(view.run.approvals).map(([id, ask]) => <ApprovalCard key={id} ask={ask} busy={busy} answer={decision => void attempt(async () => {
               const run = view.run?.id;
               if (!run) throw new Error('Wait for the connection to identify this run.');

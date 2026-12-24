@@ -162,6 +162,7 @@ test.beforeEach(async ({ page }, testInfo) => {
           histories[id] = [...histories[id] ?? [], { role: 'user', content: [{ type: 'text', text: body.prompt }] }];
           return Promise.resolve(null);
         }
+        if (path.endsWith('/archived')) { const t = threads.find(t => t.id === path.split('/')[3]); if (t) Object.assign(t, { archived: body }); return Promise.resolve(null); }
         if (path.endsWith('/title')) { const t = threads.find(t => t.id === path.split('/')[3]); if (t) t.title = body; return Promise.resolve(null); }
         if (path.endsWith('/edit-latest')) return Promise.resolve(body.confirmed ? { status: 'draft', text: 'Beta prompt' } : { status: 'confirm', reason: 'Edit the saved prompt', target: { kind: 'saved', count: 2 } });
         return Promise.resolve(null);
@@ -179,14 +180,16 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
   const notify = () => page.evaluate(() => (window as any).heyNotifications);
   const activity = (status: string, reconnect = false) => page.evaluate(({ status, reconnect }) => (window as any).heyActivity(status, reconnect), { status, reconnect });
   const openSettings = () => page.getByRole('button', { name: 'Settings', exact: true }).click();
-  const setting = page.getByRole('checkbox', { name: 'Desktop notifications' });
+  const setting = page.getByRole('switch', { name: 'Desktop notifications' });
   await expect(page.getByRole('button', { name: /Alpha project/ })).toBeVisible();
   await openSettings();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await expect(setting).not.toBeChecked();
   await activity('asking');
   expect(await notify()).toEqual([]);
-  await setting.check();
+  await setting.focus();
+  await setting.press('Space');
+  await expect(setting).toBeChecked();
   await activity('asking'); // Heartbeat still describes the same request.
   expect(await notify()).toEqual([]);
   await activity('unseen');
@@ -203,6 +206,51 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
   await expect(setting).toBeChecked();
 });
 
+test('conversation options anchor to their trigger and return keyboard focus', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 520 });
+  const trigger = page.getByRole('button', { name: 'Conversation options' });
+  await trigger.click();
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  const a = (await trigger.boundingBox())!, m = (await menu.boundingBox())!;
+  expect(Math.abs(a.x + a.width - m.x - m.width)).toBeLessThan(2);
+  expect(m.y).toBeGreaterThan(a.y + a.height);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+});
+
+test('archived conversations expand alongside Recent without closing the transcript', async ({ page }) => {
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+  const options = page.getByRole('button', { name: 'Conversation options' });
+  await options.click();
+  await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+  const archived = page.getByRole('button', { name: 'Archived', exact: true });
+  await expect(archived).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('button', { name: 'Alpha project', exact: true })).toBeVisible();
+  const transcript = page.getByRole('region', { name: 'Conversation transcript' }).or(page.getByLabel('Conversation transcript'));
+  await expect(transcript.getByText('formatted', { exact: true })).toBeVisible();
+  await archived.click();
+  await expect(page.locator('#archived-threads')).toBeHidden();
+  await expect(transcript.getByText('formatted', { exact: true })).toBeVisible();
+  await options.click();
+  await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Beta notes', exact: true })).toBeVisible();
+});
+
+test('manual workspace refresh is read-only and preserves an unsent draft', async ({ page }) => {
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+  await expect(page.getByText('formatted', { exact: true })).toBeVisible();
+  const draft = page.getByRole('textbox', { name: 'Message to Hey' });
+  await draft.fill('Keep this draft');
+  const writes = () => page.evaluate(() => (window as any).heyTestRequests.filter((entry: any) => entry.method === 'POST').length);
+  await expect.poll(writes).toBeGreaterThan(0);
+  const before = await writes();
+  await page.getByRole('button', { name: 'Refresh workspace' }).click();
+  await expect(page.getByTestId('workspace-refresh-feedback')).toHaveText('Conversations refreshed.');
+  await expect(draft).toHaveValue('Keep this draft');
+  expect(await writes()).toBe(before);
+});
+
 test('settings navigate by keyboard at a compact width and restore focus', async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 600 });
   await page.keyboard.press('Meta+,');
@@ -210,6 +258,7 @@ test('settings navigate by keyboard at a compact width and restore focus', async
   await expect(dialog.getByRole('heading', { name: 'Appearance' })).toBeFocused();
   await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
   await expect(dialog.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeFocused();
+  await expect(dialog.getByRole('switch', { name: 'Vim editing and navigation' })).not.toBeChecked();
   await expect(dialog).toContainText('Open settings');
   expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press('Escape');
@@ -249,10 +298,13 @@ test('manage host memories and browse registered project locations', async ({ pa
   await expect(memories.getByLabel('Memory text')).toHaveValue('Review the changelog.');
   await memories.getByRole('button', { name: 'Add memory' }).click();
   const added = memories.getByRole('listitem').filter({ hasText: 'Review the changelog.' });
+  await expect(added.getByRole('button', { name: 'Edit memory' })).toBeHidden();
+  await added.getByRole('button', { name: 'Review the changelog.' }).click();
   await added.getByRole('button', { name: 'Edit memory' }).click();
   await memories.getByLabel('Memory text').fill('Review the release draft.');
   await memories.getByRole('button', { name: 'Save changes' }).click();
   const revised = memories.getByRole('listitem').filter({ hasText: 'Review the release draft.' });
+  await revised.getByRole('button', { name: 'Review the release draft.' }).click();
   await revised.getByRole('button', { name: 'Forget memory' }).click();
   await expect(memories.getByRole('heading', { name: 'Forget this memory?' })).toBeVisible();
   await memories.getByRole('button', { name: 'Forget memory' }).click();
@@ -260,6 +312,8 @@ test('manage host memories and browse registered project locations', async ({ pa
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Projects', exact: true }).click();
   const projects = page.getByRole('dialog', { name: 'Host projects' });
+  await expect(projects.getByText('/work/desktop-demo')).toBeHidden();
+  await projects.getByRole('button', { name: 'Details for desktop-demo' }).click();
   await expect(projects.getByText('/work/desktop-demo')).toBeVisible();
   await projects.getByRole('button', { name: 'Show conversations for desktop-demo' }).click();
   await expect(page.getByRole('button', { name: 'desktop-demo', exact: true })).toBeVisible();
@@ -271,6 +325,7 @@ test('imports a connection explicitly, restores it before the CLI, and can forge
   expect((await requests())[1].body).toEqual({});
   const openSettings = () => page.getByRole('button', { name: 'test.example', exact: true }).click();
   await openSettings();
+  await page.getByRole('radio', { name: 'CLI import' }).check();
   await page.getByRole('button', { name: 'Use my hey CLI remote' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect((await requests()).at(-1).path).toBe('import_cli');
@@ -289,7 +344,8 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
   await page.getByRole('button', { name: 'test.example', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('Server token')).not.toBeVisible();
+  await dialog.getByRole('radio', { name: 'WorkOS' }).check();
+  await expect(dialog.locator('input[placeholder="Bearer token"]')).toHaveCount(0);
   await expect(dialog.getByLabel('WorkOS client ID', { exact: true })).toHaveCount(0);
   await dialog.getByText('Cloudflare Access service token').click();
   await dialog.getByLabel('Client ID', { exact: true }).fill('proxy-id');
@@ -655,8 +711,8 @@ test('native quit protects an attachment-only draft', async ({ page }) => {
 test('native quit only warns about changed connection fields', async ({ page }) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Connection settings' }).click();
-  await page.getByText('Use a server token instead', { exact: true }).click();
-  const token = page.getByLabel('Server token');
+  await page.getByRole('radio', { name: 'Server token' }).check();
+  const token = page.locator('input[placeholder="Bearer token"]');
   await token.fill('unsaved-token');
   const quit = () => page.evaluate(() => (window as any).heyDesktopEvent('quit'));
   await quit();

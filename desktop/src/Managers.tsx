@@ -1,4 +1,4 @@
-import { Folder, Plus } from 'lucide-react';
+import { ChevronDown, Folder, Plus } from 'lucide-react';
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { messageOf } from './protocol';
@@ -151,6 +151,7 @@ function MemoriesView({ onStateChange }: Pick<MemoriesManagerProps, 'onStateChan
   const [query, setQuery] = useState('');
   const [action, setAction] = useState<MemoryAction>();
   const [text, setText] = useState('');
+  const [expanded, setExpanded] = useState<string>();
   const { trigger, search } = useManagerFocus(!!action);
   const storageHint = useId();
   const shown = filterMemories(list.items ?? [], query);
@@ -182,7 +183,7 @@ function MemoriesView({ onStateChange }: Pick<MemoriesManagerProps, 'onStateChan
       run = () => changeMemory({ kind: 'add', text });
       success = 'Memory added.';
     }
-    void mutate(run, success, () => { setAction(undefined); setText(''); });
+    void mutate(run, success, () => { setAction(undefined); setText(''); setExpanded(undefined); });
   }
 
   return <div className="manager">
@@ -200,28 +201,28 @@ function MemoriesView({ onStateChange }: Pick<MemoriesManagerProps, 'onStateChan
       </ActionPane>)}
     <div hidden={!!action}>
       <div className="manager-browse">
-        <p className="manager-description">These memories help Hey carry useful details across conversations on this server.</p>
         <div className="manager-toolbar">
           <input ref={search} data-dialog-autofocus type="search" value={query} onChange={event => setQuery(event.target.value)}
             aria-label="Search memories" placeholder="Search memories…" />
-          <button type="button" className="pill" disabled={list.loading} onClick={() => { clearFeedback(); void reload(); }}>Refresh</button>
           <button type="button" className="pill primary" disabled={list.loading} onClick={event => open({ kind: 'add' }, event.currentTarget)}><Plus size={16} aria-hidden="true" />Add memory</button>
         </div>
         {notice && <p className="manager-notice" role="status">{notice}</p>}
         <ListStatus loading={list.loading} error={list.error} label="memories" reload={() => { search.current?.focus(); void reload(); }} />
         {list.items && (shown.length ? <ul className="manager-list" aria-label="Saved memories">
-          {shown.map(memory => <MemoryRow key={memory} memory={memory} open={open} />)}
+          {shown.map(memory => <MemoryRow key={memory} memory={memory} open={open} expanded={expanded === memory} toggle={() => setExpanded(current => current === memory ? undefined : memory)} />)}
         </ul> : <p className="manager-status" role="status">{list.items.length ? 'No memories match your search.' : 'No memories are saved on this server yet.'}</p>)}
       </div>
     </div>
   </div>;
 }
 
-function MemoryRow({ memory, open }: { memory: string; open: (action: MemoryAction, source: HTMLElement) => void }) {
+function MemoryRow({ memory, open, expanded, toggle }: { memory: string; expanded: boolean; toggle: () => void; open: (action: MemoryAction, source: HTMLElement) => void }) {
   const id = useId();
   return <li className="manager-row manager-memory">
-    <p id={id}>{memory}</p>
-    <div className="manager-actions">
+    <button className="memory-disclosure" type="button" aria-expanded={expanded} aria-controls={`${id}-actions`} onClick={toggle}>
+      <span id={id}>{memory}</span><ChevronDown size={16} aria-hidden="true" />
+    </button>
+    <div id={`${id}-actions`} className="manager-actions" hidden={!expanded}>
       <button type="button" className="pill" aria-label="Edit memory" aria-describedby={id} onClick={event => open({ kind: 'edit', original: memory }, event.currentTarget)}>Edit</button>
       <button type="button" className="pill manager-danger" aria-label="Forget memory" aria-describedby={id} onClick={event => open({ kind: 'forget', original: memory }, event.currentTarget)}>Forget…</button>
     </div>
@@ -248,6 +249,7 @@ export function ProjectsManager({ connection, ...props }: ProjectsManagerProps) 
 function ProjectsView({ projectFilter, onFilterChange, onProjectsLoaded, onProjectUnregistered, onStateChange }: Omit<ProjectsManagerProps, 'connection'>) {
   const { list, busy, error, notice, reload, mutate, clearFeedback } = useManagerList(loadProjects, onProjectsLoaded);
   const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState<string>();
   const [confirm, setConfirm] = useState<string>();
   const { trigger, search } = useManagerFocus(confirm !== undefined);
   const shown = filterProjects(list.items ?? {}, query);
@@ -261,6 +263,8 @@ function ProjectsView({ projectFilter, onFilterChange, onProjectsLoaded, onProje
   return <div className="manager">
     {confirm !== undefined && <ActionPane title="Unregister this project?" destructive confirm="Unregister project" busy={busy} error={error}
       cancel={close} submit={() => void mutate(() => unregisterProject(confirm), `Unregistered ${confirm}.`, () => {
+        trigger.current = null;
+        setExpanded(undefined);
         setConfirm(undefined);
         onProjectUnregistered?.(confirm);
       })}>
@@ -268,37 +272,72 @@ function ProjectsView({ projectFilter, onFilterChange, onProjectsLoaded, onProje
     </ActionPane>}
     <div hidden={confirm !== undefined}>
       <div className="manager-browse">
-        <p className="manager-description">Browse registered projects and their saved locations, or filter your conversations by project.</p>
+        <p className="manager-description">Choose a project to filter your conversations.</p>
         <div className="manager-toolbar">
           <input ref={search} data-dialog-autofocus type="search" value={query} onChange={event => setQuery(event.target.value)}
             aria-label="Search projects" placeholder="Search by project, machine, or path…" />
-          <button type="button" className="pill" disabled={list.loading} onClick={() => { clearFeedback(); void reload(); }}>Refresh</button>
+          <button type="button" className="pill" disabled={list.loading} onClick={() => { search.current?.focus(); clearFeedback(); void reload(); }}>Refresh</button>
           <button type="button" className="pill" aria-current={!projectFilter ? 'true' : undefined} onClick={() => onFilterChange('')}>All projects</button>
         </div>
         {notice && <p className="manager-notice" role="status">{notice}</p>}
         <ListStatus loading={list.loading} error={list.error} label="projects" reload={() => { search.current?.focus(); void reload(); }} />
         {list.items && (shown.length ? <ul className="manager-list" aria-label="Registered projects">
-          {shown.map(([name, project]) => <ProjectRow key={name} name={name} project={project} selected={projectFilter === name}
-            select={() => onFilterChange(name)} unregister={source => { trigger.current = source; clearFeedback(); setConfirm(name); }} />)}
+          {shown.map(([name, project]) => <ProjectRow key={name} name={name} project={project}
+            current={projectFilter === name} expanded={expanded === name} select={() => onFilterChange(name)}
+            toggle={() => setExpanded(open => open === name ? undefined : name)}
+            unregister={source => { trigger.current = source; clearFeedback(); setConfirm(name); }} />)}
         </ul> : <p className="manager-status" role="status">{Object.keys(list.items).length ? 'No projects match your search.' : 'No projects are registered on this server.'}</p>)}
       </div>
     </div>
   </div>;
 }
 
-function ProjectRow({ name, project, selected, select, unregister }: {
-  name: string; project: Project; selected: boolean; select: () => void; unregister: (source: HTMLElement) => void;
+interface ProjectDetailsProps {
+  name: string;
+  project: Project;
+  unregister: (source: HTMLElement) => void;
+}
+
+function ProjectRow({ name, project, current, expanded, select, toggle, unregister }: ProjectDetailsProps & {
+  current: boolean; expanded: boolean; select: () => void; toggle: () => void;
 }) {
-  const locations = projectLocations(project);
-  const removable = projectCanUnregister(name);
+  const details = useId();
   return <li className="manager-row manager-project">
-    <h3><Folder size={17} aria-hidden="true" />{name}</h3>
-    {locations.length ? <dl className="manager-locations">
-      {locations.map(([machine, path]) => <div key={machine}><dt>{machine}</dt><dd>{path}</dd></div>)}
-    </dl> : <p className="manager-description">No saved locations.</p>}
-    <div className="manager-actions">
-      <button type="button" className="pill" aria-label={`Show conversations for ${name}`} aria-current={selected ? 'true' : undefined} onClick={select}>Show conversations</button>
-      {removable && <button type="button" className="pill manager-danger" aria-label={`Unregister ${name}`} onClick={event => unregister(event.currentTarget)}>Unregister…</button>}
+    <div className="manager-project-summary">
+      <h3><Folder size={17} aria-hidden="true" /><span>{name}</span></h3>
+      <div className="manager-actions">
+        <button type="button" className="pill" aria-label={`Show conversations for ${name}`} aria-current={current ? 'true' : undefined} onClick={select}>Show conversations</button>
+        <button type="button" className="pill manager-project-toggle" aria-label={`Details for ${name}`} aria-expanded={expanded}
+          aria-controls={details} onClick={toggle}>Details <ChevronDown size={14} aria-hidden="true" /></button>
+      </div>
+    </div>
+    <div id={details} hidden={!expanded}>
+      {expanded && <ProjectDetails name={name} project={project} unregister={unregister} />}
     </div>
   </li>;
+}
+
+function ProjectDetails({ name, project, unregister }: ProjectDetailsProps) {
+  const locations = projectLocations(project);
+  const branch = typeof project.branch === 'string' ? project.branch : '';
+  const hostCopy = project.host_copy === 'granted' ? 'Allowed' : project.host_copy === 'never' ? 'Not allowed'
+    : project.host_copy === 'unasked' ? 'Not set' : '';
+  return <div className="manager-project-details">
+    <div className="manager-project-section">
+      <h4>Saved locations</h4>
+      {locations.length ? <dl className="manager-locations">
+        {locations.map(([machine, path]) => <div key={machine}><dt>{machine}</dt><dd>{path}</dd></div>)}
+      </dl> : <p className="manager-description">No saved locations.</p>}
+    </div>
+    {(branch || hostCopy) && <div className="manager-project-section">
+      <h4>Registry settings</h4>
+      <dl className="manager-project-metadata">
+        {branch && <div><dt>Git branch</dt><dd>{branch}</dd></div>}
+        {hostCopy && <div><dt>Host copy</dt><dd>{hostCopy}</dd></div>}
+      </dl>
+    </div>}
+    {projectCanUnregister(name) && <div className="manager-actions">
+      <button type="button" className="pill manager-danger" aria-label={`Unregister ${name}`} onClick={event => unregister(event.currentTarget)}>Unregister…</button>
+    </div>}
+  </div>;
 }

@@ -1,0 +1,31 @@
+.connection-status { flex: none; }
+.connection-status-visible {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 54px;
+  padding: 8px 17px;
+  border-block: 1px solid var(--line);
+  background: var(--inset);
+  color: var(--muted);
+}
+.mac .connection-status-visible { margin-top: var(--titlebar-height); }
+.connection-status-text { flex: 1 1 240px; min-width: 0; }
+.connection-status-text strong { color: var(--ink); }
+.connection-status-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.connection-status-visible + .welcome,
+.connection-status-visible + .transcript-scroll .transcript { padding-top: 20px; }
+.mac .connection-status-visible + .transcript-scroll { scroll-padding-top: 0; }
+.toolbar .connection-refresh { flex: none; gap: 5px; padding: 4px 8px; min-height: var(--toolbar-control-size, 30px); }
+.connection-refresh[aria-disabled=true] { opacity: .6; cursor: default; }
+@media (max-width: 420px) {
+  .toolbar .connection-refresh { font-size: 0; gap: 0; }
+}

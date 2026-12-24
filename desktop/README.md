@@ -26,6 +26,26 @@ Use `--bundle-only` to build without installing, or `--offline` to reuse
 installed npm dependencies and cached Cargo crates. On macOS, `--open` opens
 Hey after installation. `nu desktop/install.nu` also works.
 
+## Release checks
+
+The Desktop workflow runs frontend tests in Firefox on Linux, WebKit on macOS,
+and Chromium on Windows and exercises the Windows installer separately. The
+browser suite mocks Tauri commands; it does not exercise the installed app,
+platform webviews, the credential store, or OS notifications.
+
+Before distributing a build, smoke-test the packaged app on macOS and Windows:
+
+- Install from a clean account, launch from Finder or Start, and test updating
+  over the previous build. Confirm uninstall behavior on Windows.
+- Connect to a test host, restart to verify saved credentials, then disconnect
+  and reconnect with a draft open. Confirm that sending and queueing are not
+  reported as successful before the host accepts them.
+- Check Settings, Tasks, and tool details at minimum window size with keyboard
+  only. Verify focus restoration with VoiceOver and Narrator, and check Windows
+  contrast themes and display scaling.
+- Verify the signed release artifact on a machine without the development
+  toolchain. Ad-hoc macOS signing in the source installer is not notarization.
+
 ## Connect
 
 Hey reconnects to its saved server on launch. In **Connection settings**, enter

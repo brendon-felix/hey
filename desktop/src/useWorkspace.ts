@@ -7,13 +7,23 @@ import type { Activity, Connection, Event, Model, Outbox, Project, Run, Snapshot
 const latestHistory = '?history_limit=100';
 const olderPageSize = 40;
 
+export type ActivityLink = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
+type ConversationRead = 'updated' | 'failed' | 'interrupted';
+type ManualRead = { connection: Connection; id: string; started?: boolean; settle: (result: ConversationRead) => void };
+export type RefreshState = 'idle' | 'pending' | 'updated' | 'list-failed' | 'conversation-failed' | 'failed' | 'interrupted';
+
 export function useWorkspace(connection: Connection | null, selected: string | null, desktopNotifications: boolean) {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activity, setActivity] = useState<Activity>({});
   const [models, setModels] = useState<Model[]>([]);
   const [projects, setProjects] = useState<Record<string, Project>>({});
-  const [online, setOnline] = useState(false);
-  const [revision, refreshThread] = useState(0);
+  const [activityLink, setActivityLink] = useState<{ source: Connection; status: ActivityLink }>();
+  const link: ActivityLink = activityLink && activityLink.source === connection ? activityLink.status : 'connecting';
+  const [listLoaded, setListLoaded] = useState<Connection>();
+  const [refreshState, setRefreshState] = useState<{ source: Connection; status: RefreshState }>();
+  const manual = useRef<{ source: Connection; read?: ManualRead } | null>(null);
+  const wakeActivity = useRef<() => void>(() => {});
+  const [revision, refreshThread] = useState<{ read?: ManualRead }>({});
   const [view, setView] = useState<{ id: string; snapshot: Snapshot; run?: Run; notice?: string }>();
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState('');
@@ -27,6 +37,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   const notificationsEnabled = useRef(desktopNotifications);
   notificationsEnabled.current = desktopNotifications;
   const threadRequest = useRef(0);
+  const lastAppliedList = useRef(0);
 
   const adoptProjects = useCallback((source: Connection, value: Record<string, Project>) => {
     if (currentConnection.current === source) setProjects(value);
@@ -36,7 +47,11 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     if (!connection) return;
     const request = ++threadRequest.current;
     const list = await api<Thread[]>('GET', '/v1/threads');
-    if (request === threadRequest.current && currentConnection.current === connection) setThreads(list);
+    if (request > lastAppliedList.current && currentConnection.current === connection) {
+      lastAppliedList.current = request;
+      setThreads(list);
+      setListLoaded(connection);
+    }
   }, [connection]);
 
   const reloadQueue = useCallback(async (id = current.current) => {
@@ -50,7 +65,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   }, [connection]);
 
   useEffect(() => {
-    setThreads([]); setActivity({}); setProjects({}); setModels([]); setOnline(false);
+    setThreads([]); setActivity({}); setProjects({}); setModels([]);
     if (!connection) return;
     let dead = false;
     let cancel = () => {};
@@ -58,16 +73,17 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     api<Record<string, Project>>('GET', '/v1/projects').then(data => { if (!dead) setProjects(data); }).catch(() => {});
     let old = '';
     let lastList = 0;
+    const setLink = (status: ActivityLink) => setActivityLink({ source: connection, status });
     void (async () => {
       while (!dead) {
         void reload().catch(() => {});
         let previous: Activity | undefined;
         const subscription = stream<Activity>('/v1/activity', line => {
           if (dead || currentConnection.current !== connection) return;
+          if (!previous) setLink('live');
           const kind = notificationsEnabled.current ? activityNotification(previous, line) : undefined;
           previous = line;
           if (kind) void invoke('show_desktop_notification', { kind }).catch(() => { /* OS delivery is best-effort. */ });
-          setOnline(true);
           setActivity(line);
           const next = JSON.stringify(line);
           if (next !== old || Date.now() - lastList > 25_000) {
@@ -76,17 +92,24 @@ export function useWorkspace(connection: Connection | null, selected: string | n
         });
         cancel = subscription.cancel;
         try { await subscription.done; } catch { /* Leave the last list visible while reconnecting. */ }
-        if (!dead) { setOnline(false); await delay(1800); }
+        if (dead || currentConnection.current !== connection) break;
+        setLink(previous ? 'reconnecting' : 'unavailable');
+        await new Promise<void>(resolve => {
+          const resume = () => { window.clearTimeout(clock); wakeActivity.current = () => {}; resolve(); };
+          const clock = window.setTimeout(resume, 1800);
+          wakeActivity.current = resume;
+        });
       }
     })();
-    return () => { dead = true; cancel(); };
+    return () => { dead = true; wakeActivity.current(); cancel(); };
   }, [connection, reload]);
 
   const observed = selected ? activity[selected]?.run : undefined;
   const seen = useRef<{ thread: string | null; run: string | undefined }>({ thread: null, run: undefined });
   useEffect(() => {
     if (selected === seen.current.thread && observed && observed !== seen.current.run && observed !== follow.current?.run.id) {
-      refreshThread(n => n + 1);
+      // An explicit refresh already reads the latest snapshot.
+      if (manual.current?.read?.id !== selected) refreshThread({});
     }
     seen.current = { thread: selected, run: observed ?? undefined };
   }, [selected, observed]);
@@ -100,6 +123,11 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   }, [selected, connection, reloadQueue]);
 
   useEffect(() => {
+    // Associate the one-shot refresh request with just this conversation subscription.
+    const requested = revision.read;
+    const readOnly = requested && !requested.started && requested.connection === connection && requested.id === selected ? requested : undefined;
+    if (readOnly) readOnly.started = true;
+    else requested?.settle('interrupted');
     if (!connection || !selected) { setLoading(false); setProblem(''); follow.current = null; return; }
     const id = selected;
     let dead = false;
@@ -110,7 +138,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     setLoading(true);
     follow.current = null;
     const onEvent = (e: Event) => {
-      if (dead || !snap || !run || !e.event) return;
+      if (dead || current.current !== id || currentConnection.current !== connection || !snap || !run || !e.event) return;
       run = applyEvent(run, e);
       if (e.event === 'plan') snap = { ...snap, plan: e.on };
       follow.current = { id, run, snap };
@@ -137,12 +165,14 @@ export function useWorkspace(connection: Connection | null, selected: string | n
       });
       setLoading(false);
       setProblem('');
+      // A refreshed snapshot is enough; a running conversation may stream for much longer.
+      readOnly?.settle('updated');
     };
     const read = async (rejoin: boolean) => {
       let initial = !rejoin;
       const path = rejoin && run?.id ? threadPath(id, `/runs/${run.id}?after=${Math.max(0, run.cursor)}`) : threadPath(id, latestHistory);
       const sub = stream<Snapshot | Event>(path, line => {
-        if (dead) return;
+        if (dead || current.current !== id || currentConnection.current !== connection) return;
         if (initial) {
           initial = false;
           if ('messages' in line) showSnapshot(line);
@@ -156,34 +186,66 @@ export function useWorkspace(connection: Connection | null, selected: string | n
       while (!dead) {
         try {
           await read(rejoin);
-          if (dead) return;
+          if (dead || current.current !== id || currentConnection.current !== connection) return;
           if (!run?.end && run) { rejoin = !!run.id; await delay(900); continue; }
           if (run?.end) {
             const terminal = run.end;
             const last = await first<Snapshot>(threadPath(id, latestHistory));
-            if (dead) return;
+            if (dead || current.current !== id || currentConnection.current !== connection) return;
             if (last.running) { rejoin = false; continue; }
             showSnapshot(last);
             if (terminal.outcome !== 'answered') setView(prev => prev?.id === id ? { ...prev, notice: terminal.error ?? 'Run interrupted.' } : prev);
             void reload().catch(() => {});
           }
           if (!snap) throw new Error('The server didn’t return a conversation.');
-          void api('POST', threadPath(id, '/viewed')).catch(() => {});
+          if (!readOnly) void api('POST', threadPath(id, '/viewed')).catch(() => {});
           break;
         } catch (e) {
-          if (dead) return;
+          if (dead || current.current !== id || currentConnection.current !== connection) return;
           const error = messageOf(e);
           if (error.startsWith('404') && rejoin) { rejoin = false; continue; }
           setLoading(false);
           setProblem(error);
+          readOnly?.settle('failed');
           if (error.startsWith('404') || error.startsWith('401') || error.startsWith('403')) break;
           rejoin = !!run?.id && !run.end;
           await delay(1800);
         }
       }
     })();
-    return () => { dead = true; cancel(); };
+    return () => { dead = true; cancel(); readOnly?.settle('interrupted'); };
   }, [selected, connection, revision, reload, reloadQueue]);
+
+  const refreshWorkspace = useCallback(async () => {
+    if (!connection || currentConnection.current !== connection || manual.current?.source === connection) return;
+    const request: NonNullable<typeof manual.current> = { source: connection };
+    manual.current = request;
+    setRefreshState({ source: connection, status: 'pending' });
+    const id = current.current;
+    const conversation = id ? new Promise<ConversationRead>(resolve => {
+      const read: ManualRead = { connection, id, settle: result => {
+        request.read = undefined;
+        resolve(result);
+      } };
+      request.read = read;
+      refreshThread({ read });
+    }) : Promise.resolve('updated' as const);
+    const list = reload().then(() => true, () => false);
+    wakeActivity.current();
+    const [listUpdated, result] = await Promise.all([list, conversation]);
+    if (manual.current !== request) return;
+    manual.current = null;
+    if (currentConnection.current !== connection) return;
+    const status = !listUpdated ? result === 'failed' ? 'failed' : 'list-failed'
+      : result === 'failed' ? 'conversation-failed' : result;
+    setRefreshState({ source: connection, status });
+  }, [connection, reload]);
+
+  useEffect(() => {
+    if (refreshState?.status !== 'updated') return;
+    const timer = window.setTimeout(() => setRefreshState(prior => prior === refreshState ? undefined : prior), 4500);
+    return () => window.clearTimeout(timer);
+  }, [refreshState]);
 
   const more = useCallback(async (before: number, beforePrepend: () => boolean) => {
     if (!selected || !connection || !before) return;
@@ -199,7 +261,9 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     } : current);
   }, [selected, connection]);
 
-  return { threads, activity, models, projects, adoptProjects, online, loading, problem, view: view?.id === selected ? view : undefined,
+  return { threads, activity, models, projects, adoptProjects, online: link === 'live', link, listLoaded: !!connection && listLoaded === connection,
+    refreshState: refreshState?.source === connection ? refreshState.status : 'idle', refreshWorkspace,
+    loading, problem, view: view?.id === selected ? view : undefined,
     outbox: queue?.id === selected ? queue?.value : undefined, queueSupported, reload, more, reloadQueue,
-    refresh: () => refreshThread(n => n + 1) };
+    refresh: () => { manual.current?.read?.settle('interrupted'); refreshThread({}); } };
 }
