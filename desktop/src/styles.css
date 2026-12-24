@@ -201,18 +201,8 @@ kbd { color:var(--faint); font:11px/1.3 var(--mono); white-space:nowrap; }
 :is(.activity-group,.activity-branch) > summary > svg,.action-row > svg { flex:none; width:13px; height:13px; }
 .activity-branch > summary .action-error,.agent-activity > .action-error { color:var(--danger); overflow-wrap:anywhere; }
 span.activity-failure,.action-row span.action-failure { display:inline-flex; align-items:center; gap:4px; flex:none; color:var(--danger); font:inherit; font-size:11px; white-space:nowrap; }
-:is(.activity-failure,.action-failure) svg { width:13px; height:13px; flex:none; }
-.tool-context { display:flex; flex-wrap:wrap; gap:10px 24px; margin:0 0 14px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--inset); }
-.tool-context > div { min-width:0; }
-.tool-context-target { flex:1 1 17rem; }
-.tool-context dt { color:var(--muted); font-size:11px; margin-bottom:2px; }
-.tool-context dd { margin:0; }
-.tool-context code { font:12px/1.5 var(--mono); white-space:pre-wrap; }
-.tool-context .action-error { color:var(--danger); }
-.tool-extra { border-top:1px solid var(--line); margin-top:8px; padding-top:6px; }
-.tool-extra > summary { cursor:pointer; padding:4px 2px; color:var(--muted); }
-.tool-extra > summary:hover { color:var(--ink); }
-.tool-empty { margin:16px 0; }
+.action-row span.action-status { flex:none; display:inline-flex; align-items:center; gap:4px; font:inherit; font-size:11px; }
+:is(.activity-failure,.action-failure,.action-status) svg { width:13px; height:13px; flex:none; }
 .agent-activity { padding-block:2px; }
 .thought-content { margin:3px 0 7px 13px; padding:5px 10px 10px; border:1px solid var(--line); border-radius:8px; background:var(--inset); }
 .thought-copy { display:flex; justify-content:flex-end; }
@@ -302,7 +292,7 @@ span.activity-failure,.action-row span.action-failure { display:inline-flex; ali
 .dialog > header { display:flex; align-items:center; justify-content:space-between; padding:12px 13px 10px 17px; border-bottom:1px solid var(--line); }
 .dialog h2 { margin:0; font-size:16px; letter-spacing:-.02em; }
 .dialog-body { padding:14px 17px 17px; }
-.review-dialog { width:min(1120px,calc(100% - 34px)); max-height:calc(100% - 34px); overflow:hidden; }
+.review-dialog { overflow:hidden; }
 .review-dialog[open] { display:flex; flex-direction:column; }
 .review-dialog > header { flex:none; gap:8px; overflow-wrap:anywhere; }
 .review-dialog > header button { flex:none; }

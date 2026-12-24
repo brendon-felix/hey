@@ -34,12 +34,12 @@ export interface Project { name?: string; paths?: unknown; [key: string]: unknow
 export interface Request { prompt: string; attachments: Attachment[]; model: string; thinking: string | null; system_prompt: string | null; goal: string | null; task: 'answer' | 'compact'; surface: 'json' }
 export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: { prompt: string; queued?: string } | null; history_start?: number; last_message_at?: number }
 export interface SavedMessage { role: string; content: Block[] }
-export interface Block { type: string; text?: string; id?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string; native?: { item?: { hey_outbox_id?: unknown } } }
+export interface Block { type: string; text?: string; id?: unknown; call?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string; native?: { item?: { hey_outbox_id?: unknown } } }
 export interface Ask { kind: string; question?: string; choices?: string[]; plan?: string; name?: string; agent?: string; machine?: string; path?: string }
 interface Duration { secs: number; nanos: number }
 export interface Event {
   event: string; at?: number; run?: string; id?: number; ask?: Ask; action?: Record<string, unknown>;
-  text?: string; name?: string; args?: string; machine?: string; call?: unknown; result?: Block;
+  text?: string; name?: string; args?: string; json?: string; machine?: string; call?: unknown; result?: Block;
   prompt?: string; queued?: string; on?: boolean; summary?: string; agent?: string; label?: string; step?: Event;
   ending?: { outcome: string; error?: string }; error?: string | null; duration?: Duration; saved?: number; tokens?: number;
 }
@@ -90,16 +90,17 @@ export type Part =
   | { kind: 'thought'; closed?: boolean; duration?: Duration }
   | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string; parts?: Part[] }
   | { kind: 'image'; src: string; alt: string }
-  | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string };
+  | { kind: 'tool'; name: string; id?: string; args: unknown; result?: unknown; output?: string; machine?: string; /** Names a live call before it has an id. */ key?: string; /** The model is still writing its arguments. */ draft?: boolean };
+export type ToolPart = Extract<Part, { kind: 'tool' }>;
 export type Row = { key: string; index: number; role: 'user' | 'assistant' | 'summary'; text?: string; parts?: Part[]; images?: string[] };
 export interface Run { id?: string; cursor: number; prompt: string; parts: Part[]; approvals: Record<number, Ask>; status: string; end?: Event['ending']; tokens?: number }
 
 const stringify = (key: unknown) => typeof key === 'string' ? key : key == null ? undefined : JSON.stringify(key);
 function parse(text?: string): unknown { try { return text && JSON.parse(text); } catch { return text; } }
 function addResult(parts: Part[], result: Block): Part[] {
-  const key = stringify(result.call_id ?? result.id);
+  const key = stringify(result.call ?? result.call_id ?? result.id);
   let index = parts.findLastIndex(p => p.kind === 'tool' && key != null && p.id === key);
-  if (index < 0) index = parts.findLastIndex(p => p.kind === 'tool' && p.result === undefined);
+  if (index < 0) index = parts.findLastIndex(p => p.kind === 'tool' && p.result === undefined && !p.draft);
   if (index < 0) return [...parts, { kind: 'tool', name: 'Tool result', args: null, result }];
   return parts.map((p, i) => p.kind === 'tool' && i === index ? { ...p, result } : p);
 }
@@ -143,10 +144,27 @@ function reduceEvent(run: Run, e: Event): Run {
       else push(part);
       break;
     }
-    case 'tool_call_start': next.status = `Preparing ${e.name ?? 'an action'}`; break;
-    case 'tool_call': next.status = `Running ${e.name ?? 'an action'}`; push({ kind: 'tool', name: e.name ?? 'Tool', id: stringify(e.call), args: parse(e.args), machine: e.machine }); break;
+    case 'tool_call_start':
+      next.status = `Preparing ${e.name ?? 'an action'}`;
+      push({ kind: 'tool', name: e.name ?? 'Tool', args: '', draft: true, key: `${run.id}:${run.parts.length}` });
+      break;
+    case 'tool_call_arguments': {
+      const index = run.parts.findLastIndex(p => p.kind === 'tool' && p.draft);
+      next.parts = run.parts.map((p, i) => p.kind === 'tool' && index === i ? { ...p, args: `${p.args}${e.json ?? ''}` } : p);
+      break;
+    }
+    case 'tool_call': {
+      next.status = `Running ${e.name ?? 'an action'}`;
+      const written = run.parts.findIndex(p => p.kind === 'tool' && p.draft && p.name === e.name);
+      const part: Part = { kind: 'tool', name: e.name ?? 'Tool', id: stringify(e.call), args: parse(e.args), machine: e.machine, key: `${run.id}:${written < 0 ? run.parts.length : written}` };
+      if (written < 0) push(part);
+      else next.parts = run.parts.map((p, i) => i === written ? part : p);
+      break;
+    }
     case 'output': {
-      const index = run.parts.findLastIndex(p => p.kind === 'tool' && p.result === undefined);
+      const waiting = (p: Part) => p.kind === 'tool' && p.result === undefined && !p.draft;
+      const shell = run.parts.findLastIndex(p => waiting(p) && p.kind === 'tool' && isShell(p.name));
+      const index = shell < 0 ? run.parts.findLastIndex(waiting) : shell;
       next.parts = run.parts.map((p, i) => p.kind === 'tool' && index === i ? { ...p, output: ((p.output ?? '') + (e.text ?? '')).slice(-200_000) } : p);
       break;
     }
@@ -166,7 +184,7 @@ function reduceEvent(run: Run, e: Event): Run {
         if (!e.step) break;
         // A step has no watch cursor of its own. Its transcript and control events belong only to this card.
         const parts = agent.parts ?? [];
-        const child = reduceEvent({ cursor: -1, prompt: '', parts, approvals: {}, status: '' }, e.step);
+        const child = reduceEvent({ id: agent.id, cursor: -1, prompt: '', parts, approvals: {}, status: '' }, e.step);
         if (child.parts === parts) break;
         updated = { ...agent, parts: child.parts };
       }
@@ -298,15 +316,17 @@ export function toolResult(result: unknown): string {
 
 const shellStatus = /(?:^|\n)\[(?:exit code (-?\d+)|(timed out|stopped)[^\r\n]*)\]\s*$/;
 
-export function distinctLiveOutput(part: Extract<Part, { kind: 'tool' }>, result: string): string {
+export const withoutShellStatus = (text: string) => text.replace(shellStatus, '');
+
+export function distinctLiveOutput(part: ToolPart, result: string): string {
   const live = part.output?.trimEnd();
-  const final = isShell(part.name) ? result.replace(shellStatus, '') : result;
+  const final = isShell(part.name) ? withoutShellStatus(result) : result;
   return live && live !== final.trimEnd() && live !== result.trimEnd() ? part.output ?? '' : '';
 }
 
 // A command can fail even when the host returned a normal tool result.
 // Only the final status in its primary block counts, not arbitrary output.
-export function toolOutcome(part: Extract<Part, { kind: 'tool' }>): { label: string; failed: boolean } | undefined {
+export function toolOutcome(part: ToolPart): { label: string; failed: boolean } | undefined {
   if (part.result == null) return;
   const result = part.result as { is_error?: boolean; content?: { text?: string }[] };
   const primary = Array.isArray(result.content) ? result.content.find(block => typeof block?.text === 'string')?.text : undefined;
@@ -325,17 +345,65 @@ export function resultImages(result: unknown): string[] {
   }) : [];
 }
 
-export function toolLabel(part: Extract<Part, { kind: 'tool' }>): string {
-  const safe = typeof part.args === 'string' ? parse(part.args) : part.args;
-  const args = safe as { path?: string; command?: string; query?: string; pattern?: string; url?: string; from?: string; to?: string } | null;
+/** Reads JSON that is still being written, closing what is open. */
+export function partialJson(text: string): unknown {
+  const open: string[] = [];
+  let quoted = false, safe = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') {
+        const size = text[i + 1] === 'u' ? 6 : 2;
+        if (i + size > text.length) { text = text.slice(0, i); break; }
+        i += size - 1;
+      } else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{' || c === '[') open.push(c === '{' ? '}' : ']');
+    else if (c === '}' || c === ']') open.pop();
+    else if (c === ',') safe = text.slice(0, i) + [...open].reverse().join('');
+  }
+  const closed = text + (quoted ? '"' : '') + open.reverse().join('');
+  // An unfinished key or number has no value yet: fall back to the last whole member.
+  for (const candidate of [closed, safe]) try { return JSON.parse(candidate); } catch { /* Not whole yet. */ }
+  return undefined;
+}
+
+export function toolArgs(part: ToolPart): unknown {
+  if (typeof part.args !== 'string') return part.args;
+  return part.draft ? partialJson(part.args) : parse(part.args);
+}
+
+/** Arguments neither the target nor the changes already show. */
+export function extraArgs(part: ToolPart): [string, unknown][] {
+  const args = toolArgs(part);
+  if (args == null || args === '') return [];
+  if (typeof args !== 'object' || Array.isArray(args)) return [['input', args]];
+  const label = toolLabel(part);
+  const changes = changesOf(part);
+  return Object.entries(args).filter(([name, value]) => value != null && value !== label
+    && !(label && part.name === 'move' && ['from', 'to'].includes(name))
+    && !(changes && ['content', 'old_text', 'new_text', 'edits'].includes(name)));
+}
+
+/** The call as it is now among `parts`, and whether it can still be going on. */
+export function findTool(parts: Part[], tool: ToolPart, live = true): { part: ToolPart; live: boolean } | undefined {
+  for (const part of [...parts].reverse()) {
+    if (part.kind === 'tool' && (part === tool || tool.id != null && part.id === tool.id || tool.key != null && part.key === tool.key)) return { part, live };
+    const found = part.kind === 'agent' && part.parts && findTool(part.parts, tool, live && !part.done && !part.error);
+    if (found) return found;
+  }
+}
+
+export function toolLabel(part: ToolPart): string {
+  const args = toolArgs(part) as { path?: string; command?: string; query?: string; pattern?: string; url?: string; from?: string; to?: string } | null;
   return [args?.path, args?.command, args?.query, args?.pattern, args?.url, args?.from && args?.to && `${args.from} → ${args.to}`].find((item): item is string => typeof item === 'string') ?? '';
 }
 
 export const isFileChange = (name: string) => ['write', 'edit', 'move', 'delete'].includes(name);
 export const isShell = (name: string) => name === 'shell' || name === 'bash';
 
-export function changesOf(part: Extract<Part, { kind: 'tool' }>): string {
-  const args = (typeof part.args === 'string' ? parse(part.args) : part.args) as { content?: unknown; old_text?: unknown; new_text?: unknown; edits?: unknown[] } | null | undefined;
+export function changesOf(part: ToolPart): string {
+  const args = toolArgs(part) as { content?: unknown; old_text?: unknown; new_text?: unknown; edits?: unknown[] } | null | undefined;
   if (part.name === 'write' && typeof args?.content === 'string') {
     const lines = args.content.slice(0, 8000).replace(/\n$/, '').split('\n');
     return lines.slice(0, 60).map(line => `+ ${line}`).concat(lines.length > 60 || args.content.length > 8000 ? ['…'] : []).join('\n');

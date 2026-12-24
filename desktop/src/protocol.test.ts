@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, mergeOutbox, newThreadId, readFiles, renderedItems, replyText, toolOutcome, toolResult, waitingOutbox } from './protocol';
+import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, mergeOutbox, newThreadId, partialJson, readFiles, renderedItems, replyText, toolOutcome, toolResult, waitingOutbox } from './protocol';
 import type { Event, Outbox, Run, SavedMessage, Snapshot } from './protocol';
 
 const emptyRun = (): Run => ({ cursor: -1, prompt: '', approvals: {}, parts: [], status: 'Waiting' });
@@ -208,4 +208,20 @@ test('saved steering is shown as a message and names its queue item', () => {
   const parts = historyRows(messages)[1].parts!;
   assert.equal(parts[0].kind === 'tool' && toolResult(parts[0].result), 'contents');
   assert.deepEqual(parts[1], { kind: 'steer', text: 'Use the other file' });
+});
+
+test('results that name their call reach it when calls run in parallel', () => {
+  const call = (provider: string) => ({ provider });
+  const rows = historyRows([
+    { role: 'assistant', content: ['a', 'b'].map(id => ({ type: 'toolcall', id: call(id), function: { name: 'read', arguments: { path: id } } })) },
+    { role: 'user', content: ['a', 'b'].map(id => ({ type: 'toolresult', call: call(id), content: [{ type: 'text', text: `contents of ${id}` }] })) },
+  ]);
+  assert.deepEqual(rows[0].parts!.map(part => part.kind === 'tool' && toolResult(part.result)), ['contents of a', 'contents of b']);
+});
+
+test('arguments are readable while they are written', () => {
+  assert.deepEqual(partialJson('{"path":"a.ts","content":"one\\ntw'), { path: 'a.ts', content: 'one\ntw' });
+  assert.deepEqual(partialJson('{"path":"a.ts","con'), { path: 'a.ts' });
+  assert.deepEqual(partialJson('{"path":"a\\'), { path: 'a' });
+  assert.equal(partialJson(''), undefined);
 });

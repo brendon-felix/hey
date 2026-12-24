@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 ## Unreleased
 
 - Show each queued or steering message exactly once in every client: it stays in the queue until the conversation shows it, and leaves the queue in the same update.
+- Make Hey Desktop tool details compact and readable: adjacent calls of a kind open together, inputs sit with their output, and running calls stream live. Match parallel results to the call they answer.
 - Simplify the Android app: a plain new-conversation screen, shorter setup, settings and plan review, and quieter pending messages.
 - Simplify the terminal: `/help` groups commands by task, the outline and conversation list show fewer labels and keys, and `?` lists every key.
 - Surface failed calls in desktop activity and organize the tool inspector around its target, outcome, and output.

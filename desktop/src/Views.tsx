@@ -10,9 +10,9 @@ import 'katex/dist/katex.min.css';
 import { MermaidDiagram } from './MermaidDiagram';
 import { bracketMath, imageSource } from './richContent';
 import type { Ask, Part, Row } from './protocol';
-import { changesOf, distinctLiveOutput, isShell, pretty, replyText, resultImages, toolLabel, toolOutcome, toolResult } from './protocol';
+import { replyText } from './protocol';
 import { CopyButton, ResponseActions } from './ResponseActions';
-import { isActivity, liveActivityLabel, ResponseActivity, type ActivityPart } from './ResponseActivity';
+import { isActivity, liveActivityLabel, ResponseActivity, type ActivityPart, type Inspect } from './ResponseActivity';
 import './Response.css';
 
 export { copy, CopyButton } from './ResponseActions';
@@ -20,7 +20,7 @@ export function IconButton({ label, children, onClick, className = '', disabled 
   return <button {...props} type="button" className={`icon-button ${className}`} title={label} aria-label={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-function Code({ code, language = '', label }: { code: string; language?: string; label?: string }) {
+export function Code({ code, language = '', bare = false }: { code: string; language?: string; bare?: boolean }) {
   const lines = language === 'diff' || language === 'patch' ? code.split('\n') : null;
   const [tokens, setTokens] = useState<{ code: string; language: string; html: string }>();
   useEffect(() => {
@@ -32,11 +32,11 @@ function Code({ code, language = '', label }: { code: string; language?: string;
     return () => { dead = true; };
   }, [code, language]);
   const html = tokens?.code === code && tokens.language === language ? tokens.html : '';
-  return <div className="code-block"><div className="code-caption"><span>{label || language || 'Code'}</span><CopyButton value={code} label="Copy code" /></div>
+  return <div className="code-block">{!bare && <div className="code-caption"><span>{language || 'Code'}</span><CopyButton value={code} label="Copy code" /></div>}
     <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{lines ? lines.map((line, i) => <span className={line.startsWith('+') ? 'addition' : line.startsWith('-') ? 'deletion' : ''} key={i}>{line}{i < lines.length - 1 ? '\n' : ''}</span>) : code}</code>}</pre></div>;
 }
 
-function TranscriptImage({ src, alt }: { src: string; alt: string }) {
+export function TranscriptImage({ src, alt }: { src: string; alt: string }) {
   const safe = imageSource(src);
   const [allowed, setAllowed] = useState('');
   const [failed, setFailed] = useState('');
@@ -69,8 +69,6 @@ export const RichText = memo(function RichText({ source, complete = true }: { so
     urlTransform={(url, key, node) => key === 'src' && node.tagName === 'img' ? imageSource(url) : defaultUrlTransform(url)} components={richComponents}>{bracketMath(source)}</Markdown></div></CompleteReply.Provider>;
 });
 
-type Inspect = (part: Part) => void;
-
 function TranscriptParts({ parts, inspect, live }: { parts: Part[]; inspect: Inspect; live: boolean }) {
   const groups: ({ start: number; activity: ActivityPart[] } | { start: number; part: Part })[] = [];
   parts.forEach((part, start) => {
@@ -101,37 +99,13 @@ export function ReplyParts({ parts, inspect, live = true }: { parts: Part[]; ins
   </>;
 }
 
-export function Message({ row, onEdit, onFork, inspect }: { row: Row; onEdit?: () => void; onFork?: () => void; inspect: (part: Part) => void }) {
+export function Message({ row, onEdit, onFork, inspect }: { row: Row; onEdit?: () => void; onFork?: () => void; inspect: Inspect }) {
   if (row.role === 'summary') return <details className="notice"><summary>Earlier conversation summarized</summary><RichText source={row.text ?? ''} /></details>;
   const text = row.role === 'user' ? row.text ?? '' : replyText(row.parts);
   return <article className={`message ${row.role}`} aria-label={row.role === 'user' ? 'Your message' : 'Hey response'}>
     {row.role === 'user' ? <div className="bubble-row"><div className="bubble">{row.images?.map((src, i) => <TranscriptImage src={src} key={i} alt="Sent attachment" />)}{text}</div></div> : <TranscriptParts parts={row.parts ?? []} inspect={inspect} live={false} />}
     <ResponseActions role={row.role} text={text} onEdit={onEdit} onFork={onFork} />
   </article>;
-}
-
-export function ToolDetail({ part }: { part: Extract<Part, { kind: 'tool' }> }) {
-  const args = pretty(part.args);
-  const result = toolResult(part.result);
-  const changes = changesOf(part);
-  const images = resultImages(part.result);
-  const target = toolLabel(part);
-  const outcome = toolOutcome(part);
-  const output = distinctLiveOutput(part, result);
-  return <div className="tool-detail">
-    {(target || part.machine || outcome) && <dl className="tool-context">
-      {target && <div className="tool-context-target"><dt>{isShell(part.name) ? 'Command' : 'Target'}</dt><dd><code>{target}</code></dd></div>}
-      {part.machine && <div><dt>Machine</dt><dd>{part.machine}</dd></div>}
-      {outcome && <div><dt>Result</dt><dd className={outcome.failed ? 'action-error' : ''}>{outcome.label}</dd></div>}
-    </dl>}
-    {changes && <Code code={changes} language="diff" label="File changes" />}
-    {result && <Code code={result} label={isShell(part.name) ? 'Command result' : 'Result'} />}
-    {images.map((src, i) => <TranscriptImage key={i} src={src} alt="Tool output image" />)}
-    {output && (result || images.length ? <details className="tool-extra"><summary>Live output</summary><Code code={output} label="Live output" /></details>
-      : <Code code={output} label="Live output" />)}
-    {!changes && !result && !output && !images.length && <p className="tool-empty muted">No output recorded yet.</p>}
-    {args && <details className="tool-extra" open={!changes && !result && !output && !images.length}><summary>Inputs</summary><Code code={args} language="json" /></details>}
-  </div>;
 }
 
 export function ApprovalCard({ ask, answer, busy }: { ask: Ask; answer: (decision: string | { answer: string }) => void; busy: boolean }) {

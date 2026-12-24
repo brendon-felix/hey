@@ -6,7 +6,10 @@ import { Archive, ArchiveRestore, ArrowLeft, ArrowRight, ArrowUpRight, CircleAle
 import { api, canSteer, defaultUrl, emptyDraft, historyRows, mergeAttachments, messageOf, newThreadId, queueId, readFiles, replyText, threadPath } from './protocol';
 import type { Connection, Draft, Part, Request, Row, Thread } from './protocol';
 import { useWorkspace } from './useWorkspace';
-import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, ToolDetail, copy } from './Views';
+import { ApprovalCard, AttachmentChip, BottomJump, Dialog, IconButton, Message, QueueIcon, ReplyParts, RichText, SettingsButton, copy } from './Views';
+import { ToolDetail } from './ToolDetail';
+import { toolsTitle } from './ResponseActivity';
+import type { ToolPart } from './protocol';
 import { VimEditor, type VimHandle } from './VimEditor';
 import { ViNavigation } from './viNavigation';
 import { desktopShortcut, type DesktopAction } from './shortcuts';
@@ -38,7 +41,7 @@ interface Choice { label: string; icon?: ReactNode; run: () => void; disabled?: 
 type Popup = { items: Choice[] } & ({ x: number; y: number; anchor?: never } | { anchor: HTMLElement; align?: 'start' | 'end'; x?: never; y?: never });
 type Sheet = { title: string; type: 'text'; initial?: string; help?: string; placeholder?: string; multiline?: boolean; apply: (text: string) => Promise<void> | void }
   | { title: string; type: 'confirm'; help: string; label: string; danger?: boolean; apply: () => Promise<void> | void }
-  | { title: string; type: 'tool'; tool: Extract<Part, { kind: 'tool' }> }
+  | { title: string; type: 'tool'; tools: ToolPart[]; focus: number }
   | { title: string; type: 'data'; data: unknown }
   | { title: string; type: 'settings'; section: SettingsSection }
   | { title: string; type: 'search' | 'model' | 'project' | 'memories' | 'tasks' | 'tools' | 'commands' };
@@ -586,8 +589,8 @@ function App() {
     setSheet({ type: 'text', title: 'Conversation goal', initial: initial ?? goals[key], help: 'Leave blank to clear it. A goal is used for subsequent replies and, if running, for the current one.', multiline: true,
       apply: async value => { if (selected && running) await api('PUT', threadPath(selected, '/goal'), value.trim() || null); setGoals(old => ({ ...old, [key]: value.trim() })); } });
   }
-  function inspect(part: Part) {
-    if (part.kind === 'tool') setSheet({ type: 'tool', title: part.name.replaceAll('_', ' '), tool: part });
+  function inspect(tools: ToolPart[], focus: number) {
+    setSheet({ type: 'tool', title: toolsTitle(tools), tools, focus });
   }
   const openData = (title: string, path: string) => void attempt(async () => { setSheet({ type: 'data', title, data: await api('GET', path) }); });
   function executeSlash(input: string, fromComposer = false) {
@@ -842,7 +845,7 @@ function App() {
       {sh.section === 'models' && <ModelSettings connection={connection} model={model} models={workspace.models} onSelect={setModel} onKeyDown={pickerKeys}
         thinking={thinking} setThinking={setThinking} systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt} />}
     </SettingsLayout>;
-    if (sh.type === 'tool') return <ToolDetail part={sh.tool} />;
+    if (sh.type === 'tool') return <ToolDetail tools={sh.tools} focus={sh.focus} saved={rows.flatMap(row => row.parts ?? [])} live={view?.run && !view.run.end ? view.run.parts : []} />;
     if (sh.type === 'data') return <><pre className="data-view">{JSON.stringify(sh.data, null, 2)}</pre><button className="pill" onClick={() => void attempt(async () => { await copy(JSON.stringify(sh.data, null, 2)); inform('Copied'); })}>Copy details</button></>;
     if (sh.type === 'text' || sh.type === 'confirm') return <EditSheet key={sh.title} sheet={sh} busy={busy} vimEnabled={vimEnabled} onDirty={onDirty} submit={(text) => void attempt(async () => {
       savingEdit.current = sh.type === 'text' && text !== (sh.initial ?? '');

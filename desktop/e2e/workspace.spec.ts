@@ -441,14 +441,20 @@ test('show thinking status without reasoning text and inspect grouped activity',
   await expect(group.locator('..').getByText('Thinking complete', { exact: true })).toBeVisible();
   await expect(page.getByText('Live reasoning is readable.')).toHaveCount(0);
   await tool.click();
-  const dialog = page.getByRole('dialog', { name: 'shell' });
-  const output = dialog.locator('pre').first();
+  const dialog = page.getByRole('dialog', { name: '2 commands' });
+  const call = dialog.getByRole('region', { name: 'shell example one' });
+  await expect(call.locator('.tool-command')).toHaveText('$ example one');
+  await expect(call).toContainText('fermi');
+  await expect(call).toContainText('Exit 17');
+  await expect(call.getByText('Live output', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('region', { name: 'shell example two' })).toContainText('Running');
+  await call.getByRole('button', { name: /Show all \d+ lines/ }).click();
+  const output = call.locator('.code-block pre');
   await expect(output).toHaveCSS('white-space', 'pre-wrap');
-  await expect(dialog.locator('.tool-context')).toContainText('fermi');
-  await expect(dialog.locator('.tool-context')).toContainText('Exit 17');
-  await expect(dialog.getByText('Live output', { exact: true })).toHaveCount(0);
-  expect(await output.textContent()).toBe((line + '\n').repeat(25) + '[exit code 17]');
-  expect((await dialog.boundingBox())!.width).toBeGreaterThan(900);
+  expect((await output.textContent())!.trimEnd()).toBe((line + '\n').repeat(25).trimEnd());
+  const bounds = (await dialog.boundingBox())!;
+  expect(bounds.width).toBeLessThanOrEqual(740);
+  expect(bounds.y).toBeGreaterThanOrEqual(32);
   await page.setViewportSize({ width: 640, height: 600 });
   expect((await dialog.boundingBox())!.width).toBeLessThan(640);
   const body = dialog.locator('.dialog-body');
@@ -458,6 +464,53 @@ test('show thinking status without reasoning text and inspect grouped activity',
   await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(tool).toBeFocused();
+});
+
+test('parallel reads open together and a running call streams into its dialog', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  const emit = (...events: object[]) => page.evaluate(events => { for (const event of events) (window as any).heyAlphaEvent(event); }, events);
+  const id = (name: string) => ({ provider: name });
+  const result = (name: string, text: string) => ({ event: 'tool_result', result: { type: 'toolresult', call: id(name), content: [{ type: 'text', text }] } });
+  await emit({ event: 'part_end' }, { event: 'text', text: 'Reading.' }, { event: 'part_end' },
+    ...['one', 'two', 'three'].map(name => ({ event: 'tool_call', name: 'read', args: JSON.stringify({ path: `src/${name}.ts`, limit: 40 }), call: id(name) })),
+    result('one', 'export const one = 1;'), result('two', Array.from({ length: 60 }, (_, i) => `const line${i} = ${i};`).join('\n')));
+  await page.locator('.activity-group > summary').filter({ hasText: '3 file reads' }).click();
+  await page.locator('.activity-branch > summary').filter({ hasText: '3 file reads' }).click();
+  await page.getByRole('button', { name: /read.*src\/two.ts/ }).click();
+  const reads = page.getByRole('dialog', { name: '3 file reads' });
+  await expect(reads.getByRole('region', { name: 'read src/one.ts' })).toContainText('export const one = 1;');
+  await expect(reads.getByRole('region', { name: 'read src/two.ts' })).toContainText('const line0 = 0;');
+  await expect(reads.getByRole('region', { name: 'read src/two.ts' })).toBeInViewport();
+  const third = reads.getByRole('region', { name: 'read src/three.ts' });
+  await expect(third).toContainText('Running');
+  await emit(result('three', 'third file'));
+  await expect(third).toContainText('third file');
+  await expect(third).toContainText('Completed');
+  if (process.env.SHOTS) for (const [name, width, height] of [['normal', 1160, 800], ['compact', 620, 520]] as const) {
+    await page.setViewportSize({ width, height }); await page.screenshot({ path: `${process.env.SHOTS}/reads-${name}.png` });
+  }
+  await reads.getByRole('button', { name: 'Collapse all' }).click();
+  await expect(reads.getByText('third file')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await emit({ event: 'text', text: 'Testing.' }, { event: 'part_end' }, { event: 'tool_call_start', name: 'shell' }, { event: 'tool_call_arguments', json: '{"command":"cargo te' });
+  await page.locator('.activity-group > summary').filter({ hasText: '1 command' }).last().click();
+  await page.getByRole('button', { name: /shell.*cargo te/ }).click();
+  const shell = page.getByRole('dialog', { name: 'shell' });
+  await expect(shell).toContainText('Preparing');
+  await expect(shell.locator('.tool-command')).toHaveText('$ cargo te');
+  await emit({ event: 'tool_call_arguments', json: 'st"}' }, { event: 'tool_call', name: 'shell', args: '{"command":"cargo test"}', call: id('test') }, { event: 'output', text: 'Compiling hey\n' });
+  await expect(shell.locator('.tool-command')).toHaveText('$ cargo test');
+  await expect(shell.locator('.tool-call-status')).toHaveText('Running');
+  await expect(shell.locator('.spin')).toBeVisible();
+  await expect(shell).toContainText('Compiling hey');
+  await emit({ event: 'output', text: 'running 12 tests\n' });
+  await expect(shell).toContainText('running 12 tests');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/running.png` });
+  await emit(result('test', 'Compiling hey\nrunning 12 tests\n[exit code 0]'));
+  await expect(shell.locator('.tool-call-status')).toHaveText('Exit 0');
+  await expect(shell.locator('.spin')).toHaveCount(0);
 });
 
 test('inspect tool output and queue, steer, or interrupt without swapping threads', async ({ page }) => {

@@ -1,13 +1,12 @@
 import type { ReactNode } from 'react';
-import { Brain, ChevronRight, CircleAlert, Code2, FileText, Layers3, Pencil, Search, Terminal } from 'lucide-react';
+import { Brain, ChevronRight, CircleAlert, Code2, FileText, Layers3, LoaderCircle, Pencil, Search, Terminal } from 'lucide-react';
 import { isFileChange, isShell, toolLabel, toolOutcome } from './protocol';
-import type { Part } from './protocol';
+import type { Part, ToolPart } from './protocol';
 
-type ToolPart = Extract<Part, { kind: 'tool' }>;
 type AgentPart = Extract<Part, { kind: 'agent' }>;
 type ThoughtPart = Extract<Part, { kind: 'thought' }>;
 export type ActivityPart = ToolPart | AgentPart | ThoughtPart;
-type Inspect = (part: ToolPart) => void;
+export type Inspect = (tools: ToolPart[], focus: number) => void;
 type RenderAgent = (parts: Part[], live: boolean) => ReactNode;
 
 export const isActivity = (part: Part): part is ActivityPart => part.kind === 'tool' || part.kind === 'thought' || part.kind === 'agent';
@@ -21,6 +20,8 @@ const toolCategory = (part: ToolPart) => {
 };
 const toolIcons = { command: Terminal, 'file change': Pencil, 'file read': FileText, search: Search, action: Code2 };
 const counted = (n: number, label: string) => n ? `${n} ${label}${n === 1 ? '' : 's'}` : '';
+
+export const toolsTitle = (tools: ToolPart[]) => tools.length === 1 ? tools[0].name.replaceAll('_', ' ') : counted(tools.length, toolCategory(tools[0]));
 
 function elapsedLabel(duration: ThoughtPart['duration']): string | undefined {
   if (!duration) return;
@@ -70,21 +71,21 @@ function Status({ parts, live }: { parts: ActivityPart[]; live: boolean }) {
   </span>;
 }
 
-function ToolRow({ part, inspect, live }: { part: ToolPart; inspect: Inspect; live: boolean }) {
+function ToolRow({ part, inspect, live }: { part: ToolPart; inspect: () => void; live: boolean }) {
   const category = toolCategory(part);
   const Icon = toolIcons[category];
   const detail = toolLabel(part);
   const outcome = toolOutcome(part);
-  const status = outcome?.label ?? (live ? 'In progress' : 'No result');
+  const status = outcome?.label ?? (live ? part.draft ? 'Preparing' : 'Running' : 'No result');
   return <button type="button" className="action-row" data-tool-category={category} aria-haspopup="dialog" onClick={event => {
     // WebKit does not always focus a button when clicked.
     event.currentTarget.focus({ preventScroll: true });
-    inspect(part);
+    inspect();
   }}>
     <Icon className="action-icon" aria-hidden /><strong>{part.name.replaceAll('_', ' ')}</strong>
     <span className="action-target" title={detail}>{detail}</span>
     {part.machine && <small className="action-machine" title={part.machine}>{part.machine}</small>}
-    <span className={outcome?.failed ? 'action-failure' : 'action-status'} title={status}>{outcome?.failed && <CircleAlert aria-hidden />}{status}</span>
+    <span className={outcome?.failed ? 'action-failure' : 'action-status'} title={status}>{outcome?.failed && <CircleAlert aria-hidden />}{live && !outcome && <LoaderCircle className="spin" aria-hidden />}{status}</span>
     <ChevronRight className="action-disclosure" aria-hidden />
   </button>;
 }
@@ -102,12 +103,12 @@ function ActivityList({ parts, inspect, live, renderAgent }: { parts: ActivityPa
   return <div className="action-list">{items.map(item => {
     if ('tools' in item) {
       const [first] = item.tools;
-      if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={inspect} live={live} />;
+      if (item.tools.length === 1) return <ToolRow key={item.start} part={first} inspect={() => inspect(item.tools, 0)} live={live} />;
       const category = toolCategory(first);
       const Icon = toolIcons[category];
       return <details className="activity-branch response-activity" data-tool-category={category} key={item.start}>
         <summary><ChevronRight aria-hidden /><Icon className="action-icon" aria-hidden /><strong>{counted(item.tools.length, category)}</strong><Status parts={item.tools} live={live} /></summary>
-        <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={inspect} live={live} />)}</div>
+        <div className="action-list">{item.tools.map((tool, i) => <ToolRow key={i} part={tool} inspect={() => inspect(item.tools, i)} live={live} />)}</div>
       </details>;
     }
     const { part } = item;
