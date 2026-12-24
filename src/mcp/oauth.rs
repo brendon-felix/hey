@@ -3,21 +3,29 @@ mod store;
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use axum::{Router, extract::RawQuery, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::RawQuery,
+    http::{HeaderMap, StatusCode, header},
+    routing::get,
+};
 use rmcp::transport::auth::{
     AuthClient, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
 };
-use tokio::{net::TcpListener, sync::mpsc};
+use serde::{Deserialize, Serialize};
+use tokio::{net::TcpListener, sync::oneshot};
 use url::Url;
 
-use crate::config::{Config, McpTransport, expand, expand_headers};
+use crate::config::{Config, McpServer, McpTransport, expand, expand_headers};
 use store::Store;
 
 const CALLBACK: &str = "/oauth/callback";
 const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn endpoint(raw: &str) -> Result<Url> {
     let url = Url::parse(&expand(raw)?).map_err(|_| anyhow!("invalid MCP OAuth server URL"))?;
@@ -46,11 +54,7 @@ pub(super) async fn authenticated(
     headers: &BTreeMap<String, String>,
 ) -> Result<AuthClient<reqwest::Client>> {
     let store = Store::new(name, url)?;
-    let guidance = || {
-        anyhow!(
-            "MCP OAuth credentials unavailable; run `hey --mcp-login {name}` on the machine running hey"
-        )
-    };
+    let guidance = || anyhow!("MCP OAuth credentials unavailable; run `/mcp-login {name}` in hey");
     if !store
         .load()
         .await?
@@ -108,119 +112,292 @@ async fn discover(
     Ok(())
 }
 
-fn configured<'a>(config: &'a Config, name: &str) -> Result<(&'a McpTransport, Url)> {
-    let server = config
-        .mcp_servers
-        .get(name)
-        .context("no MCP server by that name on this machine")?;
+fn configured(server: &McpServer) -> Result<Url> {
     match &server.transport {
-        transport @ McpTransport::Http {
+        McpTransport::Http {
             url, oauth: true, ..
-        } => Ok((transport, endpoint(url)?)),
-        _ => bail!("set `oauth = true` on the remote MCP server first"),
+        } => endpoint(url),
+        _ => bail!("set `oauth = true` on the HTTP MCP server first"),
     }
 }
 
-pub(crate) async fn login(config: &Config, name: &str, port: u16) -> Result<()> {
-    let (transport, url) = configured(config, name)?;
-    let McpTransport::Http {
-        headers,
-        oauth_scopes,
-        ..
-    } = transport
-    else {
-        unreachable!()
-    };
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-        .await
-        .context("bind MCP OAuth callback")?;
-    let redirect = format!("http://{}{CALLBACK}", listener.local_addr()?);
-    let store = Store::new(name, &url)?;
-    // Only the explicit CLI command contacts the browser/registration flow.
-    let session = tokio::time::timeout(Duration::from_secs(30), async {
-        let mut manager = AuthorizationManager::new(url.clone())
-            .await
-            .map_err(|_| anyhow!("could not initialize MCP OAuth"))?;
-        discover(&mut manager, &url, headers).await?;
-        manager.set_credential_store(store.clone());
-        let request = AuthorizationRequest::new(&redirect)
-            .with_client_name("hey")
-            .with_application_type("native")
-            .with_initial_scope_selection()
-            .with_scopes(oauth_scopes.iter().cloned());
-        AuthorizationSession::new(manager, request)
-            .await
-            .map_err(|_| anyhow!("MCP OAuth client registration or authorization setup failed"))
-    })
-    .await
-    .context("timed out setting up MCP OAuth")??;
+fn find<'a>(config: &'a Config, name: &str) -> Result<&'a McpServer> {
+    config
+        .mcp_servers
+        .get(name)
+        .context("no MCP server by that name on this machine")
+}
 
-    let (send, mut receive) = mpsc::channel::<String>(1);
-    let auth_url = Url::parse(session.get_authorization_url())
-        .map_err(|_| anyhow!("invalid OAuth authorization URL"))?;
-    let expected_state = auth_url
-        .query_pairs()
-        .find(|(k, _)| k == "state")
-        .map(|(_, v)| v.into_owned())
-        .context("OAuth authorization URL has no state")?;
-    let app = Router::new().route(
-        CALLBACK,
-        get(move |RawQuery(query): RawQuery| {
-            let send = send.clone();
-            let expected_state = expected_state.clone();
-            async move {
-                let Some(query) = query.filter(|q| valid_callback(q, &expected_state)) else {
-                    return (StatusCode::BAD_REQUEST, "Invalid OAuth callback.");
-                };
-                if send.try_send(query).is_err() {
-                    return (StatusCode::CONFLICT, "OAuth callback already received.");
-                }
-                (
-                    StatusCode::OK,
-                    "Callback received. Check the terminal for the sign-in result.",
-                )
-            }
-        }),
-    );
-    // Let axum flush the browser response before the CLI exits.
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
-        let _ = stopped.await;
-    });
-    let mut server = std::pin::pin!(server.into_future());
-    // Keep serving while the token exchange completes.
-    let callback = async {
-        let query = receive
-            .recv()
-            .await
-            .context("OAuth callback listener stopped")?;
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Begin {
+    pub name: String,
+    pub port: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Complete {
+    pub name: String,
+    pub query: String,
+}
+
+/// The host keeps the SDK session (including the PKCE verifier) in memory.
+/// Neither the client nor the browser receives MCP credentials.
+struct Pending {
+    session: AuthorizationSession,
+    state: String,
+    url: Url,
+    store: Store,
+    expires: Instant,
+}
+
+impl Pending {
+    async fn start(server: &McpServer, request: &Begin) -> Result<(Self, Url)> {
+        let url = configured(server)?;
+        let McpTransport::Http {
+            headers,
+            oauth_scopes,
+            ..
+        } = &server.transport
+        else {
+            unreachable!()
+        };
+        let redirect = redirect(request.port)?;
+        let store = Store::new(&request.name, &url)?;
+        let session = tokio::time::timeout(EXCHANGE_TIMEOUT, async {
+            let mut manager = AuthorizationManager::new(url.clone())
+                .await
+                .map_err(|_| anyhow!("could not initialize MCP OAuth"))?;
+            discover(&mut manager, &url, headers).await?;
+            manager.set_credential_store(store.clone());
+            let request = AuthorizationRequest::new(&redirect)
+                .with_client_name("hey")
+                .with_application_type("native")
+                .with_initial_scope_selection()
+                .with_scopes(oauth_scopes.iter().cloned());
+            AuthorizationSession::new(manager, request)
+                .await
+                .map_err(|_| anyhow!("MCP OAuth client registration or authorization setup failed"))
+        })
+        .await
+        .context("timed out setting up MCP OAuth")??;
+        let auth_url = Url::parse(session.get_authorization_url())
+            .map_err(|_| anyhow!("invalid OAuth authorization URL"))?;
+        let state = authorization_state(&auth_url)?;
+        Ok((
+            Self {
+                session,
+                state,
+                url,
+                store,
+                expires: Instant::now() + FLOW_TIMEOUT,
+            },
+            auth_url,
+        ))
+    }
+
+    async fn complete(self, query: &str) -> Result<()> {
+        ensure!(Instant::now() < self.expires, "MCP OAuth sign-in timed out");
+        ensure!(valid_callback(query, &self.state), "invalid OAuth callback");
         ensure!(
             !url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "error"),
             "OAuth sign-in was declined or failed at the provider"
         );
-        let _guard = store.acquire_refresh_guard().await?;
-        session
-            .handle_callback_url(&format!("{redirect}?{query}"))
-            .await
-            .map_err(|_| anyhow!("OAuth callback validation or token exchange failed"))?;
-        Ok::<_, anyhow::Error>(())
-    };
-    eprintln!(
-        "Open this URL in your browser:\n{auth_url}\n\nWaiting for callback at {redirect} (five minutes)…"
+        tokio::time::timeout(EXCHANGE_TIMEOUT, async {
+            let _guard = self.store.acquire_refresh_guard().await?;
+            self.session
+                .handle_callback_url(&format!("{}?{query}", self.session.redirect_uri))
+                .await
+                .map_err(|_| anyhow!("OAuth callback validation or token exchange failed"))?;
+            Ok(())
+        })
+        .await
+        .context("MCP OAuth token exchange timed out")?
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Logins(Mutex<BTreeMap<String, Pending>>);
+
+impl Logins {
+    pub async fn start(&self, server: &McpServer, request: Begin) -> Result<Url> {
+        let (login, url) = Pending::start(server, &request).await?;
+        let mut pending = self.lock();
+        pending.retain(|_, login| Instant::now() < login.expires);
+        ensure!(
+            pending.len() < 32 || pending.contains_key(&request.name),
+            "too many pending MCP sign-ins"
+        );
+        pending.insert(request.name, login);
+        Ok(url)
+    }
+
+    pub async fn complete(&self, server: &McpServer, request: Complete) -> Result<()> {
+        let url = configured(server)?;
+        let login = {
+            let mut pending = self.lock();
+            pending.retain(|_, login| Instant::now() < login.expires);
+            let login = pending
+                .get(&request.name)
+                .context("no pending MCP sign-in; start again with /mcp-login")?;
+            ensure!(
+                login.url == url,
+                "MCP server changed during sign-in; start again with /mcp-login"
+            );
+            ensure!(
+                valid_callback(&request.query, &login.state),
+                "invalid OAuth callback; check that you are using the latest sign-in link"
+            );
+            // Consume only a matching callback, once, before exchanging its code.
+            pending.remove(&request.name).expect("login just checked")
+        };
+        login.complete(&request.query).await
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Pending>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn redirect(port: u16) -> Result<String> {
+    ensure!(port != 0, "invalid MCP OAuth callback port");
+    Ok(format!("http://{}:{port}{CALLBACK}", Ipv4Addr::LOCALHOST))
+}
+
+fn authorization_state(url: &Url) -> Result<String> {
+    ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none(),
+        "invalid OAuth authorization URL"
     );
-    let result = tokio::select! {
-        result = tokio::time::timeout(FLOW_TIMEOUT, callback) => result.context("MCP OAuth sign-in timed out"),
-        result = &mut server => { result?; bail!("OAuth callback listener stopped"); },
-    };
-    let _ = stop.send(());
-    let _ = tokio::time::timeout(Duration::from_secs(1), &mut server).await;
-    result??;
+    let mut states = url.query_pairs().filter(|(k, _)| k == "state");
+    let (_, state) = states
+        .next()
+        .filter(|(_, s)| !s.is_empty())
+        .context("OAuth authorization URL has no state")?;
+    ensure!(
+        states.next().is_none(),
+        "OAuth authorization URL has multiple states"
+    );
+    Ok(state.into_owned())
+}
+
+/// The browser always calls back to the machine where the user ran hey.
+/// In remote mode the client relays the query via the authenticated hey API.
+pub(crate) struct Browser(TcpListener);
+
+impl Browser {
+    pub async fn bind(port: u16) -> Result<Self> {
+        Ok(Self(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .await
+                .context("bind MCP OAuth callback")?,
+        ))
+    }
+
+    pub fn port(&self) -> Result<u16> {
+        Ok(self.0.local_addr()?.port())
+    }
+
+    pub async fn receive(self, auth_url: Url, open_browser: bool) -> Result<String> {
+        let expected_state = authorization_state(&auth_url)?;
+        let authority = self.0.local_addr()?.to_string();
+        let (send, receive) = oneshot::channel::<String>();
+        let send = Arc::new(Mutex::new(Some(send)));
+        let expected_host = authority.clone();
+        let app = Router::new().route(
+            CALLBACK,
+            get(
+                move |headers: HeaderMap, RawQuery(query): RawQuery| async move {
+                    let response = if headers
+                        .get(header::HOST)
+                        .is_some_and(|host| host == expected_host.as_str())
+                        && let Some(query) = query.filter(|q| valid_callback(q, &expected_state))
+                    {
+                        match send
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                        {
+                            Some(send) => {
+                                let _ = send.send(query);
+                                (
+                                    StatusCode::OK,
+                                    "Callback received. Check hey for the sign-in result.",
+                                )
+                            }
+                            _ => (StatusCode::CONFLICT, "OAuth callback already received."),
+                        }
+                    } else {
+                        (StatusCode::BAD_REQUEST, "Invalid OAuth callback.")
+                    };
+                    (
+                        [
+                            (header::CACHE_CONTROL, "no-store"),
+                            (header::REFERRER_POLICY, "no-referrer"),
+                        ],
+                        response,
+                    )
+                },
+            ),
+        );
+        let (stop, stopped) = oneshot::channel();
+        let server = axum::serve(self.0, app).with_graceful_shutdown(async {
+            let _ = stopped.await;
+        });
+        let mut server = std::pin::pin!(server.into_future());
+        let callback = async {
+            let auth_url_for_browser = auth_url.to_string();
+            let opened = open_browser
+                && tokio::task::spawn_blocking(move || open::that_detached(auth_url_for_browser))
+                    .await
+                    .is_ok_and(|result| result.is_ok());
+            if opened {
+                eprintln!(
+                    "Finish signing in in your browser (five minutes). If it didn't open, visit:\n{auth_url}"
+                );
+            } else {
+                eprintln!(
+                    "Open this URL in a browser on the machine listening at {authority} (five minutes):\n{auth_url}"
+                );
+            }
+            receive.await.context("OAuth callback listener stopped")
+        };
+        let result = tokio::select! {
+            result = tokio::time::timeout(FLOW_TIMEOUT, callback) => result.context("MCP OAuth sign-in timed out"),
+            result = &mut server => { result?; bail!("OAuth callback listener stopped"); },
+        };
+        let _ = stop.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(1), &mut server).await;
+        result?
+    }
+}
+
+pub(crate) async fn login(config: &Config, name: &str, port: Option<u16>) -> Result<()> {
+    let server = find(config, name)?;
+    let browser = Browser::bind(port.unwrap_or(0)).await?;
+    let (login, url) = Pending::start(
+        server,
+        &Begin {
+            name: name.into(),
+            port: browser.port()?,
+        },
+    )
+    .await?;
+    // A fixed port may be forwarded over SSH; its browser need not be here.
+    login
+        .complete(&browser.receive(url, port.is_none()).await?)
+        .await?;
     eprintln!("Signed in to MCP server {name}.");
     Ok(())
 }
 
 pub(crate) async fn logout(config: &Config, name: &str) -> Result<()> {
-    let (_, url) = configured(config, name)?;
+    let url = configured(find(config, name)?)?;
     let store = Store::new(name, &url)?;
     let _guard = store.acquire_refresh_guard().await?;
     store.clear().await?;
@@ -247,6 +424,114 @@ fn valid_callback(query: &str, expected_state: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn browser_accepts_a_callback_only_for_its_loopback_listener_and_state() {
+        let browser = Browser::bind(0).await.unwrap();
+        let callback = redirect(browser.port().unwrap()).unwrap();
+        let authorization = Url::parse("https://example.com/authorize?state=here").unwrap();
+        let listener = tokio::spawn(browser.receive(authorization, false));
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let valid = format!("{callback}?code=example&state=here&iss=https%3A%2F%2Fexample.com");
+        let bad_host = http
+            .get(&valid)
+            .header(header::HOST, "example.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_host.status(), StatusCode::BAD_REQUEST);
+        let bad_state = http
+            .get(format!("{callback}?code=example&state=other"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_state.status(), StatusCode::BAD_REQUEST);
+        let response = http.get(valid).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(
+            listener.await.unwrap().unwrap(),
+            "code=example&state=here&iss=https%3A%2F%2Fexample.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_checks_server_and_state_before_consuming_a_pending_login() {
+        let server = |url: &str| McpServer {
+            transport: McpTransport::Http {
+                url: url.into(),
+                headers: BTreeMap::new(),
+                oauth: true,
+                oauth_scopes: Vec::new(),
+            },
+            tools: None,
+            deferred: false,
+        };
+        let target = "https://example.com/mcp";
+        let url = Url::parse(target).unwrap();
+        let logins = Logins::default();
+        let session = AuthorizationSession::for_scope_upgrade(
+            AuthorizationManager::new(url.clone()).await.unwrap(),
+            "https://example.com/authorize?state=here".into(),
+            &redirect(12345).unwrap(),
+        );
+        logins.lock().insert(
+            "docs".into(),
+            Pending {
+                session,
+                state: "here".into(),
+                store: Store::new("docs", &url).unwrap(),
+                url,
+                expires: Instant::now() + FLOW_TIMEOUT,
+            },
+        );
+        let callback = |state| Complete {
+            name: "docs".into(),
+            query: format!("error=access_denied&state={state}"),
+        };
+        let err = logins
+            .complete(&server("https://other.example.com/mcp"), callback("here"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("server changed"));
+        let err = logins
+            .complete(&server(target), callback("other"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid OAuth callback"));
+        let err = logins
+            .complete(&server(target), callback("here"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("declined"));
+        let err = logins
+            .complete(&server(target), callback("here"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no pending MCP sign-in"));
+    }
+
+    #[test]
+    fn browser_launch_requires_https_and_a_single_nonempty_state() {
+        for url in [
+            "file:///tmp/login?state=s",
+            "http://example.com/?state=s",
+            "https://example.com/?state=",
+            "https://example.com/?state=s&state=s",
+            "https://user@example.com/?state=s",
+        ] {
+            assert!(authorization_state(&Url::parse(url).unwrap()).is_err());
+        }
+        assert_eq!(
+            authorization_state(&Url::parse("https://example.com/?state=s").unwrap()).unwrap(),
+            "s"
+        );
+        assert!(redirect(0).is_err());
+    }
 
     #[test]
     fn accepts_only_unambiguous_callbacks_for_this_login() {

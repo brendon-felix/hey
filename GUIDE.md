@@ -814,14 +814,17 @@ oauth = true
 # oauth_scopes = ["docs:read"]
 ```
 
-Run `hey --mcp-login docs`, then open the URL it prints in your browser. By default, hey listens
-for the callback on an automatically chosen port on `127.0.0.1`. Login and logout always run on
-the machine where you invoke them, even if a hey remote is configured. If the agent runs on a
-host, run these commands on that host as the account running `hey --serve`.
+In the hey terminal, run `/mcp-login docs`. With `hey --remote fermi`, this signs in to the
+`docs` server configured on fermi, but opens your default browser here. If the browser does
+not open, copy the printed link into a browser on the same machine as your hey client. The
+browser returns to a temporary `127.0.0.1` listener on your machine; the hey client relays the
+callback over the authenticated HTTPS connection. The hey host saves the credentials and
+reconnects the MCP server for subsequent turns. No public callback or SSH tunnel is needed.
 
-To use a browser on your own machine while signing in on the host, forward a free port over SSH
-and use the same port for the callback. For example, run the first command on your machine, then
-run the second in the resulting SSH session:
+The standalone `hey --mcp-login docs` still signs in on the machine where you invoke it and
+opens that machine's browser by default. For a headless host or an older hey server, you can
+forward a fixed callback port over SSH and open the printed link manually. Run the first command
+on your machine, then run the second in the resulting SSH session as the hey host account:
 
 ```bash
 ssh -L 127.0.0.1:8765:127.0.0.1:8765 fermi

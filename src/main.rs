@@ -274,7 +274,7 @@ async fn run(args: Args) -> Result<ExitCode> {
     }
     let config = Config::load(args.config.as_deref())?;
     if let Some(name) = args.mcp_login.as_deref() {
-        mcp::oauth::login(&config, name, args.mcp_callback_port.unwrap_or(0)).await?;
+        mcp::oauth::login(&config, name, args.mcp_callback_port).await?;
         return Ok(ExitCode::SUCCESS);
     }
     if let Some(name) = args.mcp_logout.as_deref() {

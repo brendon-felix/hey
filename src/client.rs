@@ -335,6 +335,53 @@ impl Client {
         self.json(self.get("v1/agents")?).await
     }
 
+    pub async fn begin_mcp_login(&self, request: crate::mcp::oauth::Begin) -> Result<Url> {
+        anyhow::ensure!(
+            self.local || self.base.scheme() == "https",
+            "MCP sign-in to a remote hey host requires HTTPS"
+        );
+        let response = self
+            .send(
+                self.http
+                    .post(self.url("v1/mcp/login")?)
+                    .json(&request)
+                    .timeout(Duration::from_secs(40)),
+            )
+            .await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            bail!("this hey host does not support in-app MCP sign-in; update the host");
+        }
+        self.check(response)
+            .await?
+            .json()
+            .await
+            .context("hey host sent an unreadable sign-in link")
+    }
+
+    pub async fn complete_mcp_login(
+        &self,
+        request: crate::mcp::oauth::Complete,
+    ) -> Result<Option<String>> {
+        // Do not retry a single-use authorization code.
+        let request = self
+            .authenticated(
+                self.http
+                    .post(self.url("v1/mcp/login/complete")?)
+                    .json(&request)
+                    .timeout(Duration::from_secs(100)),
+            )
+            .await?;
+        let response = request
+            .send()
+            .await
+            .context("could not confirm MCP sign-in with the hey host")?;
+        self.check(response)
+            .await?
+            .json()
+            .await
+            .context("hey host sent an unreadable sign-in result")
+    }
+
     pub async fn prompts(&self) -> Result<Vec<crate::mcp::Prompt>> {
         self.json(self.get("v1/prompts")?).await
     }

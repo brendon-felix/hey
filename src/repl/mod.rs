@@ -1171,6 +1171,25 @@ impl Session {
             Command::Think(level) => self.set_thinking(level)?,
             Command::Theme(theme) => self.switch_theme(theme, editor)?,
             Command::Tools => self.list_tools().await?,
+            Command::McpLogin(name) => {
+                let name = name
+                    .context("usage: /mcp-login SERVER (use the name from [mcp_servers.SERVER])")?;
+                let result = tokio::select! {
+                    result = self.backend.mcp_login(name.clone()) => result?,
+                    signal = tokio::signal::ctrl_c() => {
+                        signal?;
+                        render::notice("MCP sign-in cancelled");
+                        return Ok(());
+                    }
+                };
+                self.indexed = None;
+                render::notice(&format!("Signed in to MCP server {name}."));
+                if let Some(error) = result {
+                    render::notice(&format!(
+                        "Could not reconnect to MCP server {name}: {error}"
+                    ));
+                }
+            }
             Command::Skills => self.list_skills().await?,
             Command::Agents => self.list_agents().await?,
             Command::Memories => browser::memories::browse(&self.backend).await?,

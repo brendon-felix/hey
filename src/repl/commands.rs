@@ -32,6 +32,7 @@ pub enum Command {
     Think(Option<String>),
     Theme(Option<String>),
     Tools,
+    McpLogin(Option<String>),
     Skills,
     Agents,
     Memories,
@@ -65,6 +66,7 @@ pub enum Arg {
     Focus,
     Condition,
     Path,
+    McpServer,
 }
 
 impl Arg {
@@ -79,6 +81,7 @@ impl Arg {
             Arg::Focus => "focus",
             Arg::Condition => "condition",
             Arg::Path => "path",
+            Arg::McpServer => "server",
         }
     }
 }
@@ -228,6 +231,13 @@ pub const COMMANDS: &[Spec] = &[
         build: Command::Theme,
     },
     Spec {
+        name: "mcp-login",
+        aliases: &[],
+        arg: Some(Arg::McpServer),
+        about: "Sign in to an OAuth MCP server on the active hey host",
+        build: Command::McpLogin,
+    },
+    Spec {
         name: "tools",
         aliases: &[],
         arg: None,
@@ -368,6 +378,10 @@ mod tests {
         );
         assert_eq!(parse("/new"), Input::Command(Command::New), "commands win");
         assert_eq!(parse("/init"), Input::Command(Command::Init));
+        assert_eq!(
+            parse("/mcp-login workos"),
+            Input::Command(Command::McpLogin(Some("workos".into())))
+        );
         assert_eq!(parse("/undo"), Input::Command(Command::Undo));
         assert_eq!(parse("/plan"), Input::Command(Command::Plan));
         assert_eq!(

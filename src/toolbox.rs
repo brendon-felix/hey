@@ -100,6 +100,8 @@ struct Mcp {
     push_configured: bool,
     /// Every server's name, in order.
     names: Vec<String>,
+    /// A reconnect must not be overwritten by an older connection attempt.
+    connecting: BTreeMap<String, tokio::sync::Mutex<()>>,
     outcomes: Mutex<BTreeMap<String, Result<mcp::Connected, String>>>,
     state: RwLock<Arc<Connected>>,
     /// How many servers have yet to connect or fail.
@@ -136,6 +138,23 @@ impl Mcp {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    async fn connect(&self, name: &str, server: &config::McpServer) -> Result<()> {
+        let _attempt = self.connecting[name].lock().await;
+        let outcome = if name == deferred::BUILTIN {
+            Err(anyhow::anyhow!(
+                "`{name}` is reserved for hey's built-in tools"
+            ))
+        } else {
+            mcp::connect_one(name, server).await
+        };
+        let result = outcome
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| anyhow::anyhow!("{error:#}"));
+        self.done(name, outcome);
+        result
     }
 
     /// Takes in how connecting to `name` went, then offers what has
@@ -292,6 +311,10 @@ impl Toolbox {
             tools: config.tools.clone(),
             push_configured: push.is_some(),
             pending: watch::channel(names.len()).0,
+            connecting: names
+                .iter()
+                .map(|name| (name.clone(), tokio::sync::Mutex::new(())))
+                .collect(),
             names,
             outcomes: Mutex::default(),
             state: RwLock::default(),
@@ -306,17 +329,14 @@ impl Toolbox {
             }
             let (mcp, name, server) = (mcp.clone(), name.clone(), server.clone());
             tokio::spawn(async move {
-                let outcome = if name == deferred::BUILTIN {
-                    Err(anyhow::anyhow!(
-                        "`{name}` is reserved for hey's built-in tools"
-                    ))
-                } else {
-                    mcp::connect_one(&name, &server).await
-                };
-                mcp.done(&name, outcome);
+                let _ = mcp.connect(&name, &server).await;
             });
         }
         Ok(Self { web, mcp, push })
+    }
+
+    pub async fn reconnect_mcp(&self, name: &str, server: &config::McpServer) -> Result<()> {
+        self.mcp.connect(name, server).await
     }
 
     /// Waits until every MCP server has connected or failed, but for at

@@ -680,7 +680,9 @@ impl Choices {
                     .map(|info| host::agent_suggestion(info, span))
                     .collect();
             }
-            Some(Arg::Focus | Arg::Condition | Arg::Path) | None => return Vec::new(),
+            Some(Arg::Focus | Arg::Condition | Arg::Path | Arg::McpServer) | None => {
+                return Vec::new();
+            }
         };
         values
             .iter()

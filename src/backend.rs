@@ -57,6 +57,25 @@ impl Backend {
         matches!(self, Backend::Connected(..))
     }
 
+    pub async fn mcp_login(&self, name: String) -> Result<Option<String>> {
+        use crate::mcp::oauth::{Begin, Browser, Complete};
+        let browser = Browser::bind(0).await?;
+        let request = Begin {
+            name: name.clone(),
+            port: browser.port()?,
+        };
+        let url = match self {
+            Self::Local(host) => host.begin_mcp_login(request).await?,
+            Self::Connected(client, _) => client.begin_mcp_login(request).await?,
+        };
+        let query = browser.receive(url, true).await?;
+        let request = Complete { name, query };
+        match self {
+            Self::Local(host) => host.complete_mcp_login(request).await,
+            Self::Connected(client, _) => client.complete_mcp_login(request).await,
+        }
+    }
+
     pub async fn defaults(&self) -> Result<Defaults> {
         match self {
             Backend::Local(host) => Ok(host.defaults()),

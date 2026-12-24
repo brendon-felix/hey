@@ -98,6 +98,7 @@ pub struct Host {
     /// What the config file gave, read again once it changes, so a new
     /// answer, in a new conversation or an old one, goes by the latest.
     conf: RwLock<Arc<Conf>>,
+    mcp_logins: crate::mcp::oauth::Logins,
     /// The config file, and when it was last read.
     config_file: Option<PathBuf>,
     config_read: Mutex<Option<SystemTime>>,
@@ -236,6 +237,7 @@ impl Host {
             machine: Machine::here(config.file.as_deref()),
             name: machine_name(),
             conf: RwLock::new(Arc::new(conf)),
+            mcp_logins: Default::default(),
             config_read: Mutex::new(config_stamp(config.file.as_deref())),
             config_file: config.file.clone(),
             memory_history: Arc::new(memory::Index::new(sessions.clone())),
@@ -360,6 +362,38 @@ impl Host {
                 ));
             }
         }
+    }
+
+    pub async fn begin_mcp_login(&self, request: crate::mcp::oauth::Begin) -> Result<url::Url> {
+        self.reload();
+        let conf = self.conf();
+        let server = conf
+            .mcp_servers
+            .get(&request.name)
+            .context("no MCP server by that name on the active hey host")?;
+        self.mcp_logins.start(server, request).await
+    }
+
+    pub async fn complete_mcp_login(
+        &self,
+        request: crate::mcp::oauth::Complete,
+    ) -> Result<Option<String>> {
+        self.reload();
+        let conf = self.conf();
+        let name = request.name.clone();
+        let server = conf
+            .mcp_servers
+            .get(&name)
+            .context("no MCP server by that name on the active hey host")?;
+        self.mcp_logins.complete(server, request).await?;
+        // The credentials are already saved; a connection failure is separate
+        // from the sign-in result.
+        Ok(conf
+            .toolbox
+            .reconnect_mcp(&name, server)
+            .await
+            .err()
+            .map(|error| error.to_string()))
     }
 
     pub fn defaults(&self) -> Defaults {

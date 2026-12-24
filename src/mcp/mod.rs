@@ -335,7 +335,7 @@ fn initialize_error(error: ClientInitializeError) -> anyhow::Error {
 fn explain_sign_in(name: &str, error: anyhow::Error) -> anyhow::Error {
     if error.chain().any(|cause| cause.is::<AuthRequiredError>()) {
         anyhow::anyhow!(
-            "MCP server requires authorization; enable `oauth = true` and run `hey --mcp-login {name}`, \
+            "MCP server requires authorization; enable `oauth = true` and run `/mcp-login {name}` in hey, \
              or check the configured Authorization header"
         )
     } else {

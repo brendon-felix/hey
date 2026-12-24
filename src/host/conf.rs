@@ -31,6 +31,7 @@ pub(super) struct Conf {
     /// What the toolbox was made from, to keep its MCP connections while
     /// that is unchanged.
     toolbox_key: String,
+    pub mcp_servers: std::collections::BTreeMap<String, config::McpServer>,
     pub providers: Providers,
     pub shared: PathBuf,
     pub memory: Option<Arc<Memory>>,
@@ -111,6 +112,7 @@ impl Conf {
             result_bytes: config.tools.result_bytes,
             toolbox,
             toolbox_key,
+            mcp_servers: config.mcp_servers.clone(),
             providers: config.providers.clone(),
             shared: config.shared.dir()?,
             memory: Memory::open(&config.memory, &config.providers)?.map(Arc::new),

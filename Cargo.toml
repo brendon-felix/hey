@@ -37,6 +37,7 @@ jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_r
 keyring = "4"
 mime = "0.3"
 nu-ansi-term = "0.50"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 reedline = "0.53"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "charset", "form", "gzip", "http2", "json", "query", "rustls", "stream"] }

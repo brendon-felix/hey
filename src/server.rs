@@ -169,6 +169,8 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/skills", get(skills))
         .route("/v1/agents", get(agents))
         .route("/v1/prompts", get(prompts))
+        .route("/v1/mcp/login", post(begin_mcp_login))
+        .route("/v1/mcp/login/complete", post(complete_mcp_login))
         .route("/v1/threads/{id}", get(open).delete(delete))
         .route("/v1/threads/{id}/run", post(start).delete(stop))
         .route("/v1/threads/{id}/runs/{run}", get(follow))
@@ -305,6 +307,32 @@ impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}"))
     }
+}
+
+async fn begin_mcp_login(
+    State(host): State<Arc<Host>>,
+    Json(request): Json<crate::mcp::oauth::Begin>,
+) -> impl IntoResponse {
+    let reply = host
+        .begin_mcp_login(request)
+        .await
+        .map(Json)
+        .map_err(mcp_login_error);
+    ([(header::CACHE_CONTROL, "no-store")], reply)
+}
+
+async fn complete_mcp_login(
+    State(host): State<Arc<Host>>,
+    Json(request): Json<crate::mcp::oauth::Complete>,
+) -> Reply<Json<Option<String>>> {
+    host.complete_mcp_login(request)
+        .await
+        .map(Json)
+        .map_err(mcp_login_error)
+}
+
+fn mcp_login_error(error: anyhow::Error) -> Failure {
+    Failure(StatusCode::BAD_REQUEST, format!("{error:#}"))
 }
 
 async fn defaults(State(host): State<Arc<Host>>) -> impl IntoResponse {
