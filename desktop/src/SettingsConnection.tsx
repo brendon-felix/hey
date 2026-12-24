@@ -1,5 +1,4 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Globe, KeyRound, Terminal } from 'lucide-react';
 import { copy } from './Views';
 import './SettingsConnection.css';
 
@@ -8,9 +7,9 @@ export type ConnectionCommand = 'connect' | 'connect_workos' | 'import_cli';
 
 type SignInMethod = 'cli' | 'workos' | 'token';
 const methods = [
-  { id: 'cli', name: 'CLI import', description: 'Reuse a remote already set up in the hey CLI.', icon: Terminal },
-  { id: 'workos', name: 'WorkOS', description: 'Sign in through your browser.', icon: Globe },
-  { id: 'token', name: 'Server token', description: 'Enter a token from your host administrator.', icon: KeyRound },
+  { id: 'cli', name: 'Use a hey CLI remote' },
+  { id: 'workos', name: 'Browser sign-in (WorkOS)' },
+  { id: 'token', name: 'Server token' },
 ] as const;
 
 export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, online, connect, forget, working, error, feedback, prompt, openVerification, cancelSignIn, onDirty }: {
@@ -22,12 +21,15 @@ export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, onlin
   const fieldId = useId();
   const [originalUrl] = useState(initialUrl);
   const [url, setUrl] = useState(originalUrl);
+  const [changing, setChanging] = useState(false);
   const [method, setMethod] = useState<SignInMethod | null>(null);
   const [token, setToken] = useState('');
   const [copyFeedback, setCopyFeedback] = useState('');
   const [id, setId] = useState('');
   const [secret, setSecret] = useState('');
   const [forgetting, setForgetting] = useState(false);
+  const firstMethod = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (changing) firstMethod.current?.focus(); }, [changing]);
   const verify = useRef<HTMLButtonElement>(null);
   const forgetButton = useRef<HTMLButtonElement>(null);
   const proxyId = useRef<HTMLInputElement>(null);
@@ -51,14 +53,15 @@ export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, onlin
   const errorMessage = error && <div ref={failed} tabIndex={-1} className="error" role="alert">{error}</div>;
 
   return <div className="connection-settings">
-    <section className="settings-card connection-settings-current" aria-labelledby={`${fieldId}-current`}>
-      <h4 id={`${fieldId}-current`}>Current connection</h4>
+    <section className="settings-card connection-settings-current" aria-label="Current connection">
       <div className="connection-settings-state" aria-live="polite">
         <strong><i className={connectedUrl ? online ? 'online' : 'reconnecting' : ''} aria-hidden="true" />{connectionState}</strong>
         {connectedUrl && <span>{connectedUrl}</span>}
       </div>
+      {connectedUrl && <button className="pill" type="button" aria-expanded={changing}
+        aria-controls={`${fieldId}-setup`} disabled={working} onClick={() => setChanging(!changing)}>{changing ? 'Hide sign-in options' : 'Change connection'}</button>}
     </section>
-    <form className="form settings-card connection-settings-setup" aria-labelledby={`${fieldId}-setup`} onSubmit={event => {
+    <div id={`${fieldId}-setup`} hidden={!!connectedUrl && !changing}><form className="form settings-card connection-settings-setup" aria-labelledby={`${fieldId}-methods`} onSubmit={event => {
       event.preventDefault();
       if (working || prompt || !method || (method === 'token' && !token)) return;
       setForgetting(false);
@@ -73,16 +76,13 @@ export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, onlin
       if (method === 'token') connect('connect', { url, token, headers });
       else connect('connect_workos', { url, headers });
     }}>
-      <h4 id={`${fieldId}-setup`}>{connectedUrl ? 'Change connection' : 'Set up a connection'}</h4>
       <fieldset className="connection-settings-methods" disabled={working || !!prompt}>
-        <legend>Sign-in method</legend>
+        <legend id={`${fieldId}-methods`}>Sign-in method</legend>
         <div className="connection-settings-options">
-          {methods.map(({ id, name, description, icon: Icon }) => <label key={id} className="connection-settings-option">
-            <input type="radio" name={`${fieldId}-method`} value={id} checked={method === id}
-              aria-labelledby={`${fieldId}-${id}-name`} aria-describedby={`${fieldId}-${id}-help`} onChange={() => setMethod(id)} />
-            <Icon size={16} aria-hidden="true" />
-            <span className="connection-settings-option-name" id={`${fieldId}-${id}-name`}>{name}</span>
-            <span className="connection-settings-option-help" id={`${fieldId}-${id}-help`}>{description}</span>
+          {methods.map(({ id, name }) => <label key={id} className="connection-settings-option">
+            <input ref={id === 'cli' ? firstMethod : undefined} type="radio" name={`${fieldId}-method`} value={id} checked={method === id}
+              onChange={() => setMethod(id)} />
+            {name}
           </label>)}
         </div>
       </fieldset>
@@ -92,7 +92,7 @@ export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, onlin
         <details className="connection-settings-proxy">
           <summary><span>Cloudflare Access service token</span> <small>Optional</small></summary>
           <div className="connection-settings-proxy-body">
-            <p className="muted">Fill this in only if Cloudflare Access protects your Hey server and your administrator gave you a service token. These credentials don’t replace your WorkOS sign-in or server token.</p>
+            <p className="muted">Only needed if your server uses Cloudflare Access.</p>
             <div className="connection-settings-proxy-fields">
               <label>Client ID<input ref={proxyId} disabled={working || !!prompt} value={id} autoComplete="off" onChange={event => setId(event.target.value)} /></label>
               <label>Client secret<input type="password" disabled={working || !!prompt} value={secret} autoComplete="off" onChange={event => setSecret(event.target.value)} /></label>
@@ -123,10 +123,10 @@ export function SettingsConnection({ initialUrl, defaultUrl, connectedUrl, onlin
         </div>}
         {working && !forgetting && <p role="status">Working on your connection…</p>}
       </>}
-    </form>
+    </form></div>
     <section className="form settings-card connection-settings-saved" aria-labelledby={`${fieldId}-saved`}>
       <h4 id={`${fieldId}-saved`}>Saved connection</h4>
-      <p className="muted">Hey stores successful sign-ins in your system credential store. You can remove those details without disconnecting this window. The change takes effect the next time you open Hey.</p>
+      <p className="muted">{connectedUrl ? 'This window stays connected. Hey won’t use these credentials next time.' : 'Hey won’t use these credentials next time.'}</p>
       <div className="settings-actions"><button ref={forgetButton} className="pill" type="button" disabled={working || !!prompt} onClick={() => {
         setForgetting(true); forget();
       }}>Forget saved connection</button></div>

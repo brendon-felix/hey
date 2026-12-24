@@ -325,7 +325,10 @@ test('imports a connection explicitly, restores it before the CLI, and can forge
   expect((await requests())[1].body).toEqual({});
   const openSettings = () => page.getByRole('button', { name: 'test.example', exact: true }).click();
   await openSettings();
-  await page.getByRole('radio', { name: 'CLI import' }).check();
+  await expect(page.getByRole('group', { name: 'Sign-in method' })).toBeHidden();
+  await page.getByRole('button', { name: 'Change connection', exact: true }).click();
+  await expect(page.getByRole('radio', { name: 'Use a hey CLI remote' })).toBeFocused();
+  await page.getByRole('radio', { name: 'Use a hey CLI remote' }).check();
   await page.getByRole('button', { name: 'Use my hey CLI remote' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect((await requests()).at(-1).path).toBe('import_cli');
@@ -344,7 +347,8 @@ test('opts in to WorkOS, opens the device link, cancels and retries with Cloudfl
   const requests = () => page.evaluate(() => (window as any).heyTestRequests.filter((r: any) => r.method === 'IPC'));
   await page.getByRole('button', { name: 'test.example', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('radio', { name: 'WorkOS' }).check();
+  await dialog.getByRole('button', { name: 'Change connection', exact: true }).click();
+  await dialog.getByRole('radio', { name: 'Browser sign-in (WorkOS)' }).check();
   await expect(dialog.locator('input[placeholder="Bearer token"]')).toHaveCount(0);
   await expect(dialog.getByLabel('WorkOS client ID', { exact: true })).toHaveCount(0);
   await dialog.getByText('Cloudflare Access service token').click();
@@ -711,6 +715,7 @@ test('native quit protects an attachment-only draft', async ({ page }) => {
 test('native quit only warns about changed connection fields', async ({ page }) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Connection settings' }).click();
+  await page.getByRole('button', { name: 'Change connection', exact: true }).click();
   await page.getByRole('radio', { name: 'Server token' }).check();
   const token = page.locator('input[placeholder="Bearer token"]');
   await token.fill('unsaved-token');

@@ -1,3 +1,4 @@
+.dialog:has(.manager) { background:var(--rail-solid); }
 .manager, .manager-browse, .manager-action { min-width: 0; overflow-wrap: anywhere; }
 .manager-browse, .manager-action { display: grid; gap: 12px; }
 .manager p, .manager h3, .manager dl, .manager dd { margin: 0; }

@@ -53,7 +53,7 @@
   background: var(--rail-solid);
 }
 .settings-card h4 { margin: 0; font-size: 1rem; }
-.settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.settings-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; }
 .settings-row > div { flex: 1 1 175px; min-width: 0; }
 .settings-card label, .settings-model-picker label { color: var(--ink); font-weight: 600; }
 .settings-card :is(input, select, textarea), .settings-model-picker input { max-width: 100%; min-width: 0; font-weight: 400; }
@@ -88,7 +88,7 @@
 .settings-model-picker .picker :is(span, small) { overflow-wrap: anywhere; white-space: normal; }
 .settings-model-picker [aria-disabled=true] { opacity: .65; }
 .settings-pane #settings-model-choices:not([hidden]) { margin-block: 4px; }
-@media (max-width: 720px) {
+@media (max-width: 560px) {
   .dialog:has(> .dialog-body > .settings-layout) { width: calc(100% - 24px); height: calc(100% - 36px); max-height: calc(100% - 36px); }
   .settings-layout { display: block; overflow: auto; scrollbar-width: thin; }
   .settings-nav, .settings-pane { overflow: visible; }

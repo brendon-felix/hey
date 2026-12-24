@@ -17,14 +17,6 @@ const groups = [
   ] },
 ] as const;
 
-const descriptions: Record<SettingsSection, string> = {
-  appearance: 'Choose how Hey looks on this device.',
-  notifications: 'Manage desktop alerts on this device.',
-  keyboard: 'Configure editing and look up shortcuts for this device.',
-  connection: 'Choose which Hey host this window uses and how you sign in.',
-  models: 'Choose what this window sends on future requests. These choices do not change the host’s configuration.',
-};
-
 export function SettingsLayout({ section, navigate, connecting, connectionForm, children }: {
   section: SettingsSection; navigate: (section: SettingsSection) => void; connecting: boolean;
   connectionForm: ReactNode; children: ReactNode;
@@ -51,9 +43,8 @@ export function SettingsLayout({ section, navigate, connecting, connectionForm, 
     </nav>
     <section ref={pane} className="settings-pane" id="settings-pane" aria-labelledby="settings-heading">
       <header className="settings-heading">
-        <p className="settings-scope">{group?.label}</p>
         <h3 ref={heading} id="settings-heading" tabIndex={-1} data-dialog-autofocus>{label}</h3>
-        <p>{descriptions[section]}</p>
+        {section === 'models' && <p>Applies to new requests from this window.</p>}
       </header>
       {/* Preserve unfinished sign-in fields while browsing other settings. */}
       <div hidden={section !== 'connection'}>{connectionForm}</div>
@@ -65,26 +56,26 @@ export function SettingsLayout({ section, navigate, connecting, connectionForm, 
 export function AppearanceSettings({ mode, onChange }: { mode: AppearanceMode; onChange: (mode: AppearanceMode) => void }) {
   return <div className="form settings-card">
     <div className="settings-row">
-      <div><label htmlFor="settings-appearance">Appearance</label><p id="settings-appearance-help">Follow system updates Hey when your system appearance changes.</p></div>
-      <select id="settings-appearance" aria-describedby="settings-appearance-help" value={mode} onChange={event => onChange(event.target.value as AppearanceMode)}>
+      <label htmlFor="settings-appearance">Theme</label>
+      <select id="settings-appearance" value={mode} onChange={event => onChange(event.target.value as AppearanceMode)}>
         <option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option>
       </select>
     </div>
   </div>;
 }
 
-function SettingsSwitch({ id, label, help, checked, onChange }: { id: string; label: string; help: string; checked: boolean; onChange: (value: boolean) => void }) {
+function SettingsSwitch({ id, label, help, checked, onChange }: { id: string; label: string; help?: string; checked: boolean; onChange: (value: boolean) => void }) {
   return <div className="form settings-card">
     <div className="settings-row">
-      <div><label htmlFor={id}>{label}</label><p id={`${id}-help`}>{help}</p></div>
-      <button id={id} type="button" className="settings-switch" role="switch" aria-checked={checked} aria-describedby={`${id}-help`} onClick={() => onChange(!checked)}><span aria-hidden="true" /></button>
+      <div><label htmlFor={id}>{label}</label>{help && <p id={`${id}-help`}>{help}</p>}</div>
+      <button id={id} type="button" className="settings-switch" role="switch" aria-checked={checked} aria-describedby={help ? `${id}-help` : undefined} onClick={() => onChange(!checked)}><span aria-hidden="true" /></button>
     </div>
   </div>;
 }
 
 export function NotificationSettings({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
   return <SettingsSwitch id="settings-notifications" label="Desktop notifications" checked={enabled} onChange={onChange}
-    help="Get alerts when a conversation needs your attention or a run ends, while Hey is open, connected, and not focused." />;
+    help="Alerts for completed runs or requests for input while Hey is in the background." />;
 }
 
 export function KeyboardSettings({ isMac, vimEnabled, onChange }: { isMac: boolean; vimEnabled: boolean; onChange: (enabled: boolean) => void }) {
@@ -116,8 +107,7 @@ export function KeyboardSettings({ isMac, vimEnabled, onChange }: { isMac: boole
     <dl className="shortcut-guide">{keys.map(([key, description]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{description}</dd></div>)}</dl>
   </div>;
   return <>
-    <SettingsSwitch id="settings-vim" label="Vim editing and navigation" checked={vimEnabled} onChange={onChange}
-      help="Use Vim modes in the editor and Vim keys to move around Hey." />
+    <SettingsSwitch id="settings-vim" label="Vim editing and navigation" checked={vimEnabled} onChange={onChange} />
     {list('Window and navigation', windowKeys)}
     {list('Composer', composerKeys)}
     {vimEnabled && list('Vim', vimKeys)}

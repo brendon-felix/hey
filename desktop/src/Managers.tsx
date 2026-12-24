@@ -272,12 +272,10 @@ function ProjectsView({ projectFilter, onFilterChange, onProjectsLoaded, onProje
     </ActionPane>}
     <div hidden={confirm !== undefined}>
       <div className="manager-browse">
-        <p className="manager-description">Choose a project to filter your conversations.</p>
         <div className="manager-toolbar">
           <input ref={search} data-dialog-autofocus type="search" value={query} onChange={event => setQuery(event.target.value)}
             aria-label="Search projects" placeholder="Search by project, machine, or path…" />
-          <button type="button" className="pill" disabled={list.loading} onClick={() => { search.current?.focus(); clearFeedback(); void reload(); }}>Refresh</button>
-          <button type="button" className="pill" aria-current={!projectFilter ? 'true' : undefined} onClick={() => onFilterChange('')}>All projects</button>
+          {projectFilter && <button type="button" className="pill" onClick={() => onFilterChange('')}>Clear filter</button>}
         </div>
         {notice && <p className="manager-notice" role="status">{notice}</p>}
         <ListStatus loading={list.loading} error={list.error} label="projects" reload={() => { search.current?.focus(); void reload(); }} />

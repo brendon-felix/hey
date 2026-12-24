@@ -62,7 +62,7 @@ export function ModelSettings({ connection, model, models, onSelect, onKeyDown, 
       <h4>Model</h4>
       <p className="settings-wrap" aria-live="polite">{model || 'Host default'}</p>
       {connection ? <>
-        <p className="muted settings-wrap">Host default: {connection.defaults.model || 'Not specified'}</p>
+        {model !== connection.defaults.model && <p className="muted settings-wrap">Host default: {connection.defaults.model || 'Not specified'}</p>}
         <div className="settings-actions">
           <button type="button" className="pill" ref={choose} aria-expanded={choosing} aria-controls="settings-model-choices" onClick={() => setChoosing(!choosing)}>{choosing ? 'Hide model choices' : 'Choose model'}</button>
           {model !== connection.defaults.model && <button type="button" className="pill" onClick={() => { onSelect(connection.defaults.model); choose.current?.focus(); }}>Use host default model</button>}
