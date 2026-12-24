@@ -959,6 +959,26 @@ test('Vim mode badges share existing controls without a permanent editor panel',
   await expect(goalBadge).toHaveText('Insert');
 });
 
+test('Vim starts in Insert mode when returning to a new conversation', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
+  await expect(editor).toBeFocused();
+  await expect(badge).toHaveText('Insert');
+  await page.keyboard.type('Keep this draft');
+  await page.keyboard.press('Escape');
+  await expect(badge).toHaveText('Normal');
+
+  await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+  await expect(badge).toHaveText('Normal');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(badge).toHaveText('Insert');
+  await expect(editor).toHaveText('Keep this draft');
+
+  await page.getByRole('button', { name: 'New conversation' }).click();
+  await expect(editor).toBeFocused();
+  await expect(badge).toHaveText('Insert');
+});
+
 test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields to the Normal cursor', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   const cursorLayer = page.locator('.composer .cm-cursorLayer:not(.cm-vimCursorLayer)');

@@ -19,6 +19,7 @@ interface Props {
   onPickerKey?: (event: KeyboardEvent) => boolean;
   picker?: { id: string; selectedId?: string };
   autoFocus?: boolean;
+  startInInsertMode?: boolean;
 }
 
 export function VimEditor(props: Props) {
@@ -93,6 +94,7 @@ export function VimEditor(props: Props) {
       latest.current.onModeChange?.(cm?.state.vim?.mode || 'normal');
       report(editor);
     };
+    if (latest.current.startInInsertMode && cm) Vim.handleKey(cm, 'A', 'user');
     cm?.on('vim-mode-change', modeChanged);
     modeChanged();
     if (latest.current.autoFocus) editor.focus();
