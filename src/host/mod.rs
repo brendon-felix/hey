@@ -2066,7 +2066,7 @@ impl Host {
             |(messages, last_message_at)| (messages.len(), last_message_at),
         );
         let answered = matches!(ending, Ending::Answered) && !discarded;
-        self.finish_outbox_run(id, run);
+        self.finish_outbox_run(id, run, discarded);
         if !answered
             && !self.closing.load(Ordering::Acquire)
             && let Err(error) = self.pause_pending_follow_ups(id)
@@ -2190,10 +2190,10 @@ impl Host {
             )
             .await;
         if let Message::User { content } = &mut message {
-            if let Some((_, receipt)) = run.outbox_claim()
+            if let Some(entry) = run.outbox_claim()
                 && let Some(UserContent::Text(text)) = content.first_mut()
             {
-                *text = outbox::receipt_text(std::mem::take(&mut text.text), Some(receipt));
+                *text = outbox::receipt_text(std::mem::take(&mut text.text), Some(entry));
             }
             content.extend(added.into_iter().map(UserContent::text));
         }

@@ -547,7 +547,7 @@ private fun Composer(thread: String, state: HeyState, model: HeyModel, modifier:
     val sending = state.sending == thread
     val problem = state.sendProblems[thread]
     val outbox = state.outboxes[thread] ?: Outbox()
-    val shared = state.sharedOutbox.takeUnless { newChat }
+    val shared = state.waitingOutbox.takeUnless { newChat }
     val sharedItems = shared?.items.orEmpty()
     val queuePaused = outbox.paused || shared?.paused == true
     val queueReady = state.legacyQueue || shared != null

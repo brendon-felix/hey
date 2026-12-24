@@ -71,6 +71,8 @@ internal data class Transcript(
     val ending: String? = null,
     val planning: Boolean = false,
     val historyKeys: List<String> = emptyList(),
+    /** The outbox items this conversation shows. */
+    val queued: Set<String> = emptySet(),
 ) {
     companion object {
         fun snapshot(line: JsonObject): Transcript {
@@ -139,6 +141,7 @@ internal data class Transcript(
                     text.isWakePrompt() || text.isPlanReminder() || isAttachmentContext(text)
                 }.orEmpty()) },
                 planning = line.flag("plan"), historyKeys = keys,
+                queued = saved.queuedItems() + setOfNotNull(line["running"].obj()?.text("queued")),
             )
         }
     }
@@ -173,7 +176,8 @@ internal data class Transcript(
                 val pending = parts.filterIsInstance<ReplySection.Call>().lastOrNull { it.result == null }
                 copy(live = next.copy(parts = parts, status = pending?.let { "Running ${it.name}" } ?: "Waiting for model"))
             }
-            "steered" -> copy(live = next.copy(parts = run.parts + ReplySection.User(line.text("prompt").orEmpty())))
+            "steered" -> copy(live = next.copy(parts = run.parts + ReplySection.User(line.text("prompt").orEmpty())),
+                queued = queued + setOfNotNull(line.text("queued")))
             "notice" -> copy(live = next.copy(parts = run.parts + ReplySection.Notice(line.text("text").orEmpty())))
             "compacted" -> copy(live = next.copy(parts = run.parts.closeText() +
                 ReplySection.Compaction(line.text("summary").orEmpty())))
@@ -202,6 +206,11 @@ internal data class Transcript(
         }
     }
 }
+
+private fun JsonArray.queuedItems(): Set<String> = mapNotNull { it.obj() }.filter { it.text("role") == "user" }
+    .flatMap { it["content"].array() }.mapNotNull { it.obj() }
+    .flatMap { block -> if (block.text("type") == "toolresult") block["content"].array().mapNotNull { it.obj() } else listOf(block) }
+    .mapNotNull { it["native"].obj()?.get("item").obj()?.text("hey_outbox_id") }.toSet()
 
 internal data class Run(
     val prompt: String,

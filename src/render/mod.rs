@@ -400,9 +400,9 @@ pub fn conversation(messages: &[Message], style: &Style) {
                 UserContent::ToolResult(result) => {
                     let (result, steered) = steer::split(result.clone());
                     stream.result(&result);
-                    for prompt in steered {
+                    for sent in steered {
                         stream.settle();
-                        user_message(&prompt);
+                        user_message(&sent.prompt);
                     }
                 }
                 _ => {}

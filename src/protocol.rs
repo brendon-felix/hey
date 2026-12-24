@@ -81,6 +81,9 @@ pub enum Event {
     /// The model was handed a message the user sent while it answered.
     Steered {
         prompt: String,
+        /// The outbox item it was, so a client stops showing it as queued.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<String>,
     },
     /// The run waits until a client decides `ask`.
     Approval {
@@ -658,6 +661,9 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Running {
     pub prompt: String,
+    /// The outbox item `prompt` was, if it was queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<String>,
 }
 
 /// A subagent a thread's runs started, as the host kept it since it started.
@@ -801,6 +807,7 @@ mod tests {
             history(),
             Some(Running {
                 prompt: "Terminal prompt".into(),
+                queued: None,
             }),
         );
         let events = [

@@ -226,7 +226,7 @@ async fn follow_to_end(
             }
         };
         match step {
-            Step::Drawn | Step::Steered(_) => {}
+            Step::Drawn | Step::Steered { .. } => {}
             Step::Ask { id, ask } => follow.approve(backend, thread, id, &ask).await,
             Step::Ended(outcome) => break outcome,
         }
@@ -276,7 +276,10 @@ pub enum Step {
         ask: Ask,
     },
     /// The model was handed a message the user sent meanwhile, now shown.
-    Steered(String),
+    Steered {
+        prompt: String,
+        queued: Option<String>,
+    },
     Ended(Outcome),
 }
 
@@ -478,10 +481,10 @@ impl Follow {
                 notify::notify(&waiting(&ask));
                 return Step::Ask { id, ask };
             }
-            Event::Steered { prompt } => {
+            Event::Steered { prompt, queued } => {
                 stream.settle();
                 render::user_message(&prompt);
-                return Step::Steered(prompt);
+                return Step::Steered { prompt, queued };
             }
             Event::ClientCall { id, call } => {
                 let lent = self
@@ -530,6 +533,11 @@ impl Follow {
             Some(Ok(Event::End { saved, .. })) => {
                 self.seen.saved = Some(saved);
                 return Step::Ended(Outcome::Interrupted);
+            }
+            // Saved with the rest, so it is shown here or nowhere.
+            Some(Ok(Event::Steered { prompt, queued })) => {
+                render::user_message(&prompt);
+                return Step::Steered { prompt, queued };
             }
             Some(Ok(_)) => {}
             Some(Err(_)) | None => return Step::Ended(Outcome::Interrupted),

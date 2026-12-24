@@ -354,7 +354,10 @@ impl Session {
     async fn on(&mut self, step: Step, wake: &Arc<AtomicBool>) {
         match step {
             Step::Drawn => {}
-            Step::Steered(prompt) => self.outbox.steered(&prompt),
+            Step::Steered { prompt, queued } => match queued {
+                Some(id) => self.outbox.printed([id]),
+                None => self.outbox.steered(&prompt),
+            },
             Step::Ask { id, ask } => {
                 self.asking = Some((id, ask));
                 screen::wake_when_printed(wake.clone());
@@ -597,7 +600,11 @@ impl Session {
     /// Stops the answer to send `message`, or the next queued, at once.
     async fn send_now(&mut self, message: Option<String>) {
         match self.backend.outbox(&self.thread).await {
-            Ok(Some(view)) if view.items.iter().any(|item| item.kind == "follow_up") => {
+            Ok(Some(view))
+                if view.items.iter().any(|item| {
+                    item.kind == "follow_up" && item.state != crate::host::outbox::Delivery::Claimed
+                }) =>
+            {
                 render::notice(
                     "Shared replies are waiting. Stop the current reply and resume the shared outbox to send them in order.",
                 );
@@ -747,7 +754,13 @@ impl Session {
     /// meanwhile.
     async fn manage(&mut self) {
         match self.backend.outbox(&self.thread).await {
-            Ok(Some(view)) if !view.items.is_empty() || view.paused => {
+            Ok(Some(view))
+                if view.paused
+                    || view
+                        .items
+                        .iter()
+                        .any(|item| item.state != crate::host::outbox::Delivery::Claimed) =>
+            {
                 self.manage_shared(view).await;
                 return;
             }
@@ -973,12 +986,15 @@ impl Session {
             println!("\n{}\n", "Nothing said yet.".bold());
         }
         self.displayed = messages.len();
+        self.outbox
+            .printed(crate::host::outbox::queued_in(&messages));
         match (running, opened.events) {
             (Some(_), Some(_)) if self.current.is_some() => {}
             (Some(running), Some(events)) => {
                 if !crate::wake::is_prompt(&running.prompt) {
                     render::user_message(&running.prompt);
                 }
+                self.outbox.printed(running.queued);
                 self.follow(Follow::new(events, &self.style, true));
                 if let Some(current) = &mut self.current {
                     current.mine = false;
@@ -1008,7 +1024,7 @@ impl Session {
             .activity(&thread)
             .and_then(|activity| activity.run);
         self.displayed = 0;
-        self.outbox.set_shared(None);
+        self.outbox.forget_shared();
         self.thread = thread;
         self.show_status(None, None);
     }

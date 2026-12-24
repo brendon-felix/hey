@@ -50,6 +50,8 @@ internal data class HeyState(
     val resumeEpoch: Long = 0,
     val outboxes: Map<String, Outbox> = emptyMap(),
     val sharedOutbox: SharedOutbox? = null,
+    /** Shared items the open conversation has shown at some point. */
+    val drawnItems: Set<String> = emptySet(),
     val legacyQueue: Boolean = false,
     val queueProblem: String? = null,
     val steering: Map<String, List<PendingSteer>> = emptyMap(),
@@ -65,7 +67,10 @@ internal data class HeyState(
     val attaching: Set<String> = emptySet(),
     val liveAttachments: LiveAttachments? = null,
     val notificationsEnabled: Boolean = false,
-)
+) {
+    /** The shared outbox without what the conversation already shows. */
+    val waitingOutbox: SharedOutbox? get() = sharedOutbox?.waiting(transcript?.queued.orEmpty(), drawnItems)
+}
 
 private fun HeyState.outbox(thread: String) = outboxes[thread] ?: Outbox()
 
@@ -84,6 +89,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var backgroundActivityTimeout: Job? = null
     private var detailJob: Job? = null
     private var outboxJob: Job? = null
+    private var outboxRequest = 0L
+    private var outboxApplied = 0L
     private var historyJob: Job? = null
     private var approvalJob: Job? = null
     private var sendJob: Job? = null
@@ -177,10 +184,19 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         historyJob?.cancel()
         mutable.update { it.copy(selected = thread, transcript = null, following = false,
             submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null,
-            historyWindow = null, loadingOlder = false, olderError = null, sharedOutbox = null, legacyQueue = false,
+            historyWindow = null, loadingOlder = false, olderError = null, sharedOutbox = null, drawnItems = emptySet(), legacyQueue = false,
             queueProblem = null) }
         followSelected()
         watchOutbox()
+    }
+
+    private suspend fun readOutbox(client: HeyApi, thread: String) {
+        val request = ++outboxRequest
+        val snapshot = client.outbox(thread)
+        // A read that began earlier must not undo what a later one showed.
+        if (request < outboxApplied || mutable.value.selected?.id != thread) return
+        outboxApplied = request
+        mutable.update { it.copy(sharedOutbox = snapshot.following(it.sharedOutbox), legacyQueue = false, queueProblem = null) }
     }
 
     // This state belongs to the selected thread, not to the app's local draft.
@@ -194,8 +210,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             var delayMs = 2_000L
             while (isActive) {
                 try {
-                    val snapshot = client.outbox(thread)
-                    mutable.update { it.copy(sharedOutbox = snapshot, legacyQueue = false, queueProblem = null) }
+                    readOutbox(client, thread)
                     delayMs = 2_000L
                 } catch (e: IOException) {
                     if (e is HttpFailure && e.status == 404 && mutable.value.sharedOutbox == null) {
@@ -308,6 +323,9 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 val resume = !reopen && prior != null && !prior.ended && prior.id != null && prior.after != null
                 try {
                     var snapshot = !resume
+                    // The snapshot holds what was delivered before it was requested,
+                    // if only in its older pages.
+                    val delivered = mutable.value.sharedOutbox?.delivered.orEmpty()
                     val lines = if (resume) {
                         client.follow(thread, prior.id, prior.after)
                     } else {
@@ -331,6 +349,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                         }
                         mutable.update { current ->
                             current.copy(transcript = next, historyWindow = window,
+                                drawnItems = current.drawnItems + next.queued + (if (freshSnapshot) delivered else emptySet()),
                                 olderError = current.olderError.takeIf { window?.start == current.historyWindow?.start },
                                 following = next.live?.let { it.id != null && !it.ended } == true,
                                 threadError = null,
@@ -349,7 +368,16 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                     }
                     if (snapshot) throw EOFException()
                     when (mutable.value.transcript?.live?.ended) {
-                        true -> reopen = true
+                        true -> {
+                            // An undelivered message must be back in the queue before
+                            // the finished run leaves the conversation.
+                            if (mutable.value.sharedOutbox != null) try {
+                                readOutbox(client, thread)
+                            } catch (_: IOException) {
+                                // The queue's own watch reports and retries this.
+                            }
+                            reopen = true
+                        }
                         null -> {
                             reopen = true
                             // Activity carries the latest run id even if that run ended before
@@ -542,7 +570,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         if (shared != null) {
             // Pausing first keeps the host from dispatching a queued reply as we stop.
             // Never prepend ahead of other clients' messages.
-            if (sendDraft && (shared.items.isNotEmpty() || shared.paused)) return
+            if (sendDraft && (now.waitingOutbox?.items.orEmpty().isNotEmpty() || shared.paused)) return
             val raw = now.drafts[thread].orEmpty()
             val attachments = now.attachments[thread].orEmpty()
             changeSharedQueue(thread, "Interrupt wasn’t confirmed. Check the queue before retrying.") {
@@ -551,6 +579,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                 this.stop(thread)
                 if (defaults != null) {
                     enqueueReply(thread, QueuedReply(draft.toPrompt(), attachments), defaults, now.goals[thread])
+                    listQueued(this, thread)
                     clearQueuedDraft(thread, raw, attachments)
                     pauseQueue(thread, false)
                 }
@@ -588,6 +617,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             val reply = QueuedReply(draft.toPrompt(), attachments)
             changeSharedQueue(thread, "Queueing wasn’t confirmed. Check the queue before retrying.") {
                 enqueueReply(thread, reply, defaults(), now.goals[thread])
+                listQueued(this, thread)
                 clearQueuedDraft(thread, draft, attachments)
             }
             return
@@ -643,6 +673,15 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Lists an accepted message before the composer lets go of it. */
+    private suspend fun listQueued(client: HeyApi, thread: String) {
+        try {
+            readOutbox(client, thread)
+        } catch (_: IOException) {
+            // The message was accepted; the queue's watch lists it next.
+        }
+    }
+
     private fun clearQueuedDraft(thread: String, draft: String, attachments: List<ChatAttachment>) {
         mutable.update { state ->
             if (state.drafts[thread] != draft || state.attachments[thread].orEmpty() != attachments) state
@@ -681,6 +720,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             val reply = QueuedReply(text)
             changeSharedQueue(thread, "Steering wasn’t confirmed. Check the queue before retrying.") {
                 enqueueSteering(thread, runId, reply)
+                listQueued(this, thread)
                 clearQueuedDraft(thread, draft, emptyList())
             }
             return

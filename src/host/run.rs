@@ -205,6 +205,7 @@ impl Run {
     pub fn running(&self) -> Running {
         Running {
             prompt: self.prompt.clone(),
+            queued: self.outbox_claim().map(|(id, _)| id.to_owned()),
         }
     }
 
@@ -303,6 +304,7 @@ impl Run {
         for steering in waiting {
             self.emit(Event::Steered {
                 prompt: steering.prompt.clone(),
+                queued: steering.outbox_entry.as_ref().map(|(id, _)| id.clone()),
             });
         }
     }
@@ -710,7 +712,10 @@ impl Steps {
                 .collect(),
             MultiTurnStreamItem::ToolResult { tool_result } => {
                 let (result, prompts) = steer::split(tool_result);
-                let steered = prompts.into_iter().map(|prompt| Event::Steered { prompt });
+                let steered = prompts.into_iter().map(|steered| Event::Steered {
+                    prompt: steered.prompt,
+                    queued: steered.queued,
+                });
                 std::iter::once(Event::ToolResult { result })
                     .chain(steered)
                     .collect()

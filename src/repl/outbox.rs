@@ -6,16 +6,27 @@
 //! steering it, which the host hands the model at its next tool result, and
 //! those queued, which each start an answer once the one before has ended.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::host::outbox::{Delivery, Row, View};
 use crate::render::{self, palette};
 
 #[derive(Debug, Default)]
 struct Messages {
     steering: Vec<String>,
     queued: VecDeque<String>,
-    shared: Option<crate::host::outbox::View>,
+    shared: Option<View>,
+    /// The shared items on screen as part of the conversation.
+    printed: HashSet<String>,
+}
+
+impl Messages {
+    /// Whether `item` waits, rather than being on screen already. One the
+    /// host could not deliver waits again, though it was printed.
+    fn waits(&self, item: &Row) -> bool {
+        item.state == Delivery::NeedsReview || !self.printed.contains(&item.id)
+    }
 }
 
 /// Shared with the prompt, which shows what waits above the input.
@@ -23,13 +34,49 @@ struct Messages {
 pub struct Outbox(Arc<Mutex<Messages>>);
 
 impl Outbox {
-    pub fn set_shared(&self, view: Option<crate::host::outbox::View>) -> bool {
+    /// Takes in what the host lists. An item it no longer does because the
+    /// conversation holds it stays until [`Outbox::printed`].
+    pub fn set_shared(&self, mut view: Option<View>) -> bool {
         let mut messages = self.lock();
+        match (&mut view, messages.shared.take()) {
+            (Some(view), Some(before)) => {
+                let unprinted: Vec<_> = before
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        view.delivered.contains(&item.id)
+                            && !messages.printed.contains(&item.id)
+                            && view.items.iter().all(|listed| listed.id != item.id)
+                    })
+                    .map(|item| Row {
+                        state: Delivery::Claimed,
+                        ..item.clone()
+                    })
+                    .collect();
+                view.items.splice(..0, unprinted);
+                messages.shared = Some(before);
+            }
+            (_, before) => messages.shared = before,
+        }
         if messages.shared == view {
             return false;
         }
         messages.shared = view;
         true
+    }
+
+    /// The conversation on screen now shows the shared `items`.
+    pub fn printed(&self, items: impl IntoIterator<Item = String>) {
+        self.lock().printed.extend(items);
+        // The prompt may have been drawn between the message and this.
+        render::screen::repaint();
+    }
+
+    /// Forgets the shared outbox, as when another conversation is shown.
+    pub fn forget_shared(&self) {
+        let mut messages = self.lock();
+        messages.shared = None;
+        messages.printed.clear();
     }
 
     pub fn steering(&self, message: String) {
@@ -105,17 +152,19 @@ impl Outbox {
             .iter()
             .map(|message| ("+ queued  ", message));
         let shared = messages.shared.iter().flat_map(|view| {
-            view.items.iter().map(|item| {
-                use crate::host::outbox::Delivery;
-                let label = match item.state {
-                    Delivery::NeedsReview => "! needs review",
-                    Delivery::Claimed => "· delivering",
-                    Delivery::Pending if item.kind == "steer" => "↳ steering",
-                    Delivery::Pending if view.paused => "+ paused",
-                    Delivery::Pending => "+ queued",
-                };
-                (label, &item.prompt)
-            })
+            view.items
+                .iter()
+                .filter(|item| messages.waits(item))
+                .map(|item| {
+                    let label = match item.state {
+                        Delivery::NeedsReview => "! needs review",
+                        Delivery::Claimed => "· delivering",
+                        Delivery::Pending if item.kind == "steer" => "↳ steering",
+                        Delivery::Pending if view.paused => "+ paused",
+                        Delivery::Pending => "+ queued",
+                    };
+                    (label, &item.prompt)
+                })
         });
         shared
             .chain(steering)
@@ -133,5 +182,59 @@ impl Outbox {
 
     fn lock(&self) -> MutexGuard<'_, Messages> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(items: &[(&str, Delivery)], delivered: &[&str]) -> Option<View> {
+        Some(View {
+            paused: false,
+            items: items
+                .iter()
+                .map(|(id, state)| Row {
+                    id: (*id).into(),
+                    kind: "follow_up".into(),
+                    prompt: "same text".into(),
+                    state: *state,
+                })
+                .collect(),
+            delivered: delivered.iter().map(|id| (*id).into()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_shared_message_waits_until_it_is_printed_and_no_longer() {
+        let outbox = Outbox::default();
+        let shown = || outbox.rows(80).len();
+        outbox.set_shared(view(
+            &[("a", Delivery::Pending), ("b", Delivery::Pending)],
+            &[],
+        ));
+        assert_eq!(shown(), 2);
+        // Claimed, then saved, before this terminal printed it.
+        outbox.set_shared(view(
+            &[("a", Delivery::Claimed), ("b", Delivery::Pending)],
+            &[],
+        ));
+        assert_eq!(shown(), 2);
+        outbox.set_shared(view(&[("b", Delivery::Pending)], &["a"]));
+        assert_eq!(shown(), 2);
+        // Printing hides it at once, by ID rather than by its text.
+        outbox.printed(["a".to_owned()]);
+        assert_eq!(shown(), 1);
+        outbox.set_shared(view(
+            &[("a", Delivery::Claimed), ("b", Delivery::Pending)],
+            &[],
+        ));
+        assert_eq!(shown(), 1);
+        // Withdrawn, not delivered.
+        outbox.set_shared(view(&[], &["a"]));
+        assert_eq!(shown(), 0);
+        // Printed, but its answer ended without saving it.
+        outbox.set_shared(view(&[("a", Delivery::NeedsReview)], &[]));
+        assert_eq!(shown(), 1);
     }
 }

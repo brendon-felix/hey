@@ -632,8 +632,9 @@ async fn set_running_goal(
 async fn get_outbox(
     State(host): State<Arc<Host>>,
     Path(id): Path<SessionId>,
+    Query(shown): Query<crate::host::outbox::Shown>,
 ) -> Json<crate::host::outbox::View> {
-    Json(host.outbox(&id))
+    Json(host.outbox(&id, shown))
 }
 
 async fn queue_message(

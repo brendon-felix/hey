@@ -14,7 +14,10 @@ use rig_core::message::{Message, Text, ToolResult, ToolResultContent, UserConten
 use rig_core::tool::ToolOutput;
 use serde::{Deserialize, Serialize};
 
-use crate::host::{Run, outbox::receipt_text};
+use crate::host::{
+    Run,
+    outbox::{queued_id, receipt_text},
+};
 use crate::mention::is_context;
 use crate::protocol::Attachment;
 
@@ -43,12 +46,11 @@ pub struct Steering {
 
 impl Steering {
     fn texts(self, prompt: impl FnOnce(String) -> String) -> impl Iterator<Item = Text> {
-        let receipt = self
+        let entry = self
             .outbox_entry
             .as_ref()
-            .map(|(_, receipt)| receipt.as_str());
-        std::iter::once(receipt_text(prompt(self.prompt), receipt))
-            .chain(self.context.map(Text::new))
+            .map(|(id, receipt)| (id.as_str(), receipt.as_str()));
+        std::iter::once(receipt_text(prompt(self.prompt), entry)).chain(self.context.map(Text::new))
     }
 }
 
@@ -167,17 +169,28 @@ fn block(prompt: &str) -> String {
     format!("{OPEN}{prompt}{CLOSE}")
 }
 
+/// A message a tool result carried to the model, as the user typed it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Steered {
+    pub prompt: String,
+    /// The outbox item it was, if it was one.
+    pub queued: Option<String>,
+}
+
 /// `result` as its tool gave it, and the messages it carried to the model,
 /// as the user typed them. What their mentions attached is left out of both.
-pub fn split(mut result: ToolResult) -> (ToolResult, Vec<String>) {
+pub fn split(mut result: ToolResult) -> (ToolResult, Vec<Steered>) {
     let mut prompts = Vec::new();
     result.content.retain(|content| {
-        let Some(text) = content.as_text() else {
+        let ToolResultContent::Text(text) = content else {
             return true;
         };
-        match prompt(text) {
-            Some(prompt) => prompts.push(prompt.to_owned()),
-            None if is_context(text) && !prompts.is_empty() => {}
+        match prompt(&text.text) {
+            Some(prompt) => prompts.push(Steered {
+                prompt: prompt.to_owned(),
+                queued: queued_id(text).map(str::to_owned),
+            }),
+            None if is_context(&text.text) && !prompts.is_empty() => {}
             None => return true,
         }
         false
@@ -241,6 +254,7 @@ mod tests {
             is_error: false,
         };
         let (given, prompts) = split(result);
+        let prompts: Vec<_> = prompts.iter().map(|sent| sent.prompt.as_str()).collect();
         assert_eq!(prompts, ["use @notes.md", "and be quick"]);
         let given: Vec<_> = given
             .content

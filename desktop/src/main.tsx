@@ -501,7 +501,8 @@ function App() {
       await api('POST', threadPath(id, '/outbox'), { id: itemId, kind, request: request(prompt, pending.files) });
     }
     if (pending.files.length && workspace.queueSupported === true) queuedFiles.current.set(itemId, pending.files);
-    consumeDraft(pending, id); await workspace.reloadQueue(id);
+    // List it before the composer lets go of it.
+    await workspace.reloadQueue(id); consumeDraft(pending, id);
   }
   async function stop(send: boolean) {
     if (!selected) return;
@@ -992,7 +993,7 @@ function App() {
       <div className="composer-dock"><div className="dock-inner">
         {jump && <BottomJump onClick={jumpToBottom} />}
         {outbox && (outbox.paused || outbox.items.length > 0) && <div className="outbox frosted"><div className="outbox-header"><Layers3 size={15} /> <strong>{outbox.paused ? 'Queue paused' : 'Queued messages'}</strong>{outbox.paused && <button className="pill" onClick={() => void attempt(async () => { await api('PUT', threadPath(selected, '/outbox/pause'), false); await workspace.reloadQueue(); })}>Resume</button>}</div>
-          {outbox.items.map(item => <div className="outbox-row" key={item.id}><span>{item.kind === 'steer' ? 'Steer' : 'Follow-up'}</span><div title={item.prompt}>{item.prompt}</div>{item.state !== 'pending' && <small>{item.state.replaceAll('_', ' ')}</small>}
+          {outbox.items.map(item => <div className="outbox-row" key={item.id}><span>{item.kind === 'steer' ? 'Steer' : 'Follow-up'}</span><div title={item.prompt}>{item.prompt}</div>{item.state !== 'pending' && <small>{item.state === 'claimed' ? 'sending' : item.state.replaceAll('_', ' ')}</small>}
             {item.state !== 'claimed' && <><IconButton label="Return to composer" disabled={hasDraft || busy} onClick={() => void attempt(async () => { await api('DELETE', threadPath(selected, `/outbox/${item.id}`)); updateDraft({ text: item.prompt, files: queuedFiles.current.get(item.id) ?? [] }, selected); queuedFiles.current.delete(item.id); await workspace.reloadQueue(); focusComposer(); })}><Pencil /></IconButton>
               <IconButton label="Remove from queue" disabled={busy} onClick={() => void attempt(async () => { await api('DELETE', threadPath(selected, `/outbox/${item.id}`)); await workspace.reloadQueue(); })}><X /></IconButton></>}
           </div>)}

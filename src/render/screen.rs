@@ -124,6 +124,13 @@ pub fn set_live(rows: Vec<String>) {
     screen.live = rows;
 }
 
+/// Has the line editor, if it is reading, draw its prompt again.
+pub fn repaint() {
+    if let Mode::Editing { repaint, .. } = &lock().mode {
+        repaint.request_repaint();
+    }
+}
+
 /// The live rows, for the line editor's prompt to show.
 pub fn live() -> Vec<String> {
     lock().live.clone()

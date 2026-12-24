@@ -547,7 +547,7 @@ impl Client {
 
     pub async fn outbox(&self, id: &SessionId) -> Result<Option<crate::host::outbox::View>> {
         let response = self
-            .send(self.get(&format!("v1/threads/{}/outbox", id.as_str()))?)
+            .send(self.get(&format!("v1/threads/{}/outbox?claimed=true", id.as_str()))?)
             .await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);

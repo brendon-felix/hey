@@ -344,7 +344,9 @@ impl Backend {
     /// can; false when the thread is not answering, or its answer is ending.
     pub async fn outbox(&self, id: &SessionId) -> Result<Option<crate::host::outbox::View>> {
         match self {
-            Self::Local(host) => Ok(Some(host.outbox(id))),
+            Self::Local(host) => Ok(Some(
+                host.outbox(id, crate::host::outbox::Shown { claimed: true }),
+            )),
             Self::Connected(client, _) => client.outbox(id).await,
         }
     }

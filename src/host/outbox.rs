@@ -50,6 +50,9 @@ pub(super) struct Item {
 pub(super) struct Queue {
     pub paused: bool,
     pub items: Vec<Item>,
+    /// Items the last change found saved, for [`Outbox::change`] to note.
+    #[serde(skip)]
+    delivered: Vec<String>,
 }
 
 fn new_receipt() -> Result<String> {
@@ -100,12 +103,17 @@ impl Queue {
     }
 
     fn remove_saved(&mut self, receipts: &HashSet<String>) {
+        let delivered = &mut self.delivered;
         self.items.retain(|item| {
-            item.delivery == Delivery::Pending
+            let kept = item.delivery == Delivery::Pending
                 || !item
                     .receipt
                     .as_ref()
-                    .is_some_and(|key| receipts.contains(key))
+                    .is_some_and(|key| receipts.contains(key));
+            if !kept {
+                delivered.push(item.id.clone());
+            }
+            kept
         });
     }
 
@@ -127,7 +135,12 @@ impl Queue {
 pub(super) struct Outbox {
     path: PathBuf,
     threads: BTreeMap<SessionId, Queue>,
+    /// The latest items of each thread known saved, so a client whose view
+    /// of the conversation is behind can tell them from withdrawn ones.
+    delivered: BTreeMap<SessionId, Vec<String>>,
 }
+
+const DELIVERED: usize = 64;
 
 impl Outbox {
     pub fn open(path: PathBuf, sessions: &Sessions) -> Result<Self> {
@@ -162,12 +175,21 @@ impl Outbox {
                 }
             }
         }
+        let delivered = threads
+            .iter_mut()
+            .map(|(id, queue)| (id.clone(), std::mem::take(&mut queue.delivered)))
+            .filter(|(_, items)| !items.is_empty())
+            .collect();
         threads.retain(|_, queue| queue.paused || !queue.items.is_empty());
         if changed {
             crate::fsio::write_atomic(&path, serde_json::to_vec(&threads)?)
                 .context("recovering host outbox journal")?;
         }
-        Ok(Self { path, threads })
+        Ok(Self {
+            path,
+            threads,
+            delivered,
+        })
     }
 
     pub fn get(&self, id: &SessionId) -> Queue {
@@ -187,6 +209,12 @@ impl Outbox {
         }
         crate::fsio::write_atomic(&self.path, serde_json::to_vec(&next)?)
             .context("saving host outbox journal")?;
+        let delivered = std::mem::take(&mut queue.delivered);
+        if !delivered.is_empty() {
+            let known = self.delivered.entry(id.clone()).or_default();
+            known.extend(delivered);
+            known.drain(..known.len().saturating_sub(DELIVERED));
+        }
         if queue.items.is_empty() && !queue.paused {
             self.threads.remove(id);
         } else {
@@ -207,9 +235,21 @@ pub(crate) struct Submission {
 pub(crate) struct View {
     pub paused: bool,
     pub items: Vec<Row>,
+    /// Items no longer listed because the conversation holds them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a client asks of the outbox.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Shown {
+    /// List claimed items too, for a client that hides each once it draws
+    /// it in the conversation. Older clients would show them twice.
+    #[serde(default)]
+    pub claimed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Row {
     pub id: String,
     pub kind: String,
@@ -261,16 +301,14 @@ fn lock(store: &Mutex<Outbox>) -> std::sync::MutexGuard<'_, Outbox> {
 }
 
 impl Outbox {
-    fn view(&self, id: &SessionId) -> View {
+    fn view(&self, id: &SessionId, shown: Shown) -> View {
         let queue = self.threads.get(id);
         View {
             paused: queue.is_some_and(|queue| queue.paused),
             items: queue
                 .into_iter()
                 .flat_map(|queue| &queue.items)
-                // Claims are in flight, not waiting. Keep them in the journal
-                // for crash recovery without exposing them in the queue.
-                .filter(|item| item.delivery != Delivery::Claimed)
+                .filter(|item| shown.claimed || item.delivery != Delivery::Claimed)
                 .map(|item| {
                     let (kind, prompt) = match &item.payload {
                         Payload::FollowUp { request } => ("follow_up", &request.prompt),
@@ -284,6 +322,10 @@ impl Outbox {
                     }
                 })
                 .collect(),
+            delivered: match shown.claimed {
+                true => self.delivered.get(id).cloned().unwrap_or_default(),
+                false => Vec::new(),
+            },
         }
     }
 }
@@ -296,8 +338,8 @@ impl Host {
             .is_some_and(|queue| !queue.items.is_empty())
     }
 
-    pub(crate) fn outbox(&self, id: &SessionId) -> View {
-        lock(&self.outbox).view(id)
+    pub(crate) fn outbox(&self, id: &SessionId, shown: Shown) -> View {
+        lock(&self.outbox).view(id, shown)
     }
 
     pub(crate) async fn queue_message(&self, id: &SessionId, entry: Submission) -> Result<bool> {
@@ -388,7 +430,7 @@ impl Host {
         Some((item.id.clone(), item.receipt.clone()?))
     }
 
-    pub(super) fn finish_outbox_run(&self, id: &SessionId, run: &super::Run) {
+    pub(super) fn finish_outbox_run(&self, id: &SessionId, run: &super::Run, discarded: bool) {
         let run_id = run.id().0;
         let follow_up = run.outbox_claim().map(|(id, _)| id);
         let queue = lock(&self.outbox).get(id);
@@ -399,6 +441,10 @@ impl Host {
         }
         let receipts = saved_receipts(&self.sessions, id);
         if let Err(error) = lock(&self.outbox).change(id, |q| {
+            if discarded && let Some(claimed) = follow_up {
+                // The user took this prompt back to edit it.
+                q.items.retain(|item| item.id != claimed);
+            }
             q.finish_run(run_id, follow_up, &receipts);
             Ok(())
         }) {
@@ -533,11 +579,11 @@ impl Host {
 
 // Rig's text blocks round-trip opaque native metadata. User and tool text
 // is sent from the canonical `text`, so the receipt is not part of the prompt.
-pub(crate) fn receipt_text(value: String, receipt: Option<&str>) -> Text {
+pub(crate) fn receipt_text(value: String, entry: Option<(&str, &str)>) -> Text {
     let mut text = Text::new(value);
-    if let Some(receipt) = receipt {
+    if let Some((id, receipt)) = entry {
         text.native = Some(Native {
-            item: serde_json::json!({"hey_outbox_receipt": receipt}),
+            item: serde_json::json!({"hey_outbox_receipt": receipt, "hey_outbox_id": id}),
             fingerprint: Fingerprint::of(&text.text),
             baseline: None,
             edited: false,
@@ -545,6 +591,20 @@ pub(crate) fn receipt_text(value: String, receipt: Option<&str>) -> Text {
         });
     }
     text
+}
+
+/// The outbox item `text` was, if it was queued.
+pub(crate) fn queued_id(text: &Text) -> Option<&str> {
+    text.native.as_ref()?.item.get("hey_outbox_id")?.as_str()
+}
+
+/// The outbox items `messages` hold.
+pub(crate) fn queued_in(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .flat_map(|message| noted_in(message, queued_id))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn saved_receipts(sessions: &Sessions, id: &SessionId) -> HashSet<String> {
@@ -569,23 +629,27 @@ fn receipts_in(message: &Message) -> impl Iterator<Item = &str> {
             .get("hey_outbox_receipt")?
             .as_str()
     }
+    noted_in(message, receipt)
+}
+
+fn noted_in(message: &Message, note: fn(&Text) -> Option<&str>) -> impl Iterator<Item = &str> {
     let Message::User { content } = message else {
         return Vec::new().into_iter();
     };
-    let mut receipts = Vec::new();
+    let mut notes = Vec::new();
     for part in content {
         match part {
-            UserContent::Text(text) => receipts.extend(receipt(text)),
+            UserContent::Text(text) => notes.extend(note(text)),
             UserContent::ToolResult(result) => {
-                receipts.extend(result.content.iter().filter_map(|part| match part {
-                    ToolResultContent::Text(text) => receipt(text),
+                notes.extend(result.content.iter().filter_map(|part| match part {
+                    ToolResultContent::Text(text) => note(text),
                     _ => None,
                 }))
             }
             _ => (),
         }
     }
-    receipts.into_iter()
+    notes.into_iter()
 }
 
 #[cfg(test)]
@@ -618,7 +682,7 @@ mod tests {
         assert_eq!(first.id, "first");
         assert_eq!(
             store
-                .view(&thread)
+                .view(&thread, Shown::default())
                 .items
                 .iter()
                 .map(|row| row.id.as_str())
@@ -632,18 +696,21 @@ mod tests {
         let sent = Message::User {
             content: vec![UserContent::Text(receipt_text(
                 "next".into(),
-                first.receipt.as_deref(),
+                first.receipt.as_deref().map(|receipt| ("first", receipt)),
             ))],
         };
         assert!(sessions.append(&thread, 0, vec![sent])?);
         let mut restored = Outbox::open(path.clone(), &sessions)?;
-        assert_eq!(restored.view(&thread).items[0].id, "second");
+        assert_eq!(
+            restored.view(&thread, Shown::default()).items[0].id,
+            "second"
+        );
         let second = restored
             .change(&thread, |queue| Ok(queue.claim_follow_up()))?
             .unwrap();
         assert_eq!(second.id, "second");
         let mut restored = Outbox::open(path, &sessions)?;
-        let view = restored.view(&thread);
+        let view = restored.view(&thread, Shown::default());
         assert_eq!(view.items.len(), 2);
         assert_eq!(view.items[0].id, "second");
         assert_eq!(view.items[0].state, Delivery::NeedsReview);
@@ -665,7 +732,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claimed_steering_is_hidden_but_recoverable_until_saved() -> Result<()> {
+    async fn claimed_steering_is_listed_until_saved_and_recoverable() -> Result<()> {
         use rig_agent::agent::{AgentBuilder, MultiTurnStreamItem};
         use rig_core::completion::Usage;
         use rig_core::message::ToolName;
@@ -737,12 +804,13 @@ mod tests {
                 );
                 assert!(queue("second")?);
                 assert!(steps.events(item).iter().any(|event| {
-                    matches!(event, Event::Steered { prompt } if prompt == "same text")
+                    matches!(event, Event::Steered { prompt, queued }
+                        if prompt == "same text" && queued.as_deref() == Some("first"))
                 }));
                 break;
             }
         }
-        let view = lock(&store).view(&thread);
+        let view = lock(&store).view(&thread, Shown::default());
         assert_eq!(view.items.len(), 1);
         assert_eq!(view.items[0].id, "second");
         assert_eq!(view.items[0].state, Delivery::Pending);
@@ -754,10 +822,27 @@ mod tests {
             lock(&store).get(&thread).items[1].delivery,
             Delivery::Claimed
         );
-        assert!(lock(&store).view(&thread).items.is_empty());
+        assert!(
+            lock(&store)
+                .view(&thread, Shown::default())
+                .items
+                .is_empty()
+        );
+        let claimed = Shown { claimed: true };
+        let listed = lock(&store).view(&thread, claimed);
+        assert_eq!(
+            listed
+                .items
+                .iter()
+                .map(|row| (row.id.as_str(), row.state))
+                .collect::<Vec<_>>(),
+            [("first", Delivery::Claimed), ("second", Delivery::Claimed)],
+            "a claimed message stays listed for the client to hide once drawn"
+        );
+        assert!(listed.delivered.is_empty());
         run.show_prompt_steers(&waiting);
 
-        let recovered = Outbox::open(path.clone(), &sessions)?.view(&thread);
+        let recovered = Outbox::open(path.clone(), &sessions)?.view(&thread, Shown::default());
         assert_eq!(recovered.items.len(), 1);
         assert_eq!(recovered.items[0].id, "second");
         assert_eq!(recovered.items[0].state, Delivery::NeedsReview);
@@ -770,9 +855,17 @@ mod tests {
             q.finish_run(run.id().0, None, &saved_receipts(&sessions, &thread));
             Ok(())
         })?;
+        let listed = lock(&store).view(&thread, claimed);
+        assert!(listed.items.is_empty());
+        assert_eq!(listed.delivered, ["first", "second"]);
+        assert_eq!(
+            queued_in(&sessions.messages(&thread)?),
+            ["first", "second"],
+            "saved messages name the items they were"
+        );
         assert!(
             Outbox::open(path, &sessions)?
-                .view(&thread)
+                .view(&thread, Shown::default())
                 .items
                 .is_empty()
         );

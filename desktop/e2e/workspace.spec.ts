@@ -56,7 +56,13 @@ test.beforeEach(async ({ page }, testInfo) => {
     let cancelDeviceSignIn = () => {};
     Object.defineProperty(window, 'heyCompleteDeviceSignIn', { value: () => completeDeviceSignIn() });
     const queue: { id: string; kind: string; prompt: string; state: string }[] = [];
+    const delivered: string[] = [];
     let paused = false;
+    Object.defineProperty(window, 'heyOutbox', { value: {
+      ids: () => queue.map(item => item.id),
+      claim: (id: string) => { queue.find(item => item.id === id)!.state = 'claimed'; },
+      save: (id: string) => { queue.splice(queue.findIndex(item => item.id === id), 1); delivered.push(id); },
+    } });
     let alphaRunning = true;
     let failPage = failHistory;
     let callback = 0;
@@ -150,7 +156,10 @@ test.beforeEach(async ({ page }, testInfo) => {
         }
         if (path === '/v1/skills') return Promise.resolve({ skills: [{ name: 'review', description: 'Review changes' }] });
         if (path === '/v1/shared') return Promise.resolve(['docs/Quick Start.md']);
-        if (path.endsWith('/outbox') && method === 'GET') return Promise.resolve({ items: [...queue], paused });
+        if (path.endsWith('/outbox') && method === 'GET') return Promise.resolve({ items: queue.filter(item => item.state !== 'claimed'), paused });
+        if (path.endsWith('/outbox?claimed=true') && method === 'GET') {
+          return Promise.resolve({ items: queue.map(item => ({ ...item })), paused, delivered: [...delivered] });
+        }
         if (path.endsWith('/outbox/pause')) { paused = body; return Promise.resolve(null); }
         if (path.endsWith('/outbox') && method === 'POST') {
           queue.push({ id: body.id, kind: body.kind, state: 'pending', prompt: body.message?.prompt ?? body.request?.prompt }); return Promise.resolve(null);
@@ -485,6 +494,41 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
   expect(actions.slice(-4).map((item: any) => [item.method, item.path.split('/').at(-1), item.body?.request?.prompt ?? item.body])).toEqual([
     ['PUT', 'pause', true], ['DELETE', 'run', null], ['POST', 'outbox', 'Replace the active run'], ['PUT', 'pause', false],
   ]);
+});
+
+test('a steered message is in the queue or the conversation, never both or neither', async ({ page }) => {
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect(page.getByText('I checked the repository.')).toBeVisible();
+  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  for (let i = 0; i < 2; i++) {
+    await composer.fill('Same note');
+    await page.getByRole('button', { name: 'Follow-up actions' }).click();
+    await page.getByRole('menuitem', { name: 'Steer this reply' }).click();
+    await expect(page.locator('.outbox-row')).toHaveCount(i + 1);
+    await expect(composer).toHaveValue('');
+  }
+  // Count both places after every change to the page, not only once it settles.
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    const count = () => seen.add(`${document.querySelectorAll('.outbox-row').length}+${[...document.querySelectorAll('.transcript .bubble')].filter(node => node.textContent?.includes('Same note')).length}`);
+    count();
+    new MutationObserver(count).observe(document.body, { childList: true, subtree: true, characterData: true });
+    Object.assign(window, { heyPlaces: seen });
+  });
+  const [first, second] = await page.evaluate(() => (window as any).heyOutbox.ids());
+  await page.evaluate(id => (window as any).heyOutbox.claim(id), first);
+  await expect(page.locator('.outbox-row').first()).toContainText('sending');
+  // The host saves it, and a poll says so, before the event arrives.
+  await page.evaluate(id => (window as any).heyOutbox.save(id), first);
+  await page.waitForTimeout(2500);
+  await expect(page.locator('.outbox-row')).toHaveCount(2);
+  await page.evaluate(id => (window as any).heyAlphaEvent({ event: 'steered', prompt: 'Same note', queued: id }), first);
+  await expect(page.locator('.outbox-row')).toHaveCount(1);
+  // The event arrives before any poll notices the claim.
+  await page.evaluate(id => (window as any).heyAlphaEvent({ event: 'steered', prompt: 'Same note', queued: id }), second);
+  await expect(page.locator('.outbox-row')).toHaveCount(0);
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => [...(window as any).heyPlaces])).toEqual(['2+0', '1+1', '0+2']);
 });
 
 test('overlapping attachment reads merge without restoring removed files', async ({ page }) => {

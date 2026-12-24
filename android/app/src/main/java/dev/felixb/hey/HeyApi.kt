@@ -72,10 +72,12 @@ internal class HeyApi(
             .build()
     }
 
-    private fun request(vararg path: String, after: Long? = null): Request.Builder {
+    private fun request(vararg path: String, after: Long? = null,
+        query: Map<String, String> = emptyMap()): Request.Builder {
         val endpoint = url.newBuilder().addPathSegment("v1")
         path.forEach(endpoint::addPathSegment)
         if (after != null) endpoint.addQueryParameter("after", after.toString())
+        query.forEach { (key, value) -> endpoint.addQueryParameter(key, value) }
         return Request.Builder().url(endpoint.build()).header(PROTOCOL, VERSION)
             .header("Authorization", "Bearer $token").apply {
                 access?.let {
@@ -131,7 +133,7 @@ internal class HeyApi(
     }
 
     suspend fun outbox(thread: String): SharedOutbox = SharedOutbox.read(parseLine(
-        exchange(request("threads", thread, "outbox").build(), Body.Json).single(),
+        exchange(request("threads", thread, "outbox", query = mapOf("claimed" to "true")).build(), Body.Json).single(),
     ).requiredObject())
 
     suspend fun enqueueReply(thread: String, reply: QueuedReply, defaults: JsonObject, goal: String?) {

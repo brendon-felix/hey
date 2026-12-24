@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { activityNotification } from './notifications';
-import { api, applyEvent, delay, first, messageOf, stream, threadPath } from './protocol';
+import { api, applyEvent, delay, first, mergeOutbox, messageOf, renderedItems, stream, threadPath, waitingOutbox } from './protocol';
 import type { Activity, Connection, Event, Model, Outbox, Project, Run, Snapshot, Thread } from './protocol';
 
 const latestHistory = '?history_limit=100';
@@ -24,10 +24,13 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   const manual = useRef<{ source: Connection; read?: ManualRead } | null>(null);
   const wakeActivity = useRef<() => void>(() => {});
   const [revision, refreshThread] = useState<{ read?: ManualRead }>({});
-  const [view, setView] = useState<{ id: string; snapshot: Snapshot; run?: Run; notice?: string }>();
+  const [view, setView] = useState<{ id: string; snapshot: Snapshot; run?: Run; notice?: string; drawn: ReadonlySet<string> }>();
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState('');
   const [queue, setQueue] = useState<{ id: string; value: Outbox }>();
+  const queueRequest = useRef(0);
+  const lastQueue = useRef(0);
+  const deliveredItems = useRef<string[]>([]);
   const [queueSupported, setQueueSupported] = useState<boolean | undefined>();
   const follow = useRef<{ id: string; run: Run; snap: Snapshot } | null>(null);
   const current = useRef(selected);
@@ -56,9 +59,15 @@ export function useWorkspace(connection: Connection | null, selected: string | n
 
   const reloadQueue = useCallback(async (id = current.current) => {
     if (!id || !connection) return;
+    const request = ++queueRequest.current;
     try {
-      const value = await api<Outbox>('GET', threadPath(id, '/outbox'));
-      if (current.current === id && currentConnection.current === connection) { setQueue({ id, value }); setQueueSupported(true); }
+      const value = await api<Outbox>('GET', threadPath(id, '/outbox?claimed=true'));
+      if (request > lastQueue.current && current.current === id && currentConnection.current === connection) {
+        lastQueue.current = request;
+        deliveredItems.current = value.delivered ?? [];
+        setQueue(prior => ({ id, value: mergeOutbox(prior?.id === id ? prior.value : undefined, value) }));
+        setQueueSupported(true);
+      }
     } catch (e) {
       if (current.current === id && currentConnection.current === connection && messageOf(e).startsWith('404')) setQueueSupported(false);
     }
@@ -115,7 +124,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   }, [selected, observed]);
 
   useEffect(() => {
-    setQueue(undefined); setQueueSupported(undefined);
+    setQueue(undefined); setQueueSupported(undefined); deliveredItems.current = [];
     if (!selected || !connection) return;
     void reloadQueue(selected);
     const clock = window.setInterval(() => { if (!document.hidden) void reloadQueue(selected); }, 2200);
@@ -137,20 +146,29 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     setProblem('');
     setLoading(true);
     follow.current = null;
+    // A snapshot holds every item known delivered before it was requested, if only in its older pages.
+    const draw = (prior: ReadonlySet<string> | undefined, snapshot: Snapshot, run: Run | undefined, known: string[] = []) =>
+      new Set([...prior ?? [], ...known, ...renderedItems(snapshot, run)]);
     const onEvent = (e: Event) => {
       if (dead || current.current !== id || currentConnection.current !== connection || !snap || !run || !e.event) return;
       run = applyEvent(run, e);
       if (e.event === 'plan') snap = { ...snap, plan: e.on };
       follow.current = { id, run, snap };
       const updated = snap;
-      setView(prior => ({ id, snapshot: prior?.id === id && prior.snapshot.running ? { ...prior.snapshot, plan: updated.plan } : updated, run }));
-      if (e.event === 'end') void reloadQueue(id);
+      const live = run;
+      setView(prior => {
+        const same = prior?.id === id ? prior : undefined;
+        const drawn = !same ? draw(undefined, updated, live) : e.queued && !same.drawn.has(e.queued) ? new Set([...same.drawn, e.queued]) : same.drawn;
+        return { id, snapshot: same?.snapshot.running ? { ...same.snapshot, plan: updated.plan } : updated, run: live, drawn };
+      });
     };
-    const showSnapshot = (line: Snapshot) => {
+    const showSnapshot = (line: Snapshot, known: string[]) => {
       snap = line;
       run = line.running ? { prompt: line.running.prompt, parts: [], cursor: -1, approvals: {}, status: 'Waiting for model' } : undefined;
       follow.current = run ? { id, snap, run } : null;
+      const live = run;
       setView(previous => {
+        const drawn = draw(previous?.id === id ? previous.drawn : undefined, line, live, known);
         // Keep loaded pages across an ordinary refresh, but not after the saved transcript was shortened.
         const old = previous?.id === id ? previous.snapshot : undefined;
         const oldStart = old?.history_start ?? 0;
@@ -158,10 +176,10 @@ export function useWorkspace(connection: Connection | null, selected: string | n
         if (old && oldStart < nextStart && nextStart <= oldStart + old.messages.length) {
           const overlap = old.messages[nextStart - oldStart];
           if (overlap && JSON.stringify(overlap) === JSON.stringify(line.messages[0])) {
-            return { id, snapshot: { ...line, history_start: oldStart, messages: [...old.messages.slice(0, nextStart - oldStart), ...line.messages] }, run };
+            return { id, snapshot: { ...line, history_start: oldStart, messages: [...old.messages.slice(0, nextStart - oldStart), ...line.messages] }, run: live, drawn };
           }
         }
-        return { id, snapshot: line, run };
+        return { id, snapshot: line, run: live, drawn };
       });
       setLoading(false);
       setProblem('');
@@ -170,12 +188,13 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     };
     const read = async (rejoin: boolean) => {
       let initial = !rejoin;
+      const known = deliveredItems.current;
       const path = rejoin && run?.id ? threadPath(id, `/runs/${run.id}?after=${Math.max(0, run.cursor)}`) : threadPath(id, latestHistory);
       const sub = stream<Snapshot | Event>(path, line => {
         if (dead || current.current !== id || currentConnection.current !== connection) return;
         if (initial) {
           initial = false;
-          if ('messages' in line) showSnapshot(line);
+          if ('messages' in line) showSnapshot(line, known);
         } else if ('event' in line) onEvent(line);
       });
       cancel = sub.cancel;
@@ -190,10 +209,13 @@ export function useWorkspace(connection: Connection | null, selected: string | n
           if (!run?.end && run) { rejoin = !!run.id; await delay(900); continue; }
           if (run?.end) {
             const terminal = run.end;
+            // An undelivered message must be back in the queue before the finished run leaves the transcript.
+            await reloadQueue(id);
+            const known = deliveredItems.current;
             const last = await first<Snapshot>(threadPath(id, latestHistory));
             if (dead || current.current !== id || currentConnection.current !== connection) return;
             if (last.running) { rejoin = false; continue; }
-            showSnapshot(last);
+            showSnapshot(last, known);
             if (terminal.outcome !== 'answered') setView(prev => prev?.id === id ? { ...prev, notice: terminal.error ?? 'Run interrupted.' } : prev);
             void reload().catch(() => {});
           }
@@ -261,9 +283,16 @@ export function useWorkspace(connection: Connection | null, selected: string | n
     } : current);
   }, [selected, connection]);
 
+  const rendered = useMemo(() => view ? renderedItems(view.snapshot, view.run) : new Set<string>(), [view]);
+  const outbox = useMemo(() => {
+    if (!queue || queue.id !== selected) return undefined;
+    const shown = view?.id === selected ? view : undefined;
+    return shown ? waitingOutbox(queue.value, rendered, shown.drawn) : queue.value;
+  }, [queue, view, rendered, selected]);
+
   return { threads, activity, models, projects, adoptProjects, online: link === 'live', link, listLoaded: !!connection && listLoaded === connection,
     refreshState: refreshState?.source === connection ? refreshState.status : 'idle', refreshWorkspace,
     loading, problem, view: view?.id === selected ? view : undefined,
-    outbox: queue?.id === selected ? queue?.value : undefined, queueSupported, reload, more, reloadQueue,
+    outbox, queueSupported, reload, more, reloadQueue,
     refresh: () => { manual.current?.read?.settle('interrupted'); refreshThread({}); } };
 }

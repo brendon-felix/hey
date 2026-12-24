@@ -235,7 +235,7 @@ impl Transcript {
                 UserContent::ToolResult(result) => {
                     let (result, steered) = steer::split(result.clone());
                     self.result(&result);
-                    steered.iter().for_each(|prompt| self.user(prompt));
+                    steered.iter().for_each(|sent| self.user(&sent.prompt));
                 }
                 _ => {}
             }),
@@ -305,7 +305,7 @@ impl Transcript {
             Event::ToolResult { result } => self.result(result),
             Event::Notice { text } => self.push(Kind::Notice(text.clone())),
             Event::Attached { name } => self.push(Kind::Notice(format!("@ {name}"))),
-            Event::Steered { prompt } => self.user(prompt),
+            Event::Steered { prompt, .. } => self.user(prompt),
             Event::Plan { on: true } => self.push(Kind::Notice("plan mode".into())),
             Event::Plan { on: false } => self.push(Kind::Notice("left plan mode".into())),
             Event::Client { .. } => {}

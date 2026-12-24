@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, newThreadId, readFiles, replyText, toolOutcome, toolResult } from './protocol';
-import type { Event, Run } from './protocol';
+import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, mergeOutbox, newThreadId, readFiles, renderedItems, replyText, toolOutcome, toolResult, waitingOutbox } from './protocol';
+import type { Event, Outbox, Run, SavedMessage, Snapshot } from './protocol';
 
 const emptyRun = (): Run => ({ cursor: -1, prompt: '', approvals: {}, parts: [], status: 'Waiting' });
 
@@ -169,4 +169,43 @@ test('the inspector keeps distinct live output but drops duplicate terminal logs
   assert.equal(distinctLiveOutput(part, 'hello\n[exit code 1]'), '');
   assert.equal(distinctLiveOutput(part, 'final\n[exit code 0]'), 'hello\n');
   assert.equal(distinctLiveOutput({ ...part, name: 'read' }, 'hello'), '');
+});
+
+const queued = (states: Record<string, string>, delivered: string[] = []): Outbox => ({
+  paused: false, delivered, items: Object.entries(states).map(([id, state]) => ({ id, kind: 'steer', prompt: 'same text', state })),
+});
+const waitingIds = (outbox: Outbox, snapshot: Snapshot, run?: Run, drawn: string[] = []) =>
+  waitingOutbox(outbox, renderedItems(snapshot, run), new Set(drawn)).items.map(item => item.id);
+
+test('a queued message waits exactly until the conversation shows that item', () => {
+  const snapshot: Snapshot = { messages: [], running: { prompt: 'same text', queued: 'first' } };
+  let run = applyEvent({ ...emptyRun(), prompt: 'same text' }, { event: 'began', at: 0, run: '1' });
+  const claimed = queued({ first: 'claimed', a: 'claimed', b: 'pending' });
+  assert.deepEqual(waitingIds(claimed, snapshot, run), ['a', 'b']);
+  // The host saved it before this window drew it.
+  const behind = mergeOutbox(claimed, queued({ b: 'pending' }, ['first', 'a']));
+  assert.deepEqual(waitingIds(behind, snapshot, run), ['a', 'b']);
+  run = applyEvent(run, { event: 'steered', at: 1, prompt: 'same text', queued: 'a' });
+  assert.deepEqual(waitingIds(behind, snapshot, run), ['b']);
+  assert.deepEqual(waitingIds(claimed, snapshot, run), ['b'], 'a late poll brings nothing back');
+});
+
+test('a drawn message returns to the queue only when its delivery is unconfirmed', () => {
+  const snapshot: Snapshot = { messages: [] };
+  assert.deepEqual(waitingIds(queued({ a: 'claimed' }), snapshot, undefined, ['a']), []);
+  assert.deepEqual(waitingIds(queued({ a: 'needs_review' }), snapshot, undefined, ['a']), ['a']);
+  assert.deepEqual(mergeOutbox(queued({ a: 'pending' }), queued({})).items, [], 'withdrawn, not delivered');
+});
+
+test('saved steering is shown as a message and names its queue item', () => {
+  const steer = '<user_message>\nThe user sent this while you were working. Take it into account as you go on:\n\nUse the other file\n</user_message>';
+  const messages: SavedMessage[] = [
+    { role: 'user', content: [{ type: 'text', text: 'Start', native: { item: { hey_outbox_id: 'a' } } }] },
+    { role: 'assistant', content: [{ type: 'toolcall', id: 'x', function: { name: 'read', arguments: {} } }] },
+    { role: 'user', content: [{ type: 'toolresult', id: 'x', content: [{ type: 'text', text: 'contents' }, { type: 'text', text: steer, native: { item: { hey_outbox_id: 'b' } } }] }] },
+  ];
+  assert.deepEqual([...renderedItems({ messages })], ['a', 'b']);
+  const parts = historyRows(messages)[1].parts!;
+  assert.equal(parts[0].kind === 'tool' && toolResult(parts[0].result), 'contents');
+  assert.deepEqual(parts[1], { kind: 'steer', text: 'Use the other file' });
 });

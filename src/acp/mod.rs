@@ -264,19 +264,23 @@ fn replay(
                             send(SessionUpdate::UserMessageChunk(chunk(text.text.clone())))
                         }
                         UserContent::ToolResult(result) => {
+                            let (result, steered) = crate::steer::split(result.clone());
                             let status = match result.is_error {
                                 true => ToolCallStatus::Failed,
                                 false => ToolCallStatus::Completed,
                             };
                             let fields = ToolCallUpdateFields::new().status(status).content(vec![
                                 ToolCallContent::Content(Content::new(ContentBlock::from(
-                                    crate::render::result_text(result),
+                                    crate::render::result_text(&result),
                                 ))),
                             ]);
                             send(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
                                 result.call.wire().into_owned(),
                                 fields,
                             )));
+                            for sent in steered {
+                                send(SessionUpdate::UserMessageChunk(chunk(sent.prompt)));
+                            }
                         }
                         _ => {}
                     }
@@ -384,6 +388,7 @@ async fn prompt(
         };
         match event? {
             Event::Text { text } => send(SessionUpdate::AgentMessageChunk(chunk(text))),
+            Event::Steered { prompt, .. } => send(SessionUpdate::UserMessageChunk(chunk(prompt))),
             Event::Reasoning { text } => send(SessionUpdate::AgentThoughtChunk(chunk(text))),
             Event::ToolCall {
                 name, args, call, ..

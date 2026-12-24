@@ -29,18 +29,18 @@ export interface Model { reference: string; name?: string; thinking: boolean; co
 export interface Attachment { kind: 'file' | 'image' | 'pdf'; path: string; text?: string; media_type?: string; data?: string }
 export interface Draft { text: string; files: Attachment[] }
 export const emptyDraft: Draft = { text: '', files: [] };
-export interface Outbox { paused: boolean; items: { id: string; kind: string; prompt: string; state: string }[] }
+export interface Outbox { paused: boolean; items: { id: string; kind: string; prompt: string; state: string }[]; delivered?: string[] }
 export interface Project { name?: string; paths?: unknown; [key: string]: unknown }
 export interface Request { prompt: string; attachments: Attachment[]; model: string; thinking: string | null; system_prompt: string | null; goal: string | null; task: 'answer' | 'compact'; surface: 'json' }
-export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: { prompt: string } | null; history_start?: number; last_message_at?: number }
+export interface Snapshot { messages: SavedMessage[]; plan?: boolean; running?: { prompt: string; queued?: string } | null; history_start?: number; last_message_at?: number }
 export interface SavedMessage { role: string; content: Block[] }
-export interface Block { type: string; text?: string; id?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string }
+export interface Block { type: string; text?: string; id?: unknown; call_id?: unknown; content?: unknown; function?: { name: string; arguments: unknown }; data?: unknown; media_type?: string; native?: { item?: { hey_outbox_id?: unknown } } }
 export interface Ask { kind: string; question?: string; choices?: string[]; plan?: string; name?: string; agent?: string; machine?: string; path?: string }
 interface Duration { secs: number; nanos: number }
 export interface Event {
   event: string; at?: number; run?: string; id?: number; ask?: Ask; action?: Record<string, unknown>;
   text?: string; name?: string; args?: string; machine?: string; call?: unknown; result?: Block;
-  prompt?: string; on?: boolean; summary?: string; agent?: string; label?: string; step?: Event;
+  prompt?: string; queued?: string; on?: boolean; summary?: string; agent?: string; label?: string; step?: Event;
   ending?: { outcome: string; error?: string }; error?: string | null; duration?: Duration; saved?: number; tokens?: number;
 }
 
@@ -86,7 +86,7 @@ export async function readFiles(files: FileList | File[]): Promise<Attachment[]>
 }
 
 export type Part =
-  | { kind: 'text' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean }
+  | { kind: 'text' | 'notice' | 'steer' | 'summary'; text: string; closed?: boolean; queued?: string }
   | { kind: 'thought'; closed?: boolean; duration?: Duration }
   | { kind: 'agent'; id: string; label: string; done?: boolean; error?: string; parts?: Part[] }
   | { kind: 'image'; src: string; alt: string }
@@ -152,7 +152,7 @@ function reduceEvent(run: Run, e: Event): Run {
     }
     case 'tool_result': if (e.result) next.parts = addResult(run.parts, e.result); next.status = 'Waiting for model'; break;
     case 'notice': case 'steered': case 'compacted': case 'attached':
-      push({ kind: { notice: 'notice', steered: 'steer', compacted: 'summary', attached: 'notice' }[e.event] as 'notice' | 'steer' | 'summary', text: e.text ?? e.prompt ?? e.summary ?? `Attached ${e.name}` }); break;
+      push({ kind: { notice: 'notice', steered: 'steer', compacted: 'summary', attached: 'notice' }[e.event] as 'notice' | 'steer' | 'summary', text: e.text ?? e.prompt ?? e.summary ?? `Attached ${e.name}`, ...(e.queued && { queued: e.queued }) }); break;
     case 'agent_started': push({ kind: 'agent', id: e.agent ?? '', label: e.label ?? 'Subagent' }); break;
     case 'agent': case 'agent_ended': {
       const index = run.parts.findLastIndex(p => p.kind === 'agent' && p.id === e.agent);
@@ -192,6 +192,53 @@ function hidden(text: string) {
     || text === 'The hey host restarted while you were answering, which stopped your reply. Carry on from where you left off, unless it was already done.';
 }
 
+const steerPrefix = '<user_message>\nThe user sent this while you were working. Take it into account as you go on:\n\n';
+const steerSuffix = '\n</user_message>';
+// The host hands steering to the model inside a tool result; it is still the user's message.
+function splitSteers(result: Block): { result: Block; steers: Part[] } {
+  if (!Array.isArray(result.content)) return { result, steers: [] };
+  const steers: Part[] = [];
+  const content = (result.content as Block[]).filter(block => {
+    const text = block?.text;
+    if (typeof text !== 'string') return true;
+    if (text.startsWith(steerPrefix) && text.endsWith(steerSuffix)) steers.push({ kind: 'steer', text: text.slice(steerPrefix.length, -steerSuffix.length) });
+    else if (!steers.length || !hidden(text)) return true;
+    return false;
+  });
+  return steers.length ? { result: { ...result, content }, steers } : { result, steers };
+}
+
+/** Outbox items the conversation shows: saved, running, or steered into the live reply. */
+export function renderedItems(snapshot: Snapshot, run?: Run): Set<string> {
+  const ids = new Set<string>();
+  const add = (id: unknown) => { if (typeof id === 'string') ids.add(id); };
+  const scan = (blocks: unknown) => {
+    if (Array.isArray(blocks)) for (const block of blocks as Block[]) {
+      add(block?.native?.item?.hey_outbox_id);
+      if (block?.type === 'toolresult') scan(block.content);
+    }
+  };
+  for (const message of snapshot.messages) if (message.role === 'user') scan(message.content);
+  if (run) {
+    add(snapshot.running?.queued);
+    for (const part of run.parts) if (part.kind === 'steer') add(part.queued);
+  }
+  return ids;
+}
+
+/** Keep a delivered item until the conversation that holds it has been read. */
+export function mergeOutbox(before: Outbox | undefined, next: Outbox): Outbox {
+  const delivered = new Set(next.delivered);
+  const listed = new Set(next.items.map(item => item.id));
+  const unread = before?.items.filter(item => delivered.has(item.id) && !listed.has(item.id)).map(item => ({ ...item, state: 'claimed' })) ?? [];
+  return unread.length ? { ...next, items: [...unread, ...next.items] } : next;
+}
+
+/** What still waits. `drawn` outlives `rendered` when a message leaves the loaded history. */
+export function waitingOutbox(outbox: Outbox, rendered: ReadonlySet<string>, drawn: ReadonlySet<string>): Outbox {
+  return { ...outbox, items: outbox.items.filter(item => !rendered.has(item.id) && (item.state === 'needs_review' || !drawn.has(item.id))) };
+}
+
 export function historyRows(messages: SavedMessage[], start = 0): Row[] {
   const rows: Row[] = [];
   let parts: Part[] = [];
@@ -212,7 +259,7 @@ export function historyRows(messages: SavedMessage[], start = 0): Row[] {
       }
     }
     if (m.role === 'user') {
-      for (const b of blocks) if (b.type === 'toolresult') { if (!parts.length) replyStart = i; parts = addResult(parts, b); }
+      for (const b of blocks) if (b.type === 'toolresult') { if (!parts.length) replyStart = i; const { result, steers } = splitSteers(b); parts = [...addResult(parts, result), ...steers]; }
       const text = blocks.flatMap(b => b.type === 'text' && b.text?.trim() && !hidden(b.text) ? [b.text] : []).join('\n\n');
       const images = blocks.filter(b => b.type === 'image').map(imageUrl).filter((value): value is string => !!value);
       if (text || images.length) {

@@ -24,8 +24,46 @@ class SharedOutboxTest {
             assertFalse(shared.last().removable)
             snapshot("[]")
             assertTrue(client.outbox("same-thread").items.isEmpty())
-            repeat(3) { assertEquals("/v1/threads/same-thread/outbox", server.takeRequest().path) }
+            repeat(3) { assertEquals("/v1/threads/same-thread/outbox?claimed=true", server.takeRequest().path) }
         }
+    }
+
+    private fun shared(items: String, delivered: String = "[]") = SharedOutbox.read(
+        parseLine("""{"paused":false,"items":[$items],"delivered":$delivered}""").requiredObject())
+
+    private fun row(id: String, state: String) = """{"id":"$id","kind":"steer","prompt":"same text","state":"$state"}"""
+
+    private fun SharedOutbox.ids(transcript: Transcript, drawn: Set<String> = emptySet()) =
+        waiting(transcript.queued, drawn).items.map { it.id }
+
+    @Test
+    fun aMessageWaitsExactlyUntilTheConversationShowsIt() {
+        val open = Transcript.snapshot(parseLine("""{"messages":[],"running":{"prompt":"same text","queued":"first"}}""").requiredObject())
+            .event(parseLine("""{"event":"began","at":0,"run":7}""").requiredObject())
+        val claimed = shared(listOf(row("first", "claimed"), row("a", "claimed"), row("b", "pending")).joinToString(","))
+        assertEquals(listOf("a", "b"), claimed.ids(open))
+        // Saved on the host before this phone read the conversation.
+        val behind = shared(row("b", "pending"), """["first","a"]""").following(claimed)
+        assertEquals(listOf("a", "b"), behind.ids(open))
+        // Only the same item leaves, though both have the same text, and a late read brings nothing back.
+        val steered = open.event(parseLine("""{"event":"steered","at":1,"prompt":"same text","queued":"a"}""").requiredObject())
+        assertEquals(listOf("b"), behind.ids(steered))
+        assertEquals(listOf("b"), claimed.ids(steered))
+    }
+
+    @Test
+    fun savedMessagesNameTheirItemsAndUnconfirmedOnesReturn() {
+        val saved = Transcript.snapshot(parseLine("""{"messages":[
+            {"role":"user","content":[{"type":"text","text":"same text","native":{"item":{"hey_outbox_id":"a"}}}]},
+            {"role":"user","content":[{"type":"toolresult","content":[{"type":"text","text":"done"},
+                {"type":"text","text":"steer","native":{"item":{"hey_outbox_id":"b"}}}]}]}]}""").requiredObject())
+        assertEquals(setOf("a", "b"), saved.queued)
+        val empty = Transcript.snapshot(parseLine("""{"messages":[]}""").requiredObject())
+        val drawn = setOf("a", "b")
+        assertEquals(emptyList<String>(), shared(row("a", "claimed")).ids(empty, drawn))
+        assertEquals(listOf("a"), shared(row("a", "needs_review")).ids(empty, drawn))
+        // Withdrawn elsewhere, not delivered.
+        assertEquals(emptyList<String>(), shared("").following(shared(row("c", "pending"))).ids(empty))
     }
 
     @Test
