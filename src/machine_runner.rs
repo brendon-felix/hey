@@ -1,7 +1,7 @@
 //! Opt-in broker for conversation-independent machine runners.
 //! Runner credentials are accepted only on the two runner endpoints.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod client;
 
 use std::{

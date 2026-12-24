@@ -1,5 +1,11 @@
 # Agent harness audit follow-through
 
+## Windows machine runner
+
+- Goal: run an enrolled `hey --machine-runner` natively on Windows with bounded reads and separately opted-in shell execution.
+- Reproduced: the previous Windows binary rejects runner mode before enrollment.
+- Verification: Linux Rust checks, Windows-target checks, then a native Windows CI run and an enrolled `imkant` smoke test when its client can lend tools.
+
 **Goal:** Make delegation, workspace routing, tools, artifacts, and continuity easier for models to use. Check each change against a recorded failure shape or a regression test. Keep approvals and undo intact; don't change the live host merely by changing the checkout.
 
 - [x] Accept missing, null, empty, and whitespace-only subagent IDs as launches; preserve real follow-up IDs. Regression reproduced before the fix and passed afterward.

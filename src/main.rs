@@ -251,7 +251,7 @@ async fn run(args: Args) -> Result<ExitCode> {
         "--runner-registry requires --serve"
     );
     if let Some(path) = &args.machine_runner {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let _ = tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
@@ -263,10 +263,10 @@ async fn run(args: Args) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
-            anyhow::bail!("machine runners require macOS or Linux in this release");
+            anyhow::bail!("machine runners require macOS, Linux, or Windows");
         }
     }
     if args.print || args.json || args.acp || args.background {

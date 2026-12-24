@@ -2,7 +2,7 @@
 
 A machine runner lets an agent on a hosted `hey` server read text files or, when explicitly enabled,
 run commands on a named machine, even when no interactive client from that machine is in the conversation. The runner is a separate
-macOS or Linux process. It polls the host for work; it does not join, follow, or share a conversation
+macOS, Linux, or Windows process. It polls the host for work; it does not join, follow, or share a conversation
 and does not need the host's conversation token or model credentials. The file contents it returns
 are visible to the requesting agent as tool output.
 
@@ -15,8 +15,8 @@ hard-linked files are rejected. Use a dedicated root containing only files you i
 your home directory or a workspace with secrets. A runner that isn't polling (for example, because
 the machine is asleep) returns an unavailable error rather than queueing work for later.
 
-Windows runners and standalone local-agent controllers are not supported: the controller must
-be a `hey --serve` host with the runner broker enabled.
+The controller must be a `hey --serve` host with the runner broker enabled. Standalone local-agent
+controllers are not supported.
 
 ## Enroll one runner
 
@@ -25,7 +25,9 @@ be a `hey --serve` host with the runner broker enabled.
    never the conversation server token. Install matching token files on the host and runner over
    a secure channel. Keep the token out of TOML, command arguments, and logs. The runner's file
    must be a private regular file owned by the account running it (`chmod 600`), separate from
-   the config and outside the read root. Keep the host copy private and readable by `hey --serve`.
+   the config and outside the read root. On Windows, use a local volume with ACLs and give only the
+   runner account access to the token file (see below). Keep the host copy private and readable
+   by `hey --serve`.
 2. On the host, create a TOML registry such as `/etc/hey/runners.toml`. Use the same name on
    both sides (1–63 lowercase ASCII letters, digits, or hyphens). The host token path must be
    absolute:
@@ -66,6 +68,31 @@ be a `hey --serve` host with the runner broker enabled.
    In a conversation on the enrolled host, ask the agent to read a known, non-sensitive file using
    `runner_read` and approve the call.
 
+### Windows token file and paths
+
+Create a private token directory as the account that will run Hey. Before putting the shared
+credential in it, remove inherited access and grant the current account access:
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'HeyRunner'
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+New-Item -ItemType Directory -Force $dir | Out-Null
+icacls.exe $dir /inheritance:r /grant:r "${account}:(OI)(CI)F"
+```
+
+Place `runner.token` and `runner.toml` there. Use TOML literal strings for Windows paths (single
+quotes), or paths relative to `runner.toml`. Use a separate, local directory as the read root:
+
+```toml
+url = 'https://runners.example.com'
+name = 'build-win'
+token_file = 'runner.token'
+root = 'C:\Users\alex\Shared\hey-readonly'
+```
+
+Run `hey.exe --machine-runner "$dir\runner.toml"` to verify the enrollment. Job paths use `/`
+separators even on Windows, e.g. `reports/summary.txt`.
+
 ## Enable non-interactive commands (optional)
 
 Upgrade both binaries, then set `allow_exec = true` in the runner's section of the **host
@@ -79,21 +106,23 @@ read-only by default; older runners can still read but cannot receive commands.
 {"runner":"build-mac","command":"hostname; pwd","timeout_secs":10}
 ```
 
-This runs `/bin/sh -c` without stdin, starting in the configured root. It returns an exit
-status and bounded output (up to 32 KiB including status). The timeout defaults to 30 seconds
+This runs `/bin/sh -c` on Unix or the built-in Windows PowerShell on Windows, without stdin
+or shell profiles, starting in the configured root. It returns an exit status and bounded output
+(up to 32 KiB including status). On Windows, use PowerShell syntax, e.g. `hostname; Get-Location`. The timeout defaults to 30 seconds
 and accepts 1–120 seconds. Jobs are not queued or replayed. A lost response does not imply the
 command didn't run. This is not an interactive login or persistent background-process manager.
 
 **The root is a working directory, not a sandbox.** Commands can read and write anything the
-runner account can access and can use its network. A timeout is not a security boundary: processes
-that leave the original process group can survive it. Only enable this for a trusted host and use a
+runner account can access and can use its network. A timeout is not a security boundary: on Unix,
+processes that leave the original process group can survive it; on Windows, the runner closes a
+Job Object to terminate its process tree. Only enable this for a trusted host and use a
 dedicated, least-privilege OS account where possible. Don't run the runner as root.
 
 ## Run at login
 
-These examples start the runner as an ordinary user, not as root. Change the binary and config
-paths for your installation. They don't automatically restart after an authentication rejection.
-Neither example keeps a sleeping machine available.
+These examples start the runner as an ordinary user, not as root or administrator. Change the
+binary and config paths for your installation. They don't automatically restart after an
+authentication rejection and do not keep a sleeping machine available.
 
 ### macOS: launchd LaunchAgent
 
@@ -149,6 +178,27 @@ systemctl --user enable --now hey-machine-runner.service
 
 Use `systemctl --user stop hey-machine-runner.service` to stop it, or `disable --now` to also
 remove it from future logins. Use `start` to restart a stopped, enabled unit.
+
+### Windows: Task Scheduler
+
+Run in PowerShell as the ordinary user who owns the token file:
+
+```powershell
+$exe = (Get-Command hey.exe -CommandType Application).Source
+$config = Join-Path $env:LOCALAPPDATA 'HeyRunner\runner.toml'
+$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$action = New-ScheduledTaskAction -Execute $exe -Argument ('--machine-runner "{0}"' -f $config)
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'Hey Machine Runner' -Action $action -Trigger $trigger `
+    -Principal $principal -Settings $settings
+Start-ScheduledTask -TaskName 'Hey Machine Runner'
+```
+
+Use `Stop-ScheduledTask -TaskName 'Hey Machine Runner'` to stop it, or
+`Unregister-ScheduledTask -TaskName 'Hey Machine Runner'` to remove it.
 
 ## Revoke or rotate
 

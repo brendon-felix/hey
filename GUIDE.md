@@ -1093,8 +1093,8 @@ answer in progress, but not the conversation before it.
 
 ### Machine runners (pilot)
 
-A hosted agent can read bounded text files from an enrolled macOS or Linux machine without an
-interactive client sharing the conversation. Shell commands require a separate opt-in.
+A hosted agent can read bounded text files from an enrolled macOS, Linux, or Windows machine
+without an interactive client sharing the conversation. Shell commands require a separate opt-in.
 Enable runners on the host with
 `hey --serve --runner-registry FILE` and start the enrolled machine with `hey --machine-runner FILE`.
 The broker listens separately on `127.0.0.1:7701` and uses a distinct runner token. See the

@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Support native Windows machine runners for bounded reads and separately enabled shell commands.
+
 - Give Hey Desktop wider, soft-wrapped tool inspectors and expandable activity groups, including readable reasoning and nested live subagent actions.
 
 - Keep Copilot replies going when it rejects an MCP tool schema: normalize open dictionaries and retry rejected direct tools through the existing gateway.

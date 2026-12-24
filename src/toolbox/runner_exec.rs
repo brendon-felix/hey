@@ -17,7 +17,7 @@ pub(super) struct RunnerExec(pub(super) Vec<String>);
 pub(super) struct Args {
     /// The exact enrolled runner name, not a client machine name.
     runner: String,
-    /// The command passed to /bin/sh -c on that runner, with no stdin.
+    /// A command for the runner's shell: /bin/sh on Unix or Windows PowerShell on Windows.
     command: String,
     /// Maximum run time, from 1 to 120 seconds (default: 30).
     timeout_secs: Option<u64>,
