@@ -15,6 +15,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 - Sign in to Streamable HTTP MCP servers with OAuth using `hey --mcp-login` and remove local credentials with `hey --mcp-logout`.
 - Confirm queued follow-ups and steering from the saved conversation, even if the answer stopped or the host restarted before clearing its queue.
 - Refresh Hey Desktop on macOS with system window corners, a flush sidebar, and a compact title bar that frosts on interaction or when content scrolls behind it.
+- Soften the macOS title bar's frost so more of the content behind it remains visible.
 - Shorten the README and move the full reference to the user guide.
 - Compact and continue when an assembled model request exceeds hey's local context budget, if summarizing older history makes it fit.
 - Use Copilot's reported model limits when available instead of falling back to a generic context budget.

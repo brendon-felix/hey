@@ -347,8 +347,8 @@ html:has(.mac),html:has(.mac) body { background:transparent; }
 .mac:has(.sidebar-toggle:is(:hover,:focus-visible)) .toolbar::before { opacity:1; }
 @supports (color:color-mix(in srgb,black,white)) and ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))) {
   .mac .toolbar::before {
-    background:color-mix(in srgb,var(--titlebar-surface) 58%,transparent);
-    -webkit-backdrop-filter:blur(22px) saturate(160%); backdrop-filter:blur(22px) saturate(160%);
+    background:color-mix(in srgb,var(--titlebar-surface) 50%,transparent);
+    -webkit-backdrop-filter:blur(10px) saturate(140%); backdrop-filter:blur(10px) saturate(140%);
   }
 }
 .mac .sidebar-toggle {
