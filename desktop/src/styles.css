@@ -32,6 +32,9 @@ button { border:0; background:none; padding:0; cursor:default; }
 button:disabled { opacity:.38; }
 button:not(:disabled):hover { cursor:pointer; }
 button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible { outline:2px solid var(--ring); outline-offset:2px; }
+/* focusRing.ts marks keyboard navigation. Sidebar rows keep their ring because
+   Vim motions move through them too. */
+:root:not([data-keyboard-focus]) :focus-visible:not(.thread-link) { outline:none; }
 button svg { flex:none; }
 button svg:not([width]), .icon-button svg { width:16px; height:16px; }
 ::selection { background:var(--selected); }
@@ -222,7 +225,8 @@ span.activity-failure,.action-row span.action-failure { display:inline-flex; ali
 .composer textarea::placeholder { color:var(--faint); }
 .vim-editor { min-width:0; color:var(--ink); font-size:14px; }
 .vim-editor .cm-editor { border-radius:8px; }
-.vim-editor .cm-editor:focus-within,.composer textarea:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+.vim-editor .cm-editor.cm-focused { outline:none; }
+:root[data-keyboard-focus] .vim-editor .cm-editor.cm-focused,.composer textarea:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
 .vim-editor .cm-scroller { min-height:49px; max-height:168px; font:inherit; line-height:1.45; }
 .vim-editor .cm-content { padding:7px 4px 3px; }
 /* drawSelection supplies the blinking Insert caret; Vim swaps in its own
@@ -240,7 +244,7 @@ span.activity-failure,.action-row span.action-failure { display:inline-flex; ali
 .shortcut-guide { margin:0; }
 .shortcut-guide > div { display:grid; grid-template-columns:125px 1fr; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
 .shortcut-guide dd { margin:0; }
-.transcript-scroll:focus-visible { outline:1px solid var(--ring); outline-offset:-2px; }
+.main-pane:focus-visible,.transcript-scroll:focus-visible { outline:none; }
 .composer-bar { display:flex; gap:6px; align-items:center; }
 .composer-spacer { flex:1; }
 .vim-mode-badge { align-self:center; flex:none; padding:2px 7px; border-radius:999px; background:var(--inset); color:var(--muted); font-size:11px; line-height:16px; white-space:nowrap; }

@@ -13,6 +13,7 @@ import type { ToolPart } from './protocol';
 import { VimEditor, type VimHandle } from './VimEditor';
 import { ViNavigation } from './viNavigation';
 import { desktopShortcut, type DesktopAction } from './shortcuts';
+import { trackFocusRing } from './focusRing';
 import { mentionAt, mentionChoices, replaceMention, type Mention, type MentionChoice, type Skill } from './mentions';
 import { TasksPanel, useTasks } from './Tasks';
 import { MemoriesManager, ProjectsManager } from './Managers';
@@ -1032,4 +1033,5 @@ function EditSheet({ sheet, busy, submit, close, vimEnabled, onDirty }: { sheet:
   </form>;
 }
 
+trackFocusRing();
 createRoot(document.getElementById('root')!).render(<App />);

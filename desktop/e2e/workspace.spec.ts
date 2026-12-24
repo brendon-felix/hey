@@ -265,6 +265,7 @@ test('settings navigate by keyboard at a compact width and restore focus', async
   await page.keyboard.press('Meta+,');
   const dialog = page.getByRole('dialog', { name: 'Hey settings' });
   await expect(dialog.getByRole('heading', { name: 'Appearance' })).toBeFocused();
+  await expect(dialog.getByRole('heading', { name: 'Appearance' })).toHaveCSS('outline-style', 'none');
   await expect(dialog.getByRole('option', { name: 'System', exact: true })).toHaveJSProperty('selected', true);
   await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
   await expect(dialog.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeFocused();
@@ -962,6 +963,42 @@ for (const mode of ['docked', 'overlay'] as const) {
   });
 }
 
+for (const mode of ['plain', 'Vim']) {
+  test(`${mode} composer shows a focus ring only after Tab, until a key is used in it`, async ({ page }) => {
+    const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+    const ring = page.locator(mode === 'Vim' ? '.composer .cm-editor' : '.composer textarea');
+    const tabIn = async () => {
+      await page.keyboard.press('Shift+Tab');
+      await expect(editor).not.toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(editor).toBeFocused();
+      await expect(ring).toHaveCSS('outline-style', 'solid');
+    };
+    await editor.focus();
+    await expect(editor).toBeFocused();
+    await expect(ring).toHaveCSS('outline-style', 'none');
+    await tabIn();
+    await page.keyboard.type('a');
+    await expect(ring).toHaveCSS('outline-style', 'none');
+    if (mode === 'Vim') {
+      await page.keyboard.press('Escape');
+      await tabIn();
+      await page.keyboard.press('h');
+      await expect(ring).toHaveCSS('outline-style', 'none');
+    }
+    await tabIn();
+    await editor.click();
+    await expect(ring).toHaveCSS('outline-style', 'none');
+
+    await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
+    const transcript = page.getByLabel('Conversation transcript');
+    await editor.focus();
+    for (let i = 0; i < 20 && !await transcript.evaluate(el => el === document.activeElement); i++) await page.keyboard.press('Shift+Tab');
+    await expect(transcript).toBeFocused();
+    await expect(transcript).toHaveCSS('outline-style', 'none');
+  });
+}
+
 test('Vim edits and undo stay inside the draft; pane motions do not type or send', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   await expect(editor).toBeFocused();
@@ -1000,6 +1037,7 @@ test('Vim edits and undo stay inside the draft; pane motions do not type or send
   await expect(search).toHaveValue('Beta');
   await page.keyboard.press('Control+n');
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Beta notes' })).toBeFocused();
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Beta notes' })).toHaveCSS('outline-style', 'solid');
 });
 
 test('render rich content, fall back to source, and only request remote images on click', async ({ page }) => {

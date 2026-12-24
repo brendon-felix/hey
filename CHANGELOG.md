@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Show Hey Desktop focus rings only during keyboard navigation. The composer's ring clears on typing or Vim motions, and the conversation pane and Settings headings no longer have one.
 - Show each queued or steering message exactly once in every client: it stays in the queue until the conversation shows it, and leaves the queue in the same update.
 - Make Hey Desktop tool details compact and readable: adjacent calls of a kind open together, inputs sit with their output, and running calls stream live. Match parallel results to the call they answer.
 - Simplify the Android app: a plain new-conversation screen, shorter setup, settings and plan review, and quieter pending messages.
