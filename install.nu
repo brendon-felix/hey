@@ -12,6 +12,7 @@ def main [
     --bundle-only  # Build without installing
     --offline      # Use installed npm dependencies and cached Cargo crates
     --open         # Launch Hey after installing (macOS only)
+    --local        # Compile here even if fermi-build is available (macOS only)
 ] {
     let os = $nu.os-info.name
     if $os not-in [macos windows linux] {
@@ -37,8 +38,25 @@ def main [
             if not $bundle_only and (ps | where name == 'hey-desktop' | is-not-empty) {
                 error make {msg: 'Quit Hey Desktop before reinstalling it.'}
             }
-            with-env {APPLE_SIGNING_IDENTITY: '-'} {
-                checked npm run tauri -- build --bundles app -- --locked
+            # With fermi-build on PATH, compile on fermi; bundling and signing need macOS.
+            let remote = (not $local and $nu.os-info.arch == 'aarch64' and (which fermi-build | is-not-empty))
+            let release = if $remote {
+                let target = 'aarch64-apple-darwin'
+                let release = ($metadata.target_directory | path join $target release)
+                let npm = if $offline { 'npm ci --offline' } else { 'npm ci' }
+                let env_args = if $offline { [--env CARGO_NET_OFFLINE=true] } else { [] }
+                (checked fermi-build --mac --root .. --dir desktop ...$env_args
+                    --get $'($target)/release/hey-desktop=($release | path join hey-desktop)'
+                    -- sh -c $'($npm) && npm run tauri -- build --no-bundle --target ($target) --runner cargo-zigbuild -- --locked')
+                with-env {APPLE_SIGNING_IDENTITY: '-'} {
+                    checked npm run tauri -- bundle --bundles app --target $target
+                }
+                $release
+            } else {
+                with-env {APPLE_SIGNING_IDENTITY: '-'} {
+                    checked npm run tauri -- build --bundles app -- --locked
+                }
+                $release
             }
             let app = ($release | path join bundle macos Hey.app)
             checked codesign --verify --deep --strict $app
