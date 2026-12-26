@@ -16,28 +16,40 @@ pub(super) const PREVIEW_LINES: usize = 5;
 /// Whether calls to `name` show what they change in a file, rather than
 /// what they give back.
 pub(super) fn shows_changes(name: &str) -> bool {
-    matches!(name, "write" | "edit")
+    matches!(name, "write" | "edit" | "edit_many")
 }
 
 /// The lines a call to `write` or `edit` adds and removes in its file, for
-/// each place it changes.
+/// each place it changes. Those of `edit_many` follow a [`Mark::Printed`]
+/// line naming their file.
 pub(super) fn changes(name: &str, args: &str) -> Option<Vec<Vec<(Mark, String)>>> {
     let args = serde_json::Value::Object(tool_args(args)?);
+    let edited = |edit: &EditArgs| -> Vec<Vec<(Mark, String)>> {
+        edit.edits
+            .iter()
+            .map(|edit| {
+                diff(&edit.old_text, &edit.new_text)
+                    .into_iter()
+                    .map(|(mark, line)| (mark, line.to_owned()))
+                    .collect()
+            })
+            .collect()
+    };
     let hunks = match name {
         "write" => {
             let write = serde_json::from_value::<WriteArgs>(args).ok()?;
             let lines = write.content.lines();
             vec![lines.map(|line| (Mark::Added, line.to_owned())).collect()]
         }
-        "edit" => {
-            let edit = serde_json::from_value::<EditArgs>(args).ok()?;
-            edit.edits
+        "edit" => edited(&serde_json::from_value(args).ok()?),
+        "edit_many" => {
+            let batch = serde_json::from_value::<crate::edit_many::Args>(args).ok()?;
+            batch
+                .files
                 .iter()
-                .map(|edit| {
-                    diff(&edit.old_text, &edit.new_text)
-                        .into_iter()
-                        .map(|(mark, line)| (mark, line.to_owned()))
-                        .collect()
+                .flat_map(|file| {
+                    let name = vec![(Mark::Printed, file.path.clone())];
+                    std::iter::once(name).chain(edited(file))
                 })
                 .collect()
         }
@@ -105,7 +117,7 @@ pub(super) fn summary(text: &str) -> String {
 pub(super) fn keeps_outcome(name: &str) -> bool {
     matches!(
         name,
-        "shell" | "bash" | "edit" | "write" | "move" | "delete"
+        "shell" | "bash" | "edit" | "edit_many" | "write" | "move" | "delete"
     )
 }
 
@@ -171,6 +183,7 @@ pub(crate) fn file_outcome(name: &str, path: Option<&str>, text: &str) -> Option
             .and_then(|rest| rest.strip_prefix(path?))
             .and_then(|rest| rest.strip_prefix(": "))
             .unwrap_or("edited"),
+        "edit_many" => first.strip_prefix("Edited ").unwrap_or("edited"),
         "write" if first.starts_with("Created ") => "created",
         "write" if first.starts_with("Replaced ") => {
             if let Some(had) = first
@@ -305,6 +318,10 @@ mod tests {
                 "Edited a:b.rs: 3 replacements, lines 1, 3, 5 (+2 lines).\n[lines 1-5]\nbody"
             ),
             Some("3 replacements, lines 1, 3, 5 (+2 lines)".into())
+        );
+        assert_eq!(
+            file_outcome("edit_many", None, "Edited 2 files.\n\nEdited a: line 1."),
+            Some("2 files".into())
         );
         assert_eq!(
             file_outcome("write", Some("new.rs"), "Created new.rs."),

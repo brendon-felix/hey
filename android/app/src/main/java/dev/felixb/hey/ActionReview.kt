@@ -144,6 +144,7 @@ private fun actionTitle(call: ReplySection.Call): String = when (call.name) {
     "move" -> "Move file"
     "delete" -> "Delete file"
     "edit" -> "File edit"
+    "edit_many" -> "File edits"
     "skill" -> "Load skill"
     "web_search" -> "Web search"
     "fetch" -> "Fetch page"

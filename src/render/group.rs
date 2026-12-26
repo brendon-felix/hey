@@ -39,7 +39,7 @@ impl Kind {
             "search" => Self::Search,
             "web_search" => Self::WebSearch,
             "list" => Self::List,
-            "edit" | "write" | "move" | "delete" => Self::Edit,
+            "edit" | "edit_many" | "write" | "move" | "delete" => Self::Edit,
             "fetch" => Self::Fetch,
             "recall_memory" => Self::Memory,
             "skill" => Self::Skill,

@@ -387,6 +387,11 @@ pub fn files(tool: DynamicTool, turn: Arc<Turn>, base: Option<PathBuf>) -> Dynam
                 for path in batch.paths() {
                     turn.keep(&rig_tools::fs::resolve(base.as_deref(), path));
                 }
+            } else if tool.name().as_str() == "edit_many" {
+                let batch = crate::edit_many::Args::parse(&args)?;
+                for path in batch.paths() {
+                    turn.keep(&rig_tools::fs::resolve(base.as_deref(), path));
+                }
             } else {
                 for name in ["path", "from", "to"] {
                     if let Some(path) = args.get(name).and_then(Value::as_str) {
@@ -586,6 +591,41 @@ mod tests {
         assert_eq!(fs::read(root.join("a")).unwrap(), b"first");
         assert_eq!(fs::read(root.join("b")).unwrap(), b"second");
         assert!(!root.join("first").exists() && !root.join("second").exists());
+    }
+
+    #[tokio::test]
+    async fn undo_restores_every_file_of_an_edit_batch() {
+        let base = scratch("undo-edit-many");
+        let (root, data) = (base.join("work"), base.join("data"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a"), "one").unwrap();
+        fs::write(root.join("b"), "two").unwrap();
+        let checkpoints = Checkpoints::new(&data, root.clone());
+        let id = SessionId::new();
+        let tool = files(
+            crate::toolbox::dynamic(crate::edit_many::EditMany {
+                workspace: Arc::new(crate::workbench::Fenced::new(Vec::new())),
+                base: Some(root.clone()),
+                confine: false,
+                seen: Default::default(),
+            }),
+            checkpoints.turn(&id),
+            Some(root.clone()),
+        );
+        tool.run(serde_json::json!({"files": [
+            {"file_path": "a", "old_string": "one", "new_string": "1"},
+            {"path": "b", "edits": [{"old_text": "two", "new_text": "2"}]}
+        ]}))
+        .await
+        .unwrap();
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "2");
+        drop(tool);
+        let undone = checkpoints.undo(&id).unwrap().unwrap();
+        assert_eq!(undone.restored.len(), 2, "{undone:?}");
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(root.join("b")).unwrap(), "two");
+        fs::remove_dir_all(&base).ok();
     }
 
     #[tokio::test]

@@ -35,6 +35,7 @@ const DIRECT: &[&str] = &[
     "list",
     "search",
     "edit",
+    "edit_many",
     "write",
     "shell",
     "fetch",

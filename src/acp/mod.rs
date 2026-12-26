@@ -496,7 +496,7 @@ fn title(name: &str, input: Option<&serde_json::Value>) -> String {
 fn kind(tool: &str) -> ToolKind {
     match tool {
         "read" | "list" => ToolKind::Read,
-        "write" | "edit" => ToolKind::Edit,
+        "write" | "edit" | "edit_many" => ToolKind::Edit,
         "delete" => ToolKind::Delete,
         "move" => ToolKind::Move,
         "search" | "web_search" => ToolKind::Search,

@@ -501,7 +501,7 @@ removed because the answer created them; each `/undo` after goes one answer furt
 undoes files only: the conversation stays as it is, so tell the model what you undid if it
 matters. It waits while an answer is in progress.
 
-`write`, `edit`, `move` and `delete` keep the files they name. `shell` takes a snapshot of the
+`write`, `edit`, `edit_many`, `move` and `delete` keep the files they name. `shell` takes a snapshot of the
 working directory just before and just after each command, keeps what changed, and reports it
 under the call as the file tools do. In a git work tree the snapshot is a git tree in a private
 index, so the repository is never written to; elsewhere it is a scan, skipped in a tree of more
@@ -691,7 +691,7 @@ by giving a task its `type`; a follow-up keeps its agent's type.
 
 A file that breaks these, or has fields besides them, is not loaded; `/agents` lists the types and
 why any did not load. They are read afresh for every answer, from the host with a remote. An agent
-without `write`, `edit` and `shell` cannot change anything, such as this reviewer, saved as
+without `write`, `edit`, `edit_many` and `shell` cannot change anything, such as this reviewer, saved as
 `.agents/agents/reviewer.md`:
 
 ```markdown

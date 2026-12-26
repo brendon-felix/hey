@@ -36,7 +36,14 @@ pub(super) fn rows(
         && has(Mark::Added);
     let column = if split { (width - 3) / 2 } else { width };
     let mut rows = Vec::new();
+    let mut path = path;
     for hunk in hunks {
+        // A batch names the file that the changes after it are in.
+        if let [(Mark::Printed, name)] = hunk.as_slice() {
+            path = Some(name);
+            rows.push(palette().muted.paint(&super::clip(name, width)).to_string());
+            continue;
+        }
         // Each edit is a snippet of its own, so none inherits the state of
         // the one before it.
         let mut old = Code::new(path, style.highlight);
@@ -101,6 +108,16 @@ fn cell(code: &mut Code, mark: Mark, line: &str, width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::config::Display;
+
+    #[test]
+    fn a_batch_names_each_file_above_its_changes() {
+        let args = r#"{"files":[
+            {"path":"a.rs","edits":[{"old_text":"x","new_text":"y"}]},
+            {"path":"b.rs","edits":[{"old_text":"1","new_text":"2"}]}]}"#;
+        let rows = diff_rows("edit_many", args, &style(DiffLayout::Unified), 40).unwrap();
+        assert_eq!(rows.len(), 6);
+        assert!(rows[0].contains("a.rs") && rows[3].contains("b.rs"));
+    }
 
     fn style(diff_layout: DiffLayout) -> Style {
         Style::from(&Display {

@@ -382,7 +382,7 @@ export function extraArgs(part: ToolPart): [string, unknown][] {
   const changes = changesOf(part);
   return Object.entries(args).filter(([name, value]) => value != null && value !== label
     && !(label && part.name === 'move' && ['from', 'to'].includes(name))
-    && !(changes && ['content', 'old_text', 'new_text', 'edits'].includes(name)));
+    && !(changes && ['content', 'old_text', 'new_text', 'edits', 'files'].includes(name)));
 }
 
 /** The call as it is now among `parts`, and whether it can still be going on. */
@@ -395,11 +395,14 @@ export function findTool(parts: Part[], tool: ToolPart, live = true): { part: To
 }
 
 export function toolLabel(part: ToolPart): string {
-  const args = toolArgs(part) as { path?: string; command?: string; query?: string; pattern?: string; url?: string; from?: string; to?: string } | null;
+  const args = toolArgs(part) as { path?: string; command?: string; query?: string; pattern?: string; url?: string; from?: string; to?: string; files?: unknown } | null;
+  if (part.name === 'edit_many' && Array.isArray(args?.files)) {
+    return args.files.map(file => file?.path).filter(path => typeof path === 'string').join(', ');
+  }
   return [args?.path, args?.command, args?.query, args?.pattern, args?.url, args?.from && args?.to && `${args.from} → ${args.to}`].find((item): item is string => typeof item === 'string') ?? '';
 }
 
-export const isFileChange = (name: string) => ['write', 'edit', 'move', 'delete'].includes(name);
+export const isFileChange = (name: string) => ['write', 'edit', 'edit_many', 'move', 'delete'].includes(name);
 export const isShell = (name: string) => name === 'shell' || name === 'bash';
 
 export function changesOf(part: ToolPart): string {
@@ -407,6 +410,13 @@ export function changesOf(part: ToolPart): string {
   if (part.name === 'write' && typeof args?.content === 'string') {
     const lines = args.content.slice(0, 8000).replace(/\n$/, '').split('\n');
     return lines.slice(0, 60).map(line => `+ ${line}`).concat(lines.length > 60 || args.content.length > 8000 ? ['…'] : []).join('\n');
+  }
+  if (part.name === 'edit_many') {
+    const files = (args as { files?: unknown } | null | undefined)?.files;
+    return (Array.isArray(files) ? files : []).flatMap(file => {
+      const changes = changesOf({ ...part, name: 'edit', args: file, draft: false });
+      return changes && typeof file?.path === 'string' ? [`${file.path}\n\n${changes}`] : [];
+    }).join('\n\n');
   }
   if (part.name !== 'edit' || !args) return '';
   const edits = Array.isArray(args.edits) ? args.edits : [args];

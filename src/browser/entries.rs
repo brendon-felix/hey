@@ -698,8 +698,16 @@ impl Transcript {
                     if matches!(tool.state, ToolState::Failed(_)) {
                         failed += 1;
                     }
-                    let path = tool.path.as_deref().unwrap_or_default();
+                    let path = tool.path.clone().unwrap_or_default();
                     match tool.name.as_str() {
+                        "edit_many" => {
+                            let args = serde_json::from_str::<serde_json::Value>(&tool.args);
+                            let args = args.unwrap_or_default();
+                            let files = args["files"].as_array().into_iter().flatten();
+                            edited.extend(
+                                files.filter_map(|file| Some(file["path"].as_str()?.to_owned())),
+                            );
+                        }
                         "read" => _ = read.insert(path),
                         "write" | "edit" | "move" | "delete" => _ = edited.insert(path),
                         "shell" | "bash" | "spawn_process" => ran += 1,

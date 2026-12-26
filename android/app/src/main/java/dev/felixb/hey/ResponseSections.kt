@@ -50,7 +50,7 @@ internal sealed interface ReplySection {
         }
 
         companion object {
-            private val fileTools = setOf("edit", "write", "move", "delete")
+            private val fileTools = setOf("edit", "edit_many", "write", "move", "delete")
             private val visibleTools = fileTools + setOf("shell", "bash", "todo", "table")
             private val shellStatus = Regex("(?:^|\\n)\\[(?:exit code (-?\\d+)|timed out[^\\r\\n]*|stopped[^\\r\\n]*)]\\s*$")
 
@@ -65,13 +65,10 @@ internal sealed interface ReplySection {
                         ?.removeSuffix("\n")?.removeSuffix("\r")?.lineSequence()?.take(41)?.toList()?.let { lines ->
                         lines.take(40).joinToString("\n") { "+ $it" } + if (lines.size > 40) "\n…" else ""
                     }
-                    "edit" -> args?.let { editArgs ->
-                        val replacements = editArgs["edits"].array()
-                        if (replacements.isEmpty()) diffPreview(editArgs.text("old_text"), editArgs.text("new_text"))
-                        else (replacements.take(6).mapNotNull { edit ->
-                            edit.obj()?.let { diffPreview(it.text("old_text"), it.text("new_text")) }
-                        } + listOfNotNull("…".takeIf { replacements.size > 6 })).joinToString("\n\n")
-                    }
+                    "edit" -> args?.let(::editPreview)
+                    "edit_many" -> args?.get("files").array().mapNotNull { it.obj() }.mapNotNull { file ->
+                        editPreview(file)?.takeIf(String::isNotBlank)?.let { "${file.text("path")}\n$it" }
+                    }.joinToString("\n\n")
                     else -> null
                 }?.takeIf(String::isNotBlank)?.let { shortPreview(it, 4800, "\n…") }
                 return Call(name, id, label, machine, changes, workingDirectory =
@@ -95,6 +92,14 @@ internal fun actionSummary(calls: List<ReplySection.Call>, complete: Boolean): S
         if (failures > 0) add("$failures failed")
         if (!complete && calls.any { it.result == null }) add("in progress")
     }.joinToString(" - ")
+}
+
+private fun editPreview(args: JsonObject): String? {
+    val replacements = args["edits"].array()
+    if (replacements.isEmpty()) return diffPreview(args.text("old_text"), args.text("new_text"))
+    return (replacements.take(6).mapNotNull { edit ->
+        edit.obj()?.let { diffPreview(it.text("old_text"), it.text("new_text")) }
+    } + listOfNotNull("…".takeIf { replacements.size > 6 })).joinToString("\n\n")
 }
 
 private fun diffPreview(old: String?, new: String?): String? {
@@ -128,6 +133,7 @@ private fun JsonObject.activityLabel(name: String): String? = when (name) {
     }.joinToString("\n")
     "mcp_call" -> listOfNotNull(text("server"), text("tool")).joinToString(": ")
     "list" -> text("path") ?: "Current directory"
+    "edit_many" -> get("files").array().mapNotNull { it.obj()?.text("path") }.joinToString(", ")
     else -> text("path")
 }
 

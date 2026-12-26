@@ -28,6 +28,7 @@ use tokio::sync::watch;
 
 use crate::agent;
 use crate::config::{self, Config};
+use crate::edit_many::EditMany;
 use crate::file_tools::{Edit, Write};
 use crate::lenient;
 use crate::mcp::{self, deferred, deferred::Deferred};
@@ -44,7 +45,7 @@ use crate::workbench::Fenced;
 use rig_rmcp::McpConnection;
 
 /// The built-in tools every machine has, by name.
-pub const BUILTIN: [&str; 18] = [
+pub const BUILTIN: [&str; 19] = [
     Read::NAME,
     ReadMany::NAME,
     ReadPdf::NAME,
@@ -52,6 +53,7 @@ pub const BUILTIN: [&str; 18] = [
     Search::NAME,
     Write::NAME,
     Edit::NAME,
+    EditMany::NAME,
     Move::NAME,
     MoveMany::NAME,
     Delete::NAME,
@@ -471,6 +473,12 @@ impl Toolbox {
                 confine,
                 seen: seen.clone(),
             }),
+            dynamic(EditMany {
+                workspace: workspace.clone(),
+                base: base.clone(),
+                confine,
+                seen: seen.clone(),
+            }),
             dynamic(ReadMany(Read {
                 workspace: workspace.clone(),
                 base: base.clone(),
@@ -643,6 +651,10 @@ fn briefly(tool: &str, error: ToolExecutionError) -> ToolExecutionError {
              `old_text` and `new_text` as top-level fields for one change. For a large \
              partial change, make several smaller edits."
         }
+        "edit_many" => {
+            " `files` must be a JSON array of {\"path\", \"edits\"} objects, where `edits` is \
+             an array of {\"old_text\", \"new_text\"} objects."
+        }
         _ => " Send the arguments as one JSON object that matches the tool's schema.",
     };
     ToolExecutionError::invalid_args(format!("{}{cut}.{hint}", &message[..end]))
@@ -657,6 +669,7 @@ pub fn canonical(name: &str) -> &str {
         ALIAS => Shell::NAME,
         ReadMany::NAME | ReadPdf::NAME => Read::NAME,
         MoveMany::NAME => Move::NAME,
+        EditMany::NAME => Edit::NAME,
         _ => name,
     }
 }

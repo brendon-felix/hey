@@ -150,11 +150,16 @@ impl Workbench {
         if batch {
             crate::move_many::Args::parse(&args).map_err(|error| error.to_string())?;
         }
+        let edits = call.tool == crate::edit_many::EditMany::NAME;
+        if edits {
+            crate::edit_many::Args::parse(&args).map_err(|error| error.to_string())?;
+        }
         for dir in &dirs {
             self.admit(&lending, dir.clone(), reporter).await?;
         }
         let workspace = Fenced::new(self.access.excluded());
-        let workspace = if batch || matches!(call.tool.as_str(), Write::NAME | Edit::NAME) {
+        let workspace = if batch || edits || matches!(call.tool.as_str(), Write::NAME | Edit::NAME)
+        {
             workspace.with_admitted(dirs)
         } else {
             workspace
@@ -397,7 +402,7 @@ fn file_scope(tool: &str, args: Value, cwd: &Path) -> (Value, Vec<PathBuf>) {
             vec![field("path")]
         }
         List::NAME | Search::NAME => vec![field("path").or(Some("."))],
-        "read_many" => args["files"]
+        "read_many" | crate::edit_many::EditMany::NAME => args["files"]
             .as_array()
             .into_iter()
             .flatten()
@@ -626,6 +631,18 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "updated plus external text"
         );
+        let secret = excluded.join("secret.txt");
+        std::fs::write(&secret, "secret").unwrap();
+        let batch = json!({"files": [
+            {"path": file, "edits": [{"old_text": "updated", "new_text": "batched"}]},
+            {"path": secret, "edits": [{"old_text": "secret", "new_text": "leaked"}]}
+        ]});
+        assert!(call("edit_many", batch).await.is_err());
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "secret");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "updated plus external text"
+        );
         let blocked = excluded.join("never-created.txt");
         assert!(
             call(
@@ -657,6 +674,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("does not allow `move`"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn batch_cannot_bypass_a_denied_edit_permission() {
+        let mut config = Config::default();
+        config
+            .tools
+            .permissions
+            .insert("edit".into(), Permission::Deny);
+        let workbench = Workbench::new(&config).unwrap();
+        let call = Call {
+            machine: workbench.machine().to_owned(),
+            tool: "edit_many".into(),
+            args: json!({"files":[{"path":"a","old_text":"a","new_text":"b"}]}).to_string(),
+            agent: None,
+        };
+        let error = workbench
+            .run(&SessionId::new(), &call, &NoQuestions)
+            .await
+            .unwrap_err();
+        assert!(error.contains("does not allow `edit`"), "{error}");
     }
 
     #[test]
@@ -713,6 +751,13 @@ mod tests {
         assert_eq!(
             dirs(
                 "read_many",
+                json!({"files": [{"path": "src/a"}, {"file_path": "../elsewhere/a"}]})
+            ),
+            [cwd.clone(), root.join("elsewhere")]
+        );
+        assert_eq!(
+            dirs(
+                "edit_many",
                 json!({"files": [{"path": "src/a"}, {"file_path": "../elsewhere/a"}]})
             ),
             [cwd.clone(), root.join("elsewhere")]

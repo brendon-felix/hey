@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use rig_core::completion::ToolAnnotations;
 use rig_core::tool::{
-    FilesChanged, Scope, Tool, ToolContext, ToolErrorKind, ToolExecutionError, Touches,
-    args_schema, content_hash,
+    ContentHash, FilesChanged, Scope, Tool, ToolContext, ToolErrorKind, ToolExecutionError,
+    Touches, args_schema, content_hash,
 };
 use rig_tools::fs::{file_change, io_error};
 use rig_tools::workspace::Workspace;
@@ -141,7 +141,7 @@ impl Tool for Edit {
         format!(
             "{} If the file changed since it was last seen, no edits are applied. Read the \
              relevant lines again unless the error shows them, then rebuild the batch from the \
-             current text.",
+             current text. To change several files, use `edit_many`.",
             rig_tools::Edit::default().description()
         )
     }
@@ -161,35 +161,12 @@ impl Tool for Edit {
     async fn call(
         &self,
         context: &mut ToolContext,
-        mut args: EditArgs,
+        args: EditArgs,
     ) -> Result<String, ToolExecutionError> {
-        let whole = args.clone();
-        let skipped = drop_unchanging(&mut args.edits);
         let workspace: &dyn Workspace = &*self.workspace;
         let path = workspace.place(self.base.as_deref(), self.confine, &args.path)?;
-        let workspace = self.workspace.clone();
-        let check = path.clone();
-        let observed = self.seen.hash(&path);
-        let (observations, edits) = (self.seen.clone(), args.edits.clone());
-        let (before, hash) = blocking(move || {
-            let before = (&*workspace as &dyn Workspace).read_text(&check)?;
-            let hash = content_hash(before.as_bytes());
-            if observed.is_some_and(|seen| seen != hash) {
-                let shown = check.to_string_lossy();
-                let Some(current) = current_text(&before, &edits) else {
-                    return Err(io_error(&shown, stale()));
-                };
-                // As after a `read` of these lines, a retry starts from them.
-                observations.saw_whole(&check, &before);
-                return Err(ToolExecutionError::other(format!(
-                    "{shown}: the file changed since it was last seen; nothing was written. The \
-                     lines the edits concern now read as below: check that the edits still fit, \
-                     then send them again, corrected to this text.\n{current}"
-                )));
-            }
-            Ok((before, hash))
-        })
-        .await?;
+        let (before, hash) =
+            unchanged_text(&self.workspace, &self.seen, &path, &args.edits).await?;
         // Keep the upstream matcher and diff, but never let its fallback write
         // to a newer file. Failed edits must not clear the shared observation.
         let seen = Seen::default();
@@ -200,21 +177,7 @@ impl Tool for Edit {
             confine: self.confine,
             seen,
         };
-        let mut output = match engine.call(context, args).await {
-            // The whole batch, which cannot apply either, names every edit
-            // that needs fixing by its place in the call.
-            Err(error) if !skipped.is_empty() && error.kind() == ToolErrorKind::InvalidArgs => {
-                return engine.call(context, whole).await;
-            }
-            result => result?,
-        };
-        if !skipped.is_empty() {
-            output.push_str(&format!(
-                "\nSkipped {}: `old_text` and `new_text` are the same. If a change was meant there, \
-                 send it with the right `new_text`.",
-                skipped.join(", ")
-            ));
-        }
+        let output = run_engine(&engine, context, args).await?;
         if let Some((_, text)) = engine.seen.text(&path) {
             self.seen.saw_whole(&path, &text);
         } else if let Some(hash) = engine.seen.hash(&path) {
@@ -222,6 +185,65 @@ impl Tool for Edit {
         }
         Ok(output)
     }
+}
+
+/// The text of `path` and its hash, refused when the file changed since it
+/// was last `seen`, with the lines that `edits` concern when they fit.
+pub(crate) async fn unchanged_text(
+    workspace: &Arc<Fenced>,
+    seen: &Seen,
+    path: &Path,
+    edits: &[Replacement],
+) -> Result<(String, ContentHash), ToolExecutionError> {
+    let (workspace, seen, path) = (workspace.clone(), seen.clone(), path.to_path_buf());
+    let mut edits = edits.to_vec();
+    drop_unchanging(&mut edits);
+    blocking(move || {
+        let observed = seen.hash(&path);
+        let before = (&*workspace as &dyn Workspace).read_text(&path)?;
+        let hash = content_hash(before.as_bytes());
+        if observed.is_some_and(|seen| seen != hash) {
+            let shown = path.to_string_lossy();
+            let Some(current) = current_text(&before, &edits) else {
+                return Err(io_error(&shown, stale()));
+            };
+            // As after a `read` of these lines, a retry starts from them.
+            seen.saw_whole(&path, &before);
+            return Err(ToolExecutionError::other(format!(
+                "{shown}: the file changed since it was last seen; nothing was written. The \
+                 lines the edits concern now read as below: check that the edits still fit, \
+                 then send them again, corrected to this text.\n{current}"
+            )));
+        }
+        Ok((before, hash))
+    })
+    .await
+}
+
+/// Runs `engine` without the edits that change nothing, naming them after.
+pub(crate) async fn run_engine(
+    engine: &rig_tools::Edit,
+    context: &mut ToolContext,
+    mut args: EditArgs,
+) -> Result<String, ToolExecutionError> {
+    let whole = args.clone();
+    let skipped = drop_unchanging(&mut args.edits);
+    let mut output = match engine.call(context, args).await {
+        // The whole batch, which cannot apply either, names every edit
+        // that needs fixing by its place in the call.
+        Err(error) if !skipped.is_empty() && error.kind() == ToolErrorKind::InvalidArgs => {
+            return engine.call(context, whole).await;
+        }
+        result => result?,
+    };
+    if !skipped.is_empty() {
+        output.push_str(&format!(
+            "\nSkipped {}: `old_text` and `new_text` are the same. If a change was meant there, \
+             send it with the right `new_text`.",
+            skipped.join(", ")
+        ));
+    }
+    Ok(output)
 }
 
 /// Takes out of `edits` those that replace a text with itself, naming them,
@@ -247,7 +269,7 @@ fn touches(workspace: &dyn Workspace, base: Option<&Path>, path: &str) -> Touche
     Touches::Writes(Scope::Paths(vec![workspace.resolve(base, path)]))
 }
 
-fn write_annotations() -> ToolAnnotations {
+pub(crate) fn write_annotations() -> ToolAnnotations {
     ToolAnnotations::default()
         .with_destructive(true)
         .with_idempotent(false)

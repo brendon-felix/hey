@@ -20,6 +20,16 @@ class ResponseActivityTest {
     }
 
     @Test
+    fun editBatchNamesEveryFileAboveItsChanges() {
+        val call = ReplySection.Call.read("edit_many", null, line("""{"files":[
+            {"path":"a","edits":[{"old_text":"x","new_text":"y"}]},
+            {"path":"b","edits":[{"old_text":"1","new_text":"2"}]}]}""".replace("\n", "")))
+        assertTrue(call.isFileChange)
+        assertEquals("a, b", call.label)
+        assertEquals("a\n− x\n+ y\n\nb\n− 1\n+ 2", call.changes)
+    }
+
+    @Test
     fun savesOneResponseAcrossToolResultsAndKeepsActivityInFirstSeenOrder() {
         val transcript = Transcript.snapshot(line("""{
             "plan":true,

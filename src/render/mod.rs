@@ -556,6 +556,13 @@ fn summarize(map: &serde_json::Map<String, serde_json::Value>) -> String {
             .collect();
         return labels.join(", ");
     }
+    if let Some(serde_json::Value::Array(files)) = map.get("files") {
+        let paths: Vec<&str> = files
+            .iter()
+            .filter_map(|file| file.get("path")?.as_str())
+            .collect();
+        return paths.join(", ");
+    }
     if let Some(serde_json::Value::Array(todos)) = map.get("todos") {
         return format!("{} items", todos.len());
     }

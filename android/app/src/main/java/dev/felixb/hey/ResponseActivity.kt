@@ -39,7 +39,7 @@ internal enum class ActivityKind {
             "search" -> Search
             "web_search" -> WebSearch
             "list" -> List
-            "edit", "write", "move", "delete" -> Edit
+            "edit", "edit_many", "write", "move", "delete" -> Edit
             "fetch" -> Fetch
             "recall_memory" -> Memory
             "skill" -> Skill

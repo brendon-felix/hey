@@ -79,6 +79,20 @@ pub fn normalize(name: &str, mut args: Value) -> Value {
             object.remove("timeout_secs");
         }
         "edit" => edit(object),
+        "edit_many" => {
+            // The list sent as a JSON string.
+            if let Some(Value::String(text)) = object.get("files")
+                && let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(text)
+            {
+                object.insert("files".into(), parsed);
+            }
+            if let Some(files) = object.get_mut("files").and_then(Value::as_array_mut) {
+                files
+                    .iter_mut()
+                    .filter_map(Value::as_object_mut)
+                    .for_each(edit);
+            }
+        }
         "shell" | "bash" => shell(object),
         "search" => search(object),
         _ => {}
@@ -422,6 +436,11 @@ mod tests {
             json!({"path": "a", "edits": "[{\"old_string\": \"x\", \"new_string\": \"y\"}]"});
         let expected = json!({"path": "a", "edits": [{"old_text": "x", "new_text": "y"}]});
         assert_eq!(normalize("edit", text), expected);
+        let batch = json!({"files": [{"file_path": "a", "old_string": "x", "new_string": "y"}]});
+        let text = json!({"files": batch["files"].to_string()});
+        for args in [batch, text] {
+            assert_eq!(normalize("edit_many", args), json!({"files": [expected]}));
+        }
         let single = json!({"path": "a", "edits": {"old_text": "x", "new_text": "y"}});
         assert_eq!(normalize("edit", single), expected);
         let broken = json!({"path": "a", "edits": "[{\"old_text\">"});

@@ -84,7 +84,7 @@ impl Kit {
             Some(turn) => own
                 .into_iter()
                 .map(|tool| match tool.name().as_str() {
-                    "write" | "edit" | "move" | "move_many" | "delete" => {
+                    "write" | "edit" | "edit_many" | "move" | "move_many" | "delete" => {
                         checkpoint::files(tool, turn.clone(), self.directory.clone())
                     }
                     "shell" | "bash" => checkpoint::shell(tool, turn.clone()),

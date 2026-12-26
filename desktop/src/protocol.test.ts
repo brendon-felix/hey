@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { applyEvent, canSteer, distinctLiveOutput, historyRows, mergeAttachments, mergeOutbox, newThreadId, partialJson, readFiles, renderedItems, replyText, toolOutcome, toolResult, waitingOutbox } from './protocol';
+import { applyEvent, canSteer, changesOf, extraArgs, toolLabel, distinctLiveOutput, historyRows, mergeAttachments, mergeOutbox, newThreadId, partialJson, readFiles, renderedItems, replyText, toolOutcome, toolResult, waitingOutbox } from './protocol';
 import type { Event, Outbox, Run, SavedMessage, Snapshot } from './protocol';
 
 const emptyRun = (): Run => ({ cursor: -1, prompt: '', approvals: {}, parts: [], status: 'Waiting' });
@@ -24,6 +24,16 @@ test('timeline keeps a full-width run ID, skips replayed events, and matches too
   assert.equal(toolResult(tool.result), 'clean');
   run = applyEvent(run, { event: 'end', at: 7, ending: { outcome: 'answered' } });
   assert.deepEqual(run.approvals, {});
+});
+
+test('a batch of edits names every file above its changes', () => {
+  const part = { kind: 'tool' as const, name: 'edit_many', args: JSON.stringify({ files: [
+    { path: 'a.ts', edits: [{ old_text: 'x', new_text: 'y' }] },
+    { path: 'b.ts', edits: [{ old_text: '1', new_text: '2' }] },
+  ] }) };
+  assert.equal(toolLabel(part), 'a.ts, b.ts');
+  assert.equal(changesOf(part), 'a.ts\n\n- x\n+ y\n\nb.ts\n\n- 1\n+ 2');
+  assert.deepEqual(extraArgs(part), []);
 });
 
 test('reasoning produces status and timing without retaining its contents', () => {
