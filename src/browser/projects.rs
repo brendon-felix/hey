@@ -127,7 +127,7 @@ impl Browser<'_> {
             self.draw()?;
             tokio::select! {
                 _ = refreshes.tick(), if matches!(self.mode, Mode::Browse) => self.refresh().await,
-                input = input.next() => match input {
+                input = input.next() => match input.inspect(super::note_focus) {
                     Some(Ok(Input::Key(key))) if key.kind != KeyEventKind::Release => {
                         if self.key(key).await.is_break() {
                             return Ok(());

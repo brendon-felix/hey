@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Alert only when no hey client is focused. The terminal, Hey Desktop and Android tell the host whether they are focused and which conversation they show. An answer that ends in front of you is read at once on every device, and one that ends while you look elsewhere stays new until you open it. Update the host and all clients to get this.
 - Edit up to 16 files in one call with `edit_many`. It checks every edit before writing anything, names every file that needs fixing, and puts back earlier files if a write fails. It uses the `edit` permission and supports host undo. Hooks match whole tool names, so add `edit_many` to a matcher such as `write|edit`.
 - Send push alerts to the hey Android app through Firebase, even when it is closed, and open the conversation an alert names. Set `[notifications] fcm_key_file` on the host.
 - Run up to 16 jobs at once on a machine runner, so one conversation's command no longer holds up another's. Update hey on both the host and the runner; with either older, jobs still run one at a time.

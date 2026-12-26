@@ -32,10 +32,12 @@ internal data class ThreadSummary(val id: String, val title: String, val status:
     }
 }
 
-internal data class ThreadActivity(val run: ULong?, val status: String, val archived: Boolean, val goal: String? = null)
+internal data class ThreadActivity(val run: ULong?, val status: String, val archived: Boolean, val goal: String? = null,
+    /** Some hey client had the focus when the run ended or began to ask. */
+    val attended: Boolean = false)
 
 internal fun JsonObject.activities() = mapNotNull { (id, value) ->
-    value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived"), it.text("goal")) }
+    value.obj()?.let { id to ThreadActivity(it.runId("run"), it.text("status") ?: "idle", it.flag("archived"), it.text("goal"), it.flag("attended")) }
 }.toMap()
 
 internal data class Message(val role: String, val text: String, val parts: List<ReplySection> = emptyList(),

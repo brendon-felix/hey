@@ -172,6 +172,7 @@ mod tests {
             status,
             archived: false,
             goal: None,
+            attended: false,
         };
 
         watch.update([(id("other"), activity(Some(1), ThreadStatus::Running))].into());
@@ -215,6 +216,7 @@ mod tests {
                 status: ThreadStatus::Idle,
                 archived: false,
                 goal: goal.map(str::to_owned),
+                attended: false,
             };
             Activities::from([(id("mine"), activity)])
         };

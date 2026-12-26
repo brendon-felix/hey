@@ -9,7 +9,8 @@ export function activityNotification(before: Activity | undefined, after: Activi
   if (!before) return;
   let completion = false;
   for (const [thread, next] of Object.entries(after)) {
-    if (!next.run || next.archived) continue;
+    // Attended: some hey client had the focus when this happened.
+    if (!next.run || next.archived || next.attended) continue;
     const prior = Object.hasOwn(before, thread) ? before[thread] : undefined;
     if (prior?.archived) continue;
     const sameRun = prior?.run === next.run;

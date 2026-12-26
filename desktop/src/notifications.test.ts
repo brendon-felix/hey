@@ -5,6 +5,14 @@ import type { Activity } from './protocol';
 
 const activity = (status: string, run = '18446744073709551615', archived = false): Activity => ({ thread: { status, run, archived } });
 
+test('nothing alerts of what happened while a client was focused', () => {
+  for (const status of ['asking', 'unseen']) {
+    const next = activity(status);
+    for (const value of Object.values(next)) value.attended = true;
+    assert.equal(activityNotification(activity('running'), next), undefined);
+  }
+});
+
 test('initial and reconnect snapshots, heartbeats, and viewed updates stay silent', () => {
   for (const status of ['running', 'asking', 'unseen']) {
     assert.equal(activityNotification(undefined, activity(status)), undefined);

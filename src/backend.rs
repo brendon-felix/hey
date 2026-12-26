@@ -12,8 +12,8 @@ use crate::client::Client;
 use crate::host::{self, Host};
 use crate::protocol::{
     Activities, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Call, CallId, Decision, Defaults,
-    Event, FollowerId, ModelInfo, Models, Revision, RunRequest, Snapshot, ThreadInfo, Tools,
-    Undone,
+    Event, FollowerId, ModelInfo, Models, Presence, Revision, RunRequest, Snapshot, ThreadInfo,
+    Tools, Undone,
 };
 use crate::sessions::SessionId;
 use crate::skills::Found;
@@ -112,6 +112,14 @@ impl Backend {
         match self {
             Backend::Local(host) => host.viewed(id),
             Backend::Connected(client, _) => client.viewed(id).await,
+        }
+    }
+
+    /// Tells the host whether this client has the user's focus.
+    pub async fn present(&self, presence: &Presence) -> Result<()> {
+        match self {
+            Backend::Local(host) => host.present(presence.clone()),
+            Backend::Connected(client, _) => client.present(presence).await,
         }
     }
 

@@ -137,7 +137,7 @@ the WorkOS session.
 Turn on **Settings → Desktop notifications** to get native alerts when a
 conversation needs your attention or a run finishes with an unseen result.
 Alerts are off by default and only appear while Hey is running, connected, and
-not focused. They contain no conversation titles or content. Hey does not
+not focused, and only if no other hey client was focused either. They contain no conversation titles or content. Hey does not
 replay missed alerts on reconnect or deliver push notifications while the app
 is closed. Your OS notification settings can suppress delivery.
 

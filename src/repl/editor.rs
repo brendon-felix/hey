@@ -29,6 +29,7 @@ use super::mentions::{self as host, HostIndex, Index, Mentions};
 use super::models;
 use super::outbox::Outbox;
 use crate::config::{self, EditMode as Mode, RightPrompt};
+use crate::focus;
 use crate::mention::{self, Mention, Reference};
 use crate::render::{self, Palette, palette, screen};
 
@@ -163,6 +164,7 @@ impl Editor {
             .with_edit_mode(Box::new(SlashGuard {
                 inner: edit_mode(config.mode),
                 at_start: at_start.clone(),
+                lent: false,
             }))
             .with_completer(Box::new(completer))
             .with_transient_prompt(Box::new(HeyPrompt::Submitted))
@@ -245,7 +247,14 @@ impl Editor {
     /// breaks off leaves the prompt where it is, to be drawn again in place
     /// by the next; Ctrl+C takes it off the screen.
     pub fn read(&mut self) -> Read {
-        match self.line_editor.read_line(&self.prompt) {
+        // Raw mode first, or the terminal's answer would be echoed. The read
+        // sets it as well, and leaves it.
+        if crossterm::terminal::enable_raw_mode().is_ok() {
+            focus::reports(true);
+        }
+        let read = self.line_editor.read_line(&self.prompt);
+        focus::reports(false);
+        match read {
             Ok(Signal::Success(line)) => Read::Line(line),
             Ok(Signal::HostCommand(command)) => self.host_command(&command),
             Ok(Signal::ExternalBreak(_)) => Read::Woken,
@@ -766,16 +775,32 @@ fn slash_start(before: &str) -> Option<usize> {
 /// out; commands and their arguments as their roles.
 struct InputHighlighter(Index, Arc<AtomicBool>);
 
-/// Lets `/` open the completion menu only at the start of a word, as in Zed.
+/// Lets `/` open the completion menu only at the start of a word, as in Zed,
+/// and takes note of the terminal's focus.
 struct SlashGuard {
     inner: Box<dyn EditMode>,
     at_start: Arc<AtomicBool>,
+    /// Whether the last event gave the terminal to an external editor.
+    lent: bool,
 }
 
 impl EditMode for SlashGuard {
     fn parse_event(&mut self, event: reedline::ReedlineRawEvent) -> ReedlineEvent {
+        let event = crossterm::event::Event::from(event);
+        if std::mem::take(&mut self.lent) {
+            focus::reports(true);
+        }
+        focus::saw(&event);
+        let Ok(event) = reedline::ReedlineRawEvent::try_from(event) else {
+            return ReedlineEvent::None;
+        };
         let parsed = self.inner.parse_event(event);
         match parsed {
+            ReedlineEvent::OpenEditor => {
+                focus::lend();
+                self.lent = true;
+                parsed
+            }
             ReedlineEvent::Multiple(ref events)
                 if !self.at_start.load(Ordering::Relaxed)
                     && matches!(events.first(), Some(ReedlineEvent::Edit(edits))

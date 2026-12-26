@@ -35,6 +35,13 @@ fn ensure_terminal(what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Takes note of what an input event says of the terminal's focus.
+fn note_focus(input: &std::io::Result<crossterm::event::Event>) {
+    if let Ok(event) = input {
+        crate::focus::saw(event);
+    }
+}
+
 /// What the last key did, shown in place of the keys until the next.
 struct Note {
     text: String,

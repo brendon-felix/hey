@@ -12,7 +12,7 @@ Threads open at the newest 100 saved entries. As you scroll back, the app prefet
 
 ## Notifications
 
-In the conversation drawer, open **Server settings** and switch on **Notifications**. Allow notifications when Android asks. When you leave hey, it can show an OS alert if a run starts waiting for input or finishes with an unseen result. Alerts don’t include conversation titles, messages, or tool arguments. Tapping one opens hey.
+In the conversation drawer, open **Server settings** and switch on **Notifications**. Allow notifications when Android asks. When you leave hey, it can show an OS alert if a run starts waiting for input or finishes with an unseen result. Nothing is shown if any hey client, on any device, was focused at that moment. Alerts don’t include conversation titles, messages, or tool arguments. Tapping one opens hey.
 
 These activity alerts are best-effort: hey follows activity for up to five minutes after you leave, and Android can suspend the app sooner. Old activity isn't replayed as alerts on reconnect.
 

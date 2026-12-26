@@ -5,6 +5,7 @@
 mod attach;
 mod conf;
 pub(crate) mod outbox;
+mod presence;
 mod record;
 mod run;
 
@@ -45,8 +46,8 @@ use crate::preamble::{Hosting, Setting, Submission};
 use crate::protocol::{
     Activities, Activity, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult,
     ClientAction, ClientInfo, Decision, Defaults, EditLatest, EditTarget, Ending, Event,
-    FollowerId, LatestEdit, Logged, Machine, ModelInfo, Models, Revision, RunId, RunRequest,
-    Snapshot, Task, ThreadInfo, ThreadStatus, Tools, Undone,
+    FollowerId, LatestEdit, Logged, Machine, ModelInfo, Models, Presence, Revision, RunId,
+    RunRequest, Snapshot, Task, ThreadInfo, ThreadStatus, Tools, Undone,
 };
 use crate::render;
 use crate::results::ResultLimit;
@@ -117,6 +118,8 @@ pub struct Host {
     threads: Mutex<HashMap<SessionId, Thread>>,
     /// What the threads are doing, published at every change.
     activity: watch::Sender<Activities>,
+    /// The clients the user is looking at.
+    attention: presence::Attention,
     /// Runs and what they leave to do once answered, such as learning.
     tasks: TaskTracker,
     outbox: Arc<Mutex<outbox::Outbox>>,
@@ -148,6 +151,8 @@ struct Thread {
     ended: Option<Ended>,
     /// The latest run, going or not.
     last: Option<RunId>,
+    /// Whether a client was focused as it last ended or began to ask.
+    attended: bool,
 }
 
 struct Ended {
@@ -262,6 +267,7 @@ impl Host {
             exports: config::data_dir()?.join("exports"),
             threads: Mutex::default(),
             activity: watch::Sender::default(),
+            attention: Default::default(),
             tasks: TaskTracker::new(),
             outbox: Arc::new(Mutex::new(outbox)),
             draining: AtomicBool::new(false),
@@ -568,6 +574,23 @@ impl Host {
         Ok(())
     }
 
+    /// A client gained, kept or lost the user's focus. What a focused one
+    /// shows has been read.
+    pub fn present(&self, presence: Presence) -> Result<()> {
+        let shown = presence.thread.clone().filter(|_| presence.focused);
+        self.attention.update(presence, Instant::now());
+        if let Some(id) = shown
+            && self
+                .sessions
+                .marks()?
+                .get(&id)
+                .is_some_and(|mark| mark.unseen)
+        {
+            self.viewed(&id)?;
+        }
+        Ok(())
+    }
+
     pub fn update_thread_mark(
         &self,
         id: &SessionId,
@@ -771,6 +794,7 @@ impl Host {
                 before_run_message_at: None,
                 ended: None,
                 last: None,
+                attended: false,
             }
         })
     }
@@ -1010,9 +1034,14 @@ impl Host {
         }
         // Whether a tool call waits shows in the activity, as it changes.
         let host = Arc::downgrade(self);
+        let asked = id.clone();
         let asking = move || {
             if let Some(host) = host.upgrade() {
-                host.publish(&host.lock());
+                let mut threads = host.lock();
+                if let Some(thread) = threads.get_mut(&asked) {
+                    thread.attended = host.attention.any(Instant::now());
+                }
+                host.publish(&threads);
             }
         };
         let shown = match request.task {
@@ -2070,7 +2099,12 @@ impl Host {
         });
         let discarded = discard.as_ref().is_some_and(|(_, result)| result.is_ok());
         let snapshot = self.sessions.timed_messages(id);
-        if let Err(error) = self.sessions.mark(id, |mark| mark.unseen = !discarded) {
+        // Decided here rather than by a client saying it showed the end, which
+        // comes too late for those that alert of an unseen one.
+        let now = Instant::now();
+        let attended = self.attention.any(now);
+        let unseen = !discarded && !self.attention.on(id, now);
+        if let Err(error) = self.sessions.mark(id, |mark| mark.unseen = unseen) {
             tracing::warn!(
                 thread = id.as_str(),
                 error = format!("{error:#}"),
@@ -2101,6 +2135,7 @@ impl Host {
             ending,
             saved,
             last_message_at,
+            attended,
         });
         for thread in threads.values_mut() {
             thread.ended.take_if(|ended| ended.at.elapsed() > RESUMABLE);
@@ -2112,6 +2147,7 @@ impl Host {
                 at: Instant::now(),
             });
             thread.context = context;
+            thread.attended = attended;
         }
         self.publish(&threads);
         if let Some((done, result)) = discard {
@@ -2521,6 +2557,7 @@ impl Host {
                 status: status(thread.run.as_deref(), mark(id)),
                 archived: mark(id).archived,
                 goal: thread.notes.goal(),
+                attended: thread.attended,
             };
             (id.clone(), activity)
         });
@@ -2537,6 +2574,7 @@ impl Host {
                     status: status(None, mark),
                     archived: mark.archived,
                     goal: None,
+                    attended: false,
                 };
                 (id.clone(), activity)
             });

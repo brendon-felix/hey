@@ -309,7 +309,53 @@ command = '''printf '{"additional_context":"hook in %s"}' "$PWD"'''
             .unwrap();
         assert!(events.contains("judging the goal"), "{events}");
         assert_eq!(snapshot().await["goal"], "the check is done");
+        // An answer that ends is new, unless a focused client shows it, and
+        // attended if any client is focused.
+        let present = async |presence: Value| {
+            let put = http.put("http://localhost/v1/presence").json(&presence);
+            put.send().await.unwrap().error_for_status().unwrap();
+        };
+        let activity = async || -> Value {
+            let mut stream = http
+                .get("http://localhost/v1/activity")
+                .send()
+                .await
+                .unwrap();
+            let line = stream.chunk().await.unwrap().unwrap();
+            let all: Value = serde_json::from_slice(&line).unwrap();
+            all[id].clone()
+        };
+        let answer = async || {
+            finish.notify_one();
+            let run = http
+                .post(format!("{thread_url}/run"))
+                .json(&json!({"prompt": "again", "model": "ollama/test"}));
+            let run = run.send().await.unwrap().error_for_status().unwrap();
+            run.text().await.unwrap();
+        };
         set_goal(Value::Null).await;
+        answer().await;
+        let now = activity().await;
+        assert_eq!(now["status"], "unseen");
+        assert!(now["attended"].is_null(), "{now}");
+        present(json!({"client": "a", "focused": true, "thread": id})).await;
+        assert_eq!(activity().await["status"], "idle", "read once looked at");
+        answer().await;
+        let now = activity().await;
+        assert_eq!(
+            (&now["status"], &now["attended"]),
+            (&json!("idle"), &json!(true))
+        );
+        present(json!({"client": "a", "focused": true, "thread": null})).await;
+        answer().await;
+        let now = activity().await;
+        assert_eq!(
+            (&now["status"], &now["attended"]),
+            (&json!("unseen"), &json!(true))
+        );
+        present(json!({"client": "a", "focused": false})).await;
+        answer().await;
+        assert!(activity().await["attended"].is_null());
         assert!(snapshot().await["goal"].is_null());
 
         http.delete(format!("http://localhost/v1/projects/{repo}"))

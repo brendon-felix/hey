@@ -168,6 +168,7 @@ impl Repl {
         let outbox = Outbox::default();
         let wake = Arc::new(AtomicBool::new(false));
         let watch = Watch::new(setup.thread.clone(), wake.clone());
+        crate::focus::show(Some(setup.thread.clone()));
         let editor = Editor::new(
             &setup.editor,
             setup.colors,
@@ -248,6 +249,7 @@ impl Repl {
             }
         }
         session.leave().await;
+        crate::focus::leave(&session.backend).await;
         session.backend.settle().await;
         if session.greetings {
             snailprint("\nBye!\n\n", 10000);
@@ -1026,6 +1028,7 @@ impl Session {
     fn set_thread(&mut self, thread: SessionId) {
         self.let_go();
         self.watch.set_current(thread.clone());
+        crate::focus::show(Some(thread.clone()));
         self.shown = self
             .watch
             .activity(&thread)
@@ -1679,6 +1682,7 @@ impl Session {
         self.backend = backend;
         editor.set_project(None);
         self.watch.listen_to(self.backend.clone());
+        crate::focus::follow(self.backend.clone());
         models::fetch(self.backend.clone(), self.index.clone());
         self.options.model = model.reference;
         self.options.thinking = defaults.thinking;

@@ -130,7 +130,7 @@ impl Browser<'_> {
                     self.refresh().await;
                     continue;
                 }
-                input = input.next() => match input {
+                input = input.next() => match input.inspect(super::note_focus) {
                     Some(Ok(Input::Key(key))) if key.kind != KeyEventKind::Release => key,
                     Some(Ok(_)) => continue,
                     Some(Err(error)) => return Err(error.into()),

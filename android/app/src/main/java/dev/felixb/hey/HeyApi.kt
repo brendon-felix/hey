@@ -183,6 +183,13 @@ internal class HeyApi(
         exchange(request("threads", thread).delete().build(), Body.Empty).single()
     }
 
+    /** Tells the host whether this app is in front, and what it shows. Holds for 30 seconds. */
+    suspend fun present(client: String, focused: Boolean, thread: String?) {
+        val payload = JsonObject(mapOf("client" to JsonPrimitive(client), "focused" to JsonPrimitive(focused),
+            "thread" to (thread?.let(::JsonPrimitive) ?: JsonNull)))
+        exchange(request("presence").put(oneShotJson(payload)).build(), Body.Empty).single()
+    }
+
     suspend fun registerDevice(id: String) {
         exchange(request("push", "devices").put(devicePayload(id)).build(), Body.Empty).single()
     }

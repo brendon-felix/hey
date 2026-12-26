@@ -17,6 +17,11 @@ class ActivityNotificationsTest {
         assertNull(activityAlert(activity("running"), activity("asking", archived = true)))
     }
 
+    @Test fun `nothing alerts of what happened while a client was focused`() {
+        for (status in listOf("asking", "unseen"))
+            assertNull(activityAlert(activity("running"), activity(status).copy(attended = true)))
+    }
+
     @Test fun `unseen completions include short runs but not repeats or viewed results`() {
         val done = activity("unseen")
         assertEquals(ActivityAlert.Finished, activityAlert(activity("running"), done))

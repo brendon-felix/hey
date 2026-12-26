@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { activityNotification } from './notifications';
+import { usePresence } from './usePresence';
 import { api, applyEvent, delay, first, mergeOutbox, messageOf, renderedItems, stream, threadPath, waitingOutbox } from './protocol';
 import type { Activity, Connection, Event, Model, Outbox, Project, Run, Snapshot, Thread } from './protocol';
 
@@ -40,6 +41,7 @@ export function useWorkspace(connection: Connection | null, selected: string | n
   const notificationsEnabled = useRef(desktopNotifications);
   notificationsEnabled.current = desktopNotifications;
   const threadRequest = useRef(0);
+  usePresence(connection, selected);
   const lastAppliedList = useRef(0);
 
   const adoptProjects = useCallback((source: Connection, value: Record<string, Project>) => {
@@ -225,7 +227,8 @@ export function useWorkspace(connection: Connection | null, selected: string | n
             void reload().catch(() => {});
           }
           if (!snap) throw new Error('The server didn’t return a conversation.');
-          if (!readOnly) void api('POST', threadPath(id, '/viewed')).catch(() => {});
+          // Unfocused, it stays new until usePresence reports the focus back.
+          if (!readOnly && document.hasFocus()) void api('POST', threadPath(id, '/viewed')).catch(() => {});
           break;
         } catch (e) {
           if (dead || current.current !== id || currentConnection.current !== connection) return;

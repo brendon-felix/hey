@@ -17,7 +17,7 @@ internal enum class ActivityAlert(val text: String) {
 
 // Snapshots on initial connection/reconnect are a baseline, not new events.
 internal fun activityAlert(old: ThreadActivity?, next: ThreadActivity): ActivityAlert? {
-    if (next.archived || old?.archived == true || next.run == null) return null
+    if (next.attended || next.archived || old?.archived == true || next.run == null) return null
     val sameRun = old?.run == next.run
     return when {
         next.status == "asking" && (!sameRun || old.status != "asking") -> ActivityAlert.Attention

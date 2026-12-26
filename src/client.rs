@@ -20,8 +20,8 @@ use crate::host::HEARTBEAT;
 use crate::protocol::{
     Activities, AgentId, AgentInfo, AgentSnapshot, ApprovalId, Ask, CallId, CallResult, ClientInfo,
     Decision, Defaults, Event, FollowerId, Lent, Logged, MACHINE_HEADER, Machine, ModelInfo,
-    Models, PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest, Snapshot, ThreadInfo,
-    Tools, Undone, speaks_protocol,
+    Models, PROTOCOL_HEADER, PROTOCOL_VERSION, Presence, Revision, RunId, RunRequest, Snapshot,
+    ThreadInfo, Tools, Undone, speaks_protocol,
 };
 use crate::retry::{Attempts, Backoff};
 use crate::sessions::SessionId;
@@ -284,6 +284,12 @@ impl Client {
     pub async fn viewed(&self, id: &SessionId) -> Result<()> {
         let path = format!("v1/threads/{}/viewed", id.as_str());
         self.ok(self.http.post(self.url(&path)?)).await.map(drop)
+    }
+
+    pub async fn present(&self, presence: &Presence) -> Result<()> {
+        self.ok(self.http.put(self.url("v1/presence")?).json(presence))
+            .await
+            .map(drop)
     }
 
     pub async fn archive(&self, id: &SessionId, archived: bool) -> Result<()> {
@@ -1348,6 +1354,7 @@ mod tests {
                 ending: Ending::Answered,
                 saved: 2,
                 last_message_at: Some(1_800_000_000_000),
+                attended: false,
             };
             let lines = [
                 began(1),

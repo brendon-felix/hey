@@ -1357,6 +1357,7 @@ mod tests {
             ending: Ending::Interrupted,
             saved: 0,
             last_message_at: None,
+            attended: false,
         });
         let Kind::Agent(find) = &transcript.entries[3].kind else {
             unreachable!()

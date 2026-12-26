@@ -72,6 +72,9 @@ internal data class HeyState(
     val waitingOutbox: SharedOutbox? get() = sharedOutbox?.waiting(transcript?.queued.orEmpty(), drawnItems)
 }
 
+/** What the host is told of this app: whether it is in front, and the conversation it shows. */
+private data class Presence(val api: HeyApi?, val focused: Boolean, val thread: String?)
+
 private fun HeyState.outbox(thread: String) = outboxes[thread] ?: Outbox()
 
 private fun HeyState.withOutbox(thread: String, next: Outbox): HeyState =
@@ -98,13 +101,34 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var sendJob: Job? = null
     private var planJob: Job? = null
     private val activityRevision = MutableStateFlow(0L)
+    private val presence = MutableStateFlow(Presence(null, false, null))
 
     init {
+        viewModelScope.launch { reportPresence() }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { store.read() } }
             result.getOrNull()?.let { attach(it) }
             mutable.update { it.copy(loadingConnection = false, setupError =
                 if (result.isFailure) "Saved credentials could not be opened. Enter them again." else null) }
+        }
+    }
+
+    private fun updatePresence() {
+        presence.value = Presence(api, foreground, mutable.value.selected?.id.takeIf { foreground })
+    }
+
+    /** One request at a time, so an older state never lands after a newer one. */
+    private suspend fun reportPresence() {
+        val id = java.util.UUID.randomUUID().toString()
+        while (true) {
+            val now = presence.value
+            try {
+                now.api?.present(id, now.focused, now.thread)
+            } catch (_: IOException) {
+                // Said again soon; without it the host takes the app to be in the background.
+            }
+            if (now.api != null && now.focused) withTimeoutOrNull(10_000) { presence.first { it != now } }
+            else presence.first { it != now }
         }
     }
 
@@ -127,6 +151,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         api = HeyApi(connection)
         mutable.value = HeyState(host = connection.url.toString(), loadingConnection = false,
             notificationsEnabled = mutable.value.notificationsEnabled)
+        updatePresence()
         if (foreground) refreshThreads()
         requestedThread?.let(::openThread)
         if (mutable.value.notificationsEnabled) updatePush(true)
@@ -173,6 +198,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         api = null
         historyJob?.cancel()
         mutable.value = HeyState()
+        updatePresence()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { store.clear() }
             mutable.update { it.copy(loadingConnection = false) }
@@ -190,6 +216,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
 
     fun setForeground(active: Boolean) {
         foreground = active
+        updatePresence()
         backgroundActivityTimeout?.cancel()
         if (active) {
             mutable.update { it.copy(resumeEpoch = it.resumeEpoch + 1) }
@@ -219,6 +246,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             submitted = emptySet(), approvalMessage = null, threadError = null, planError = null, commandFeedback = null,
             historyWindow = null, loadingOlder = false, olderError = null, sharedOutbox = null, drawnItems = emptySet(), legacyQueue = false,
             queueProblem = null) }
+        updatePresence()
         followSelected()
         watchOutbox()
     }

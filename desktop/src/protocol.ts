@@ -24,7 +24,7 @@ export async function first<T>(path: string): Promise<T> {
 
 export interface Connection { url: string; defaults: { model: string; thinking: string | null } }
 export interface Thread { id: string; title: string; status: string; archived?: boolean; pinned?: boolean; project?: string; origin?: string }
-export type Activity = Record<string, { run?: string; status: string; archived?: boolean; goal?: string }>;
+export type Activity = Record<string, { run?: string; status: string; archived?: boolean; goal?: string; attended?: boolean }>;
 export interface Model { reference: string; name?: string; thinking: boolean; context_window?: number }
 export interface Attachment { kind: 'file' | 'image' | 'pdf'; path: string; text?: string; media_type?: string; data?: string }
 export interface Draft { text: string; files: Attachment[] }

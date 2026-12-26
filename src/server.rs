@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use crate::host::{HEARTBEAT, Host, ThreadError};
 use crate::protocol::{
     AgentId, ApprovalId, Ask, CallId, CallResult, Decision, EditLatest, Event, FollowerId,
-    LatestEdit, MACHINE_HEADER, PROTOCOL_HEADER, PROTOCOL_VERSION, Revision, RunId, RunRequest,
-    speaks_protocol,
+    LatestEdit, MACHINE_HEADER, PROTOCOL_HEADER, PROTOCOL_VERSION, Presence, Revision, RunId,
+    RunRequest, speaks_protocol,
 };
 use crate::sessions::SessionId;
 use crate::steer::Steer;
@@ -156,6 +156,7 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/model", get(model))
         .route("/v1/threads", get(threads))
         .route("/v1/activity", get(activity))
+        .route("/v1/presence", put(present))
         .route("/v1/shared", get(shared))
         .route("/v1/sync/{name}", get(sync_manifest))
         .route(
@@ -408,6 +409,21 @@ async fn threads(State(host): State<Arc<Host>>) -> Reply<impl IntoResponse> {
 /// `HEARTBEAT` regardless.
 async fn activity(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
     ndjson_response(ndjson(host.attend(machine(&headers))))
+}
+
+/// Whether a client has the user's focus, which holds for 30 seconds.
+async fn present(
+    State(host): State<Arc<Host>>,
+    Json(presence): Json<Presence>,
+) -> Reply<StatusCode> {
+    if !(1..=64).contains(&presence.client.len()) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "`client` must have 1 to 64 characters".into(),
+        ));
+    }
+    host.present(presence)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn shared(State(host): State<Arc<Host>>) -> impl IntoResponse {

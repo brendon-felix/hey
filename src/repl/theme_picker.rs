@@ -86,7 +86,9 @@ impl Picker {
     fn run(&mut self) -> Result<Option<String>> {
         loop {
             self.draw()?;
-            if let Event::Key(key) = event::read()?
+            let event = event::read()?;
+            crate::focus::saw(&event);
+            if let Event::Key(key) = event
                 && key.kind != KeyEventKind::Release
                 && let Some(picked) = self.key(key)
             {

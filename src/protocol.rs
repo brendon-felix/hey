@@ -145,6 +145,9 @@ pub enum Event {
         /// The last saved message's timestamp, in Unix milliseconds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_message_at: Option<u64>,
+        /// Whether a client was focused then, so nobody needs an alert.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        attended: bool,
     },
 }
 
@@ -395,6 +398,22 @@ pub struct Activity {
     /// for a thread the host has not loaded; its snapshot is what counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
+    /// Whether a client was focused as its run last ended or began to ask,
+    /// so nobody needs an alert of that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attended: bool,
+}
+
+/// Whether a client has the user's focus, as it tells the host whenever that
+/// changes and, while it has it, every 10 seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    /// Any ID that tells this window or app from the others.
+    pub client: String,
+    pub focused: bool,
+    /// The thread it shows.
+    #[serde(default)]
+    pub thread: Option<SessionId>,
 }
 
 /// The threads that ran since the host started or have something new.
@@ -844,6 +863,7 @@ mod tests {
                 ending: Ending::Answered,
                 saved: 4,
                 last_message_at: None,
+                attended: false,
             },
         ];
         let mut saved = history();

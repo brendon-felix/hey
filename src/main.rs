@@ -19,6 +19,7 @@ mod copilot;
 mod desktop_notification;
 mod edit_many;
 mod file_tools;
+mod focus;
 mod fsio;
 mod gate;
 mod goal;
@@ -473,6 +474,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         first => Launch::Repl(first),
     };
     let style = render::Style::from(&config.display);
+    focus::follow(backend.clone());
     // A message edited in the viewer of `--threads`, to send in the REPL.
     let mut draft = None;
     let thread = match (args.threads, args.resume) {
@@ -483,7 +485,10 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
             draft = browsed.draft;
             match browsed.open {
                 Some(thread) => thread,
-                None => return Ok(ExitCode::SUCCESS),
+                None => {
+                    focus::leave(&backend).await;
+                    return Ok(ExitCode::SUCCESS);
+                }
             }
         }
         (false, true) => latest(&backend).await?,
@@ -506,7 +511,9 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
                     system_prompt,
                 },
             );
+            focus::show(Some(thread.clone()));
             let turn = turn::run(&backend, &thread, request, &style).await;
+            focus::leave(&backend).await;
             backend.settle().await;
             Ok(match turn.outcome {
                 turn::Outcome::Answered => ExitCode::SUCCESS,

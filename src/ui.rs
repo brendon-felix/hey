@@ -15,6 +15,7 @@ use dialoguer::{FuzzySelect, Password, theme::ColorfulTheme};
 use futures::StreamExt;
 use yansi::Paint;
 
+use crate::focus;
 use crate::protocol::{Ask, Decision};
 use crate::render::{self, Palette, palette};
 
@@ -165,6 +166,7 @@ pub async fn manage(texts: Vec<String>, steering: usize) -> Option<(Vec<String>,
         rows: 0,
     };
     terminal::enable_raw_mode().ok()?;
+    focus::reports(true);
     menu.run().await.ok().flatten()
 }
 
@@ -187,7 +189,9 @@ impl Manager {
             let Some(input) = input.next().await else {
                 return Ok(None);
             };
-            let Input::Key(key) = input? else { continue };
+            let input = input?;
+            focus::saw(&input);
+            let Input::Key(key) = input else { continue };
             if key.kind == KeyEventKind::Release {
                 continue;
             }
@@ -324,6 +328,7 @@ impl Drop for Manager {
         }
         queue!(out, Clear(ClearType::FromCursorDown)).ok();
         out.flush().ok();
+        focus::reports(false);
         _ = terminal::disable_raw_mode();
     }
 }
@@ -395,6 +400,7 @@ struct Menu {
 impl Menu {
     fn open(question: String, options: Vec<String>) -> io::Result<Self> {
         terminal::enable_raw_mode()?;
+        focus::reports(true);
         Ok(Self {
             question,
             options,
@@ -411,7 +417,9 @@ impl Menu {
             let Some(input) = input.next().await else {
                 return Ok(Answer::Interrupted);
             };
-            let Input::Key(key) = input? else { continue };
+            let input = input?;
+            focus::saw(&input);
+            let Input::Key(key) = input else { continue };
             if key.kind == KeyEventKind::Release {
                 continue;
             }
@@ -449,7 +457,9 @@ impl Menu {
             let Some(input) = input.next().await else {
                 return Err(ErrorKind::Interrupted.into());
             };
-            let Input::Key(key) = input? else { continue };
+            let input = input?;
+            focus::saw(&input);
+            let Input::Key(key) = input else { continue };
             if key.kind == KeyEventKind::Release {
                 continue;
             }
@@ -521,6 +531,7 @@ impl Drop for Menu {
     fn drop(&mut self) {
         let mut out = stdout();
         _ = self.erase(&mut out).and_then(|()| out.flush());
+        focus::reports(false);
         _ = terminal::disable_raw_mode();
     }
 }
@@ -559,20 +570,27 @@ pub fn pick(prompt: &str, items: &[String], current: usize) -> Result<Option<usi
     }
 }
 
-/// The alternate screen in raw mode, left however its user ends.
-pub struct Screen;
+/// The alternate screen in raw mode, left however its user ends. It covers
+/// the conversation the terminal showed.
+pub struct Screen {
+    _covered: focus::Showing,
+}
 
 impl Screen {
     pub fn enter() -> Result<Self> {
         terminal::enable_raw_mode()?;
-        let screen = Self;
+        let screen = Self {
+            _covered: focus::Showing::new(None),
+        };
         execute!(stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
+        focus::reports(true);
         Ok(screen)
     }
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        focus::reports(false);
         _ = execute!(stdout(), cursor::Show, terminal::LeaveAlternateScreen);
         _ = terminal::disable_raw_mode();
     }

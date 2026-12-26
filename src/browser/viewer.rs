@@ -28,6 +28,7 @@ use rig_core::message::Message;
 use super::entries::Transcript;
 use super::{Note, SPINNER};
 use crate::backend::{ActivityStream, Backend, Events};
+use crate::focus;
 use crate::protocol::{Activities, AgentId, ApprovalId, Event, RunId, ThreadStatus};
 use crate::render::{Style, palette};
 use crate::sessions::{SessionId, ThreadOrigin};
@@ -390,6 +391,7 @@ impl<'a> Viewer<'a> {
 
     async fn run(&mut self, input: &mut EventStream) -> Result<Closed> {
         let _mouse = Mouse::capture();
+        let _shown = focus::Showing::new(Some(self.thread.clone()));
         let mut wheel = 0isize;
         let mut frames = interval(FRAME);
         frames.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -416,7 +418,7 @@ impl<'a> Viewer<'a> {
                     self.watched(activities).await;
                     true
                 }
-                input = input.next() => match input {
+                input = input.next() => match input.inspect(super::note_focus) {
                     Some(Ok(Input::Key(key))) if key.kind != KeyEventKind::Release => {
                         self.focusing_activity = false;
                         self.scroll(std::mem::take(&mut wheel));
@@ -623,6 +625,10 @@ impl<'a> Viewer<'a> {
     }
 
     async fn viewed(&mut self) {
+        // The host takes it as read once the terminal has the focus again.
+        if focus::away() {
+            return;
+        }
         if let Err(error) = self.backend.viewed(&self.thread).await {
             self.note = Some(Note::failed(error.context("still marked as new")));
         }

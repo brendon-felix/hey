@@ -166,6 +166,13 @@ The [Desktop](desktop/README.md#desktop-notifications) and [Android](android/REA
 apps have opt-in OS alerts for live conversation activity. These are separate from the tools below
 and do not deliver push notifications when the app is closed.
 
+None of these alerts, nor the terminal's, are sent if any hey client was focused when the answer ended
+or the question was asked, even if it showed another conversation. An answer counts as read once a
+focused client shows it. A client that crashes or loses its connection counts as focused for up to 30
+seconds. A terminal that doesn't report focus counts as focused for five minutes after your last key.
+In tmux, set `focus-events on`. Alerts an agent sends with `desktop_notify` or `push_notify` are explicit
+and always sent.
+
 Use the `desktop_notify` built-in to ask hey to alert you only when something needs attention.
 For example: “Check the registry and notify me only if it went stale or recovered. Keep details in
 this thread.” The tool takes a short `title` and `message`. It submits a native desktop alert, not

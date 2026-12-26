@@ -11,6 +11,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::backend::{Backend, Events};
+use crate::focus;
 use crate::mention;
 use crate::notify;
 use crate::program_status::Reporter;
@@ -235,8 +236,13 @@ async fn follow_to_end(
     follow.end(backend, thread, outcome).await
 }
 
-/// Tells the host the thread was shown up to its latest answer.
+/// Tells the host the thread was shown up to its latest answer. While the
+/// user looks elsewhere it stays new; the host takes it as read once this
+/// terminal has the focus again.
 pub async fn viewed(backend: &Backend, thread: &SessionId) {
+    if focus::away() {
+        return;
+    }
     if let Err(error) = backend.viewed(thread).await {
         tracing::warn!(
             thread = thread.as_str(),
@@ -486,7 +492,9 @@ impl Follow {
                     reply.finish();
                 }
                 status.blocked(&ask);
-                notify::notify(&waiting(&ask));
+                if !focus::focused() {
+                    notify::notify(&waiting(&ask));
+                }
                 return Step::Ask { id, ask };
             }
             Event::Steered { prompt, queued } => {
@@ -514,14 +522,24 @@ impl Follow {
             Event::ToolResult { result } => stream.result(&result),
             Event::AgentEnded { agent, error } => stream.agent_ended(&agent, error.as_deref()),
             event => {
-                if let Event::End { saved, .. } = &event {
+                let mut attended = focus::focused();
+                if let Event::End {
+                    saved,
+                    attended: elsewhere,
+                    ..
+                } = &event
+                {
+                    attended |= elsewhere;
                     self.seen.saved = Some(*saved);
                     stream.finish();
                 } else {
                     stream.settle();
                 }
                 if let Some(outcome) = report(event) {
-                    if outcome != Outcome::Interrupted && long(self.began, self.notify_after) {
+                    if outcome != Outcome::Interrupted
+                        && !attended
+                        && long(self.began, self.notify_after)
+                    {
                         notify::notify(match outcome {
                             Outcome::Failed => "the answer failed",
                             _ => "answered",
