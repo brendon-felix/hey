@@ -402,6 +402,11 @@ impl Host {
             .map(|error| error.to_string()))
     }
 
+    /// The Firebase sender, when the config sets one up.
+    pub fn fcm(&self) -> Option<crate::push::Fcm> {
+        self.conf().toolbox.fcm()
+    }
+
     pub fn defaults(&self) -> Defaults {
         self.reload();
         self.conf().defaults.clone()

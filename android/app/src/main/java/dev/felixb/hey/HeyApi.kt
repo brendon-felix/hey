@@ -183,6 +183,16 @@ internal class HeyApi(
         exchange(request("threads", thread).delete().build(), Body.Empty).single()
     }
 
+    suspend fun registerDevice(id: String) {
+        exchange(request("push", "devices").put(devicePayload(id)).build(), Body.Empty).single()
+    }
+
+    suspend fun unregisterDevice(id: String) {
+        exchange(request("push", "devices").delete(devicePayload(id)).build(), Body.Empty).single()
+    }
+
+    private fun devicePayload(id: String) = oneShotJson(JsonObject(mapOf("id" to JsonPrimitive(id))))
+
     suspend fun stop(thread: String) {
         exchange(request("threads", thread, "run").delete().build(), Body.Empty).single()
     }

@@ -92,6 +92,7 @@ pub struct Toolbox {
     web: Web,
     mcp: Arc<Mcp>,
     push: Option<crate::notify_tool::Push>,
+    fcm: Option<crate::push::Fcm>,
 }
 
 /// The MCP servers, which connect in the background, each on its own: what
@@ -308,11 +309,21 @@ impl Toolbox {
             .as_deref()
             .map(crate::notify_tool::Push::new)
             .transpose()?;
+        let fcm = match &config.notifications.fcm_key_file {
+            Some(_) if push.is_some() => {
+                anyhow::bail!("set either `notifications.ntfy_url` or `fcm_key_file`, not both")
+            }
+            Some(key) => Some(crate::push::Fcm::new(
+                &config::expand_path(key)?,
+                config::data_dir()?.join("push-devices.json"),
+            )?),
+            None => None,
+        };
         let names: Vec<String> = config.mcp_servers.keys().cloned().collect();
         let mcp = Arc::new(Mcp {
             web: web.clone(),
             tools: config.tools.clone(),
-            push_configured: push.is_some(),
+            push_configured: push.is_some() || fcm.is_some(),
             pending: watch::channel(names.len()).0,
             connecting: names
                 .iter()
@@ -335,7 +346,12 @@ impl Toolbox {
                 let _ = mcp.connect(&name, &server).await;
             });
         }
-        Ok(Self { web, mcp, push })
+        Ok(Self {
+            web,
+            mcp,
+            push,
+            fcm,
+        })
     }
 
     pub async fn reconnect_mcp(&self, name: &str, server: &config::McpServer) -> Result<()> {
@@ -383,7 +399,13 @@ impl Toolbox {
     /// Every tool's name and where it comes from, which its permission is
     /// configured by.
     pub fn origins(&self) -> Vec<(String, Origin)> {
-        origins(&self.web, &self.mcp.snapshot(), self.push.is_some())
+        let push = self.push.is_some() || self.fcm.is_some();
+        origins(&self.web, &self.mcp.snapshot(), push)
+    }
+
+    /// Where phones register for alerts, when Firebase is configured.
+    pub fn fcm(&self) -> Option<crate::push::Fcm> {
+        self.fcm.clone()
     }
 
     /// The tools of one agent working in `place`. `edit` and `write` refuse
@@ -541,6 +563,7 @@ impl Toolbox {
             .into_iter()
             .chain(search)
             .chain(self.push.clone().map(dynamic))
+            .chain(self.fcm.clone().map(dynamic))
             .chain(stand_ins)
             .collect()
     }

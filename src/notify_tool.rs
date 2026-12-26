@@ -197,7 +197,11 @@ impl Tool for Push {
     }
 }
 
-fn check<'a>(field: &str, value: &'a str, max: usize) -> Result<&'a str, ToolExecutionError> {
+pub(crate) fn check<'a>(
+    field: &str,
+    value: &'a str,
+    max: usize,
+) -> Result<&'a str, ToolExecutionError> {
     let value = value.trim();
     if value.is_empty() || value.chars().any(char::is_control) || value.chars().count() > max {
         return Err(ToolExecutionError::invalid_args(format!(

@@ -196,6 +196,13 @@ check your phone. The tool reports whether ntfy accepted the alert, not whether 
 it. It does not send automatically on turn completion, accept replies, or send transcripts. The
 short title and message go through ntfy and may appear on your lock screen, so keep them neutral.
 
+To send through the **hey Android app** instead of ntfy, set `fcm_key_file` to a Firebase service
+account key, readable only by the host's user, and restart the host. Set it or `ntfy_url`, not both.
+Then turn on Notifications in an app built with the same Firebase project. `push_notify` can also
+name the conversation that tapping the alert opens. Scripts can send with `POST /v1/push` and a JSON
+`title`, `message` and optional `thread`, using the host's token. Keep this text neutral too: it goes
+through Google and may appear on your lock screen.
+
 Answers don't notify on completion by default. To opt in, set `[display] notify_after_secs` to a
 positive number. Approval requests still ring the terminal's bell and ask it for a desktop
 notification (OSC 9, or OSC 777 in VTE terminals, foot and urxvt; wrapped for tmux). These terminal

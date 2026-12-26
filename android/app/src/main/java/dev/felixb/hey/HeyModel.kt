@@ -66,6 +66,7 @@ internal data class HeyState(
     val attaching: Set<String> = emptySet(),
     val liveAttachments: LiveAttachments? = null,
     val notificationsEnabled: Boolean = false,
+    val pushStatus: String? = null,
 ) {
     /** The shared outbox without what the conversation already shows. */
     val waitingOutbox: SharedOutbox? get() = sharedOutbox?.waiting(transcript?.queued.orEmpty(), drawnItems)
@@ -84,6 +85,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     val state = mutable.asStateFlow()
     private var api: HeyApi? = null
     private var foreground = false
+    private var requestedThread: String? = null
+    private var pushJob: Job? = null
     private var activityJob: Job? = null
     private var backgroundActivityTimeout: Job? = null
     private var detailJob: Job? = null
@@ -125,6 +128,36 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         mutable.value = HeyState(host = connection.url.toString(), loadingConnection = false,
             notificationsEnabled = mutable.value.notificationsEnabled)
         if (foreground) refreshThreads()
+        requestedThread?.let(::openThread)
+        if (mutable.value.notificationsEnabled) updatePush(true)
+    }
+
+    /** Opens the thread an alert names, once a saved connection has loaded. */
+    fun openThread(id: String) {
+        requestedThread = if (api == null) id else null
+        if (api != null) select(mutable.value.threads?.firstOrNull { it.id == id } ?: ThreadSummary(id, id, "idle"))
+    }
+
+    private fun updatePush(enabled: Boolean) {
+        val client = api ?: return
+        val previous = pushJob
+        previous?.cancel()
+        pushJob = viewModelScope.launch {
+            previous?.join() // Keep a quick off-and-on in order.
+            val id = pushId(getApplication(), enabled)
+            val status = try {
+                when {
+                    id == null -> "Push isn’t available, so alerts stop about five minutes after you leave hey."
+                    enabled -> { client.registerDevice(id); "hey can alert you even when the app is closed." }
+                    else -> { client.unregisterDevice(id); null }
+                }
+            } catch (e: IOException) {
+                if (e is HttpFailure && e.status == 404)
+                    "This server doesn’t have push set up, so alerts stop about five minutes after you leave hey."
+                else "Couldn’t update push on the server. Reopen hey to try again."
+            }
+            if (api === client) mutable.update { it.copy(pushStatus = status.takeIf { _ -> it.notificationsEnabled }) }
+        }
     }
 
     fun disconnect() {
@@ -152,6 +185,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         preferences.edit().putBoolean("enabled", enabled).apply()
         mutable.update { it.copy(notificationsEnabled = enabled) }
         if (!enabled) notifications.clear()
+        updatePush(enabled)
     }
 
     fun setForeground(active: Boolean) {
@@ -165,7 +199,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         } else {
             if (mutable.value.notificationsEnabled && notifications.systemEnabled()) {
                 // Best effort only: keep the existing status stream briefly, without
-                // a foreground service, push registration, or new transcript reads.
+                // a foreground service or new transcript reads.
                 backgroundActivityTimeout = viewModelScope.launch {
                     delay(5 * 60_000L)
                     activityJob?.cancel()

@@ -35,28 +35,37 @@ internal class ActivityNotifications(private val context: Context) {
         ) && manager.areNotificationsEnabled() &&
         manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
 
-    fun post(thread: String, alert: ActivityAlert) {
+    fun post(thread: String, alert: ActivityAlert) = show(thread, thread, "hey", alert.text, CHANNEL, "Conversation activity",
+        NotificationManager.IMPORTANCE_DEFAULT)
+
+    fun push(id: String, title: String, message: String, thread: String?) =
+        show("push:$id", thread, title, message, PUSH_CHANNEL, "Alerts from hey", NotificationManager.IMPORTANCE_HIGH)
+
+    private fun show(tag: String, thread: String?, title: String, text: String, channel: String, channelName: String,
+        importance: Int) {
         if (!systemEnabled()) return
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Conversation activity",
-            NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(channel, channelName, importance))
         val open = PendingIntent.getActivity(context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            // The action keeps each alert's PendingIntent, and so its thread, apart.
+            Intent(context, MainActivity::class.java).setAction("open:$tag").putExtra(THREAD_EXTRA, thread).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(context, CHANNEL)
+        val notification = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.hey_notification)
-            .setContentTitle("hey")
-            .setContentText(alert.text)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
         // Permission can be revoked between checking and posting.
-        try { manager.notify(thread, 1, notification) } catch (_: SecurityException) { }
+        try { manager.notify(tag, 1, notification) } catch (_: SecurityException) { }
     }
 
     fun clear() = manager.cancelAll()
 
     private companion object {
         const val CHANNEL = "conversation_activity"
+        const val PUSH_CHANNEL = "push_alerts"
     }
 }

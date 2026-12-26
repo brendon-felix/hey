@@ -34,7 +34,7 @@ getrandom = "0.3"
 htmd = "0.5"
 http = "1"
 ignore = "0.4"
-jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 keyring = "4"
 mime = "0.3"
 nu-ansi-term = "0.50"

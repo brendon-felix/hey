@@ -95,6 +95,9 @@ notify_after_secs = 0
 # access-controlled topic. If required, set HEY_NTFY_TOKEN in that process's
 # environment. Omit the URL to leave push disabled.
 # ntfy_url = "https://ntfy.example.com/hey-alerts"
+# Or send through the hey Android app: a Firebase service account key file,
+# kept private. Set this or ntfy_url, not both. Restart the host to load it.
+# fcm_key_file = "~/.config/hey/firebase-key.json"
 
 [editor]
 # "emacs", "vi" or "helix".

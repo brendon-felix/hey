@@ -185,6 +185,11 @@ fn routes() -> Router<Arc<Host>> {
             "/v1/threads/{id}/outbox/{item}",
             axum::routing::delete(withdraw_outbox),
         )
+        .route("/v1/push", post(push_alert))
+        .route(
+            "/v1/push/devices",
+            put(register_device).delete(unregister_device),
+        )
         .route("/v1/drain", get(drain_status).put(set_drain))
         .route("/v1/threads/{id}/goal", put(set_goal))
         .route("/v1/threads/{id}/compact", post(compact))
@@ -334,6 +339,42 @@ async fn complete_mcp_login(
 
 fn mcp_login_error(error: anyhow::Error) -> Failure {
     Failure(StatusCode::BAD_REQUEST, format!("{error:#}"))
+}
+
+fn fcm(host: &Host) -> Reply<crate::push::Fcm> {
+    host.fcm().ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            "phone push is not configured (`notifications.fcm_key_file`)".into(),
+        )
+    })
+}
+
+async fn push_alert(
+    State(host): State<Arc<Host>>,
+    Json(alert): Json<crate::push::Alert>,
+) -> Reply<StatusCode> {
+    fcm(&host)?
+        .alert(&alert)
+        .await
+        .map_err(|error| Failure(StatusCode::BAD_GATEWAY, error.message().to_owned()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn register_device(
+    State(host): State<Arc<Host>>,
+    Json(device): Json<crate::push::Device>,
+) -> Reply<StatusCode> {
+    fcm(&host)?.register(&device.id).map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn unregister_device(
+    State(host): State<Arc<Host>>,
+    Json(device): Json<crate::push::Device>,
+) -> Reply<StatusCode> {
+    fcm(&host)?.unregister(&device.id).map_err(refused)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn defaults(State(host): State<Arc<Host>>) -> impl IntoResponse {

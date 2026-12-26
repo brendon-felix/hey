@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -133,7 +134,18 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         else window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val model = ViewModelProvider(this)[HeyModel::class.java]
+        // A recreated activity still holds the intent it already handled.
+        if (savedInstanceState == null) openFrom(intent)
         setContent { HeyTheme { HeyApp(model) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFrom(intent)
+    }
+
+    private fun openFrom(intent: Intent) {
+        threadId(intent.getStringExtra(THREAD_EXTRA))?.let { ViewModelProvider(this)[HeyModel::class.java].openThread(it) }
     }
 }
 
@@ -279,7 +291,7 @@ private fun HeyApp(model: HeyModel) {
         key(row.id, action) { ConversationActionDialog(row, action, model) { conversationAction = null } }
     }
     if (settings) {
-        ServerDetails(state.host.orEmpty(), model, state.notificationsEnabled, dismiss = { settings = false }, forget = {
+        ServerDetails(state.host.orEmpty(), model, state.notificationsEnabled, state.pushStatus, dismiss = { settings = false }, forget = {
             settings = false
             model.disconnect()
         })

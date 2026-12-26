@@ -170,7 +170,7 @@ internal fun ReplyTimeline(parts: List<ReplySection>, complete: Boolean) {
 }
 
 @Composable
-internal fun ServerDetails(address: String, model: HeyModel, notificationsEnabled: Boolean,
+internal fun ServerDetails(address: String, model: HeyModel, notificationsEnabled: Boolean, pushStatus: String?,
     dismiss: () -> Unit, forget: () -> Unit) {
     val context = LocalContext.current
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
@@ -208,7 +208,7 @@ internal fun ServerDetails(address: String, model: HeyModel, notificationsEnable
                         } else model.setNotificationsEnabled(enabled)
                     }, modifier = Modifier.semantics { contentDescription = "Notifications" })
                 }
-                Text("Works for about five minutes after you leave hey.",
+                Text(pushStatus ?: "Get alerts from hey on this phone.",
                     style = MaterialTheme.typography.bodySmall)
                 if ((permissionDenied || notificationsEnabled) && !model.notificationsAllowedBySystem()) {
                     TextButton(onClick = {

@@ -98,6 +98,8 @@ impl Default for Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Notifications {
     pub ntfy_url: Option<String>,
+    /// A Firebase service account key, to send to the Android app.
+    pub fcm_key_file: Option<String>,
 }
 
 impl Config {

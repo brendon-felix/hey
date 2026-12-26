@@ -53,6 +53,7 @@ mod project_sync;
 mod projects;
 mod projects_tool;
 mod protocol;
+mod push;
 mod read_many;
 mod recovery;
 mod render;
