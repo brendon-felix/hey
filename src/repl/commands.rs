@@ -8,6 +8,12 @@ pub enum Command {
     New,
     Threads,
     Resume(Option<String>),
+    /// Hold the answer in progress.
+    Pause,
+    /// Go on with the paused answer.
+    Unpause,
+    /// Stop the answer in progress.
+    Stop,
     Fork,
     /// Pick a message sent earlier to edit, in a fork or in place.
     Edit,
@@ -302,6 +308,35 @@ pub const COMMANDS: &[Spec] = &[
     },
 ];
 
+/// The commands there are only while an answer is in progress, each in place
+/// of one in [`COMMANDS`] with the same name.
+pub const ANSWERING: &[Spec] = &[
+    Spec {
+        name: "pause",
+        aliases: &[],
+        arg: None,
+        about: "Pause the response",
+        build: |_| Command::Pause,
+    },
+    Spec {
+        name: "resume",
+        aliases: &[],
+        arg: Some(Arg::Thread),
+        about: "Resume the paused response, or open the conversation named",
+        build: |thread| match thread {
+            Some(_) => Command::Resume(thread),
+            None => Command::Unpause,
+        },
+    },
+    Spec {
+        name: "stop",
+        aliases: &[],
+        arg: None,
+        about: "Stop the response",
+        build: |_| Command::Stop,
+    },
+];
+
 /// The commands as `/help` groups them.
 pub const GROUPS: &[(&str, &[&str])] = &[
     (
@@ -324,8 +359,16 @@ pub const GROUPS: &[(&str, &[&str])] = &[
     ("Terminal", &["clear", "help", "exit"]),
 ];
 
-pub fn find(word: &str) -> Option<&'static Spec> {
-    COMMANDS.iter().find(|spec| {
+/// The commands there are now, `answering` saying whether an answer is in
+/// progress.
+pub fn available(answering: bool) -> impl Iterator<Item = &'static Spec> {
+    let now = if answering { ANSWERING } else { &[] };
+    let replaced = |spec: &&Spec| !now.iter().any(|other| other.name == spec.name);
+    now.iter().chain(COMMANDS.iter().filter(replaced))
+}
+
+pub fn find(word: &str, answering: bool) -> Option<&'static Spec> {
+    available(answering).find(|spec| {
         std::iter::once(&spec.name)
             .chain(spec.aliases)
             .any(|name| name.eq_ignore_ascii_case(word))
@@ -342,8 +385,9 @@ pub enum Input {
 
 /// `line` as typed: a command, or a message, which may start with `/name`
 /// to invoke a skill that `is_skill` knows of. Commands win over skills of
-/// the same name, which `@skill:name` still invokes.
-pub fn parse(line: &str, is_skill: impl Fn(&str) -> bool) -> Input {
+/// the same name, which `@skill:name` still invokes. `answering` says whether
+/// an answer is in progress.
+pub fn parse(line: &str, answering: bool, is_skill: impl Fn(&str) -> bool) -> Input {
     let line = line.trim();
     let Some(rest) = line.strip_prefix('/') else {
         return match line {
@@ -355,9 +399,12 @@ pub fn parse(line: &str, is_skill: impl Fn(&str) -> bool) -> Input {
         Some((word, arg)) => (word, Some(arg.trim()).filter(|arg| !arg.is_empty())),
         None => (rest, None),
     };
-    match (find(word), arg) {
+    match (find(word, answering), arg) {
         (None, _) if word.is_empty() => Input::Command(Command::Help),
         (None, _) if is_skill(word) => Input::Message(line.to_owned()),
+        (None, _) if find(word, true).is_some() => Input::Invalid(format!(
+            "/{word} is only available while a response is in progress"
+        )),
         (None, _) => Input::Invalid(format!("unknown command /{word}")),
         (Some(spec), Some(_)) if spec.arg.is_none() => {
             Input::Invalid(format!("/{} takes no argument", spec.name))
@@ -380,8 +427,43 @@ mod tests {
     }
 
     #[test]
+    fn pause_resume_and_stop_act_on_a_response_only_while_there_is_one() {
+        let idle = |line| parse(line, false, |_| false);
+        let answering = |line| parse(line, true, |_| false);
+        for (line, command) in [
+            ("/pause", Command::Pause),
+            ("/resume", Command::Unpause),
+            ("/stop", Command::Stop),
+        ] {
+            assert_eq!(answering(line), Input::Command(command));
+        }
+        for line in ["/pause", "/stop"] {
+            assert_eq!(
+                idle(line),
+                Input::Invalid(format!(
+                    "{line} is only available while a response is in progress"
+                ))
+            );
+        }
+        assert_eq!(idle("/resume"), Input::Command(Command::Resume(None)));
+        assert_eq!(
+            answering("/resume auth bug"),
+            Input::Command(Command::Resume(Some("auth bug".into())))
+        );
+
+        let named = |answering, name| {
+            available(answering)
+                .filter(|spec| spec.name == name)
+                .count()
+        };
+        assert_eq!((named(false, "pause"), named(true, "pause")), (0, 1));
+        assert_eq!((named(false, "stop"), named(true, "stop")), (0, 1));
+        assert_eq!((named(false, "resume"), named(true, "resume")), (1, 1));
+    }
+
+    #[test]
     fn parses_messages_commands_skills_and_mistakes() {
-        let parse = |line| parse(line, |word| ["deploy", "new"].contains(&word));
+        let parse = |line| parse(line, false, |word| ["deploy", "new"].contains(&word));
         assert_eq!(parse("  "), Input::Empty);
         assert_eq!(parse(" hi there "), Input::Message("hi there".into()));
         assert_eq!(parse("/"), Input::Command(Command::Help));

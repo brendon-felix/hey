@@ -100,6 +100,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "threads: export (a file the agent can read); terminal: open_markdown (the user's editor)",
         "",
     ),
+    (
+        "/pause, /resume, /stop",
+        "",
+        "the user holds, goes on with or ends the answer in progress",
+    ),
     ("/compact [focus]", "compact", ""),
     ("/undo", "undo_changes", ""),
     (

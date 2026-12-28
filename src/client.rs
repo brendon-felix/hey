@@ -542,6 +542,15 @@ impl Client {
             .await
     }
 
+    pub async fn pause(&self, id: &SessionId, paused: bool) -> Result<bool> {
+        let path = format!("v1/threads/{}/run/paused", id.as_str());
+        self.done(
+            self.http.put(self.url(&path)?).json(&paused),
+            StatusCode::CONFLICT,
+        )
+        .await
+    }
+
     pub async fn set_goal(&self, id: &SessionId, goal: Option<String>) -> Result<()> {
         let path = format!("v1/threads/{}/goal", id.as_str());
         let kept = self

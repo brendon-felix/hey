@@ -1303,6 +1303,15 @@ impl Host {
         true
     }
 
+    /// Pauses the answer in progress in thread `id`, or resumes it; false when
+    /// there is none to, or it is so already.
+    pub fn pause(&self, id: &SessionId, paused: bool) -> bool {
+        self.run(id).is_some_and(|run| match paused {
+            true => run.pause(),
+            false => run.resume(),
+        })
+    }
+
     /// Sets or clears the goal of thread `id`, for the answer in progress, if
     /// any, and those after it, telling every client.
     pub fn set_goal(&self, id: &SessionId, goal: Option<String>) {
@@ -1888,10 +1897,17 @@ impl Host {
             .client
             .clone()
             .map(|client| Wake::restart(request.options.clone(), client, request.surface));
-        let conversing = self.converse(&id, &run, &agent, &model, request, &skills);
+        let conversing = async {
+            let ending = self
+                .converse(&id, &run, &agent, &model, request, &skills)
+                .await;
+            run.unpaused().await;
+            ending
+        };
         let ending = until_stopped(&run, conversing)
             .await
             .unwrap_or(Ending::Interrupted);
+        run.close_pause();
         run.close_subagents().await;
         run.close_steers();
         if !run.seal_edit() {
@@ -2414,10 +2430,12 @@ impl Host {
     ) -> Ending {
         let mut attempts = Attempts::new(Backoff::MODEL);
         loop {
-            let error = match self
+            let attempted = self
                 .attempt(id, run, agent, message.clone(), thinking, &mut attempts)
-                .await
-            {
+                .await;
+            // An answer that ended while paused still takes messages.
+            run.unpaused().await;
+            let error = match attempted {
                 Ok(()) => return Ending::Answered,
                 Err(error) => error,
             };
@@ -2468,7 +2486,7 @@ impl Host {
             steps
                 .events(item)
                 .into_iter()
-                .for_each(|event| run.emit(event));
+                .for_each(|event| run.say(event));
         }
         Ok(())
     }

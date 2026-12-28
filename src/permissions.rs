@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rig_agent::agent::{
-    AgentHook, DispatchAction, DispatchEvent, HookContext, OutcomeAction, OutcomeEvent,
+    AgentHook, CompletionCallAction, CompletionCallEvent, DispatchAction, DispatchEvent,
+    HookContext, OutcomeAction, OutcomeEvent,
 };
 use rig_core::message::CallId;
 use serde::{Deserialize, Serialize};
@@ -348,6 +349,11 @@ pub trait Reporter: Send + Sync + 'static {
         true
     }
 
+    /// Waits while the user has the run paused.
+    fn unpaused(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+
     /// Waits for a client to decide `ask`.
     fn ask(&self, ask: Ask) -> impl Future<Output = Decision> + Send;
 
@@ -358,6 +364,10 @@ pub trait Reporter: Send + Sync + 'static {
 impl Reporter for Run {
     fn begin_tool(&self) -> bool {
         self.begin_edit_sensitive_work()
+    }
+
+    async fn unpaused(&self) {
+        Run::unpaused(self).await;
     }
 
     async fn emit(&self, event: Event) {
@@ -374,15 +384,28 @@ impl Reporter for Run {
 }
 
 /// Claims tool work before any pre-tool hook can run. When a fresh answer
-/// is being discarded, even its first tool must not begin.
+/// is being discarded, even its first tool must not begin. While the run is
+/// paused, no tool or model call does.
 pub struct ToolAdmission<R>(pub Arc<R>);
 
 impl<R: Reporter> AgentHook for ToolAdmission<R> {
     async fn on_dispatch(&self, _ctx: &HookContext, event: DispatchEvent<'_>) -> DispatchAction {
-        if event.tool_name().is_some() && !self.0.begin_tool() {
-            return DispatchAction::stop("The user discarded this answer.");
+        if event.tool_name().is_some() {
+            self.0.unpaused().await;
+            if !self.0.begin_tool() {
+                return DispatchAction::stop("The user discarded this answer.");
+            }
         }
         DispatchAction::proceed()
+    }
+
+    async fn on_completion_call(
+        &self,
+        _ctx: &HookContext,
+        _event: CompletionCallEvent<'_>,
+    ) -> CompletionCallAction {
+        self.0.unpaused().await;
+        CompletionCallAction::continue_run()
     }
 }
 
@@ -462,10 +485,14 @@ impl<R: Reporter> AgentHook for Approval<R> {
                 self.gate.admit(name).await,
             ),
         };
+        // The user may have paused while the call waited its turn, or while
+        // it was being approved.
+        self.reporter.unpaused().await;
         let action = {
             let _deciding = self.deciding.lock().await;
             self.decide(&name, &args, target, event.call_id).await
         };
+        self.reporter.unpaused().await;
         // Only a call that runs keeps its admission: rig reports no outcome
         // for one stopped here, whose admission would keep the calls behind
         // it waiting for good.
@@ -556,6 +583,76 @@ impl<R: Reporter> Approval<R> {
 mod tests {
     use super::*;
     use crate::config::Tools;
+
+    #[tokio::test]
+    async fn a_paused_run_calls_neither_the_model_nor_a_tool_until_resumed() {
+        use std::sync::atomic::AtomicUsize;
+
+        use rig_agent::agent::AgentBuilder;
+        use rig_core::message::ToolName;
+        use rig_core::test_utils::{MockCompletionModel, MockTurn};
+        use rig_core::tool::{DynamicTool, ToolOutput};
+        use serde_json::json;
+
+        /// Pauses the run as the model's first turn calls a tool.
+        struct PauseAtTool(Arc<Run>);
+        impl AgentHook for PauseAtTool {
+            async fn on_dispatch(
+                &self,
+                _ctx: &HookContext,
+                event: DispatchEvent<'_>,
+            ) -> DispatchAction {
+                if event.tool_name().is_some() {
+                    assert!(self.0.pause());
+                }
+                DispatchAction::proceed()
+            }
+        }
+
+        async fn settle() {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        let model = MockCompletionModel::from_turns([
+            MockTurn::tool_call("1", "note", json!({})),
+            MockTurn::text("done"),
+        ]);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = ran.clone();
+        let note = DynamicTool::new(
+            ToolName::new("note").unwrap(),
+            "",
+            json!({ "type": "object" }),
+            move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(ToolOutput::text("noted")) })
+            },
+        );
+        let run = Arc::new(Run::new("q".into(), "openai/mock".into(), 0, || {}));
+        let agent = AgentBuilder::new(model.clone())
+            .dynamic_tools(vec![note])
+            .add_hook(PauseAtTool(run.clone()))
+            .add_hook(ToolAdmission(run.clone()))
+            .default_max_turns(4)
+            .build();
+
+        assert!(run.pause());
+        let answering = tokio::spawn(async move { agent.prompt("q").run().await.map(drop) });
+        settle().await;
+        assert_eq!(model.requests().len(), 0, "no model call while paused");
+
+        assert!(run.resume());
+        settle().await;
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "no tool call while paused");
+
+        assert!(run.resume());
+        answering.await.unwrap().unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert_eq!(model.requests().len(), 2);
+    }
 
     #[test]
     fn project_rules_and_approvals_do_not_escape_to_other_workspaces() {

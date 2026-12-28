@@ -175,6 +175,7 @@ fn routes() -> Router<Arc<Host>> {
         .route("/v1/threads/{id}", get(open).delete(delete))
         .route("/v1/threads/{id}/tasks", get(tasks))
         .route("/v1/threads/{id}/run", post(start).delete(stop))
+        .route("/v1/threads/{id}/run/paused", put(pause))
         .route("/v1/threads/{id}/runs/{run}", get(follow))
         .route("/v1/threads/{id}/steer", post(steer).delete(unsteer))
         .route(
@@ -671,6 +672,19 @@ async fn stop(State(host): State<Arc<Host>>, Path(id): Path<SessionId>) -> Statu
     match host.stop(&id) {
         true => StatusCode::NO_CONTENT,
         false => StatusCode::NOT_FOUND,
+    }
+}
+
+/// Pauses the answer in progress with `true`, or resumes it with `false`; 409
+/// when there is none to, or it is so already.
+async fn pause(
+    State(host): State<Arc<Host>>,
+    Path(id): Path<SessionId>,
+    Json(paused): Json<bool>,
+) -> StatusCode {
+    match host.pause(&id, paused) {
+        true => StatusCode::NO_CONTENT,
+        false => StatusCode::CONFLICT,
     }
 }
 

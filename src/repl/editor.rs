@@ -21,7 +21,7 @@ use reedline::{
 };
 use textwrap::core::display_width;
 
-use super::commands::{self, Arg, COMMANDS};
+use super::commands::{self, Arg};
 use super::mentions::{self as host, HostIndex, Index, Mentions};
 use super::models;
 use super::outbox::Outbox;
@@ -597,8 +597,7 @@ impl Choices {
         };
         let Some((word, arg)) = typed.split_once(' ') else {
             let span = Span::new(0, before.len());
-            let commands = COMMANDS
-                .iter()
+            let commands = commands::available(index.answering)
                 .filter(|spec| spec.name.starts_with(typed))
                 .map(|spec| Suggestion {
                     value: format!("/{}", spec.name),
@@ -625,7 +624,7 @@ impl Choices {
         };
         let start = before.len() - arg.len();
         let span = Span::new(start, before.len());
-        let values = match commands::find(word).and_then(|spec| spec.arg) {
+        let values = match commands::find(word, index.answering).and_then(|spec| spec.arg) {
             Some(Arg::Model) => return models::suggestions(&index.models, arg.trim(), span),
             Some(Arg::Thinking) => &self.thinking,
             Some(Arg::Theme) => &self.themes,
@@ -775,7 +774,7 @@ impl Highlighter for InputHighlighter {
             Some(rest) => {
                 let (word, arg) =
                     rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
-                let builtin = commands::find(word).is_some();
+                let builtin = commands::find(word, index.answering).is_some();
                 let invoked = index.command(word).is_some() || index.prompt(word).is_some();
                 let word_style = match builtin || invoked {
                     true => fg(palette.name),
@@ -891,10 +890,10 @@ impl InputHelp {
     fn command_help(&self, typed: &str) -> (Style, String) {
         let muted = fg(palette().muted);
         let word = typed.split_whitespace().next().unwrap_or_default();
-        if let Some(spec) = commands::find(word) {
+        let index = host::lock(&self.0);
+        if let Some(spec) = commands::find(word, index.answering) {
             return (muted, format!("{}  {}", spec.usage(), spec.about));
         }
-        let index = host::lock(&self.0);
         if let Some(prompt) = index.prompt(word) {
             let arguments: String = prompt
                 .arguments

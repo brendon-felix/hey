@@ -12,7 +12,7 @@ use rig_agent::agent::MultiTurnStreamItem;
 use rig_core::completion::Usage;
 use rig_core::message::AssistantContent;
 use rig_core::streaming::{Item, PartKind, StreamEvent};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -51,6 +51,10 @@ pub struct Run {
     approvals: Mutex<HashMap<ApprovalId, oneshot::Sender<Decision>>>,
     calls: Mutex<Calls>,
     next_id: AtomicU64,
+    pause: Mutex<Pause>,
+    /// Wakes what waits for the run to be resumed, in the order it began to
+    /// wait, which keeps tool calls in the order the model made them.
+    unpaused: Notify,
     stop: CancellationToken,
     subagent_stop: CancellationToken,
     subagent_tasks: TaskTracker,
@@ -62,6 +66,15 @@ pub struct Run {
     /// How long a call for a machine no client follows waits for one, for a
     /// run the host started as a client was only just connecting.
     patience: std::sync::OnceLock<Duration>,
+}
+
+/// Whether the user paused the run, and what the model said since.
+#[derive(Default)]
+struct Pause {
+    paused: bool,
+    /// The answer is over, so there is nothing left to pause.
+    closed: bool,
+    held: Vec<Event>,
 }
 
 /// Tool admission and quick discard share a lock: a tool cannot slip in
@@ -143,6 +156,8 @@ impl Run {
             approvals: Mutex::default(),
             calls: Mutex::default(),
             next_id: AtomicU64::new(0),
+            pause: Mutex::default(),
+            unpaused: Notify::new(),
             stop,
             subagent_stop,
             subagent_tasks: TaskTracker::new(),
@@ -360,6 +375,70 @@ impl Run {
 
     pub fn emit(&self, event: Event) {
         self.log.send_modify(|log| log.push(event));
+    }
+
+    /// Emits what the model streams, or holds it while the run is paused. The
+    /// stream itself is still read, or its connection could time out.
+    pub fn say(&self, event: Event) {
+        let mut pause = lock(&self.pause);
+        match pause.paused {
+            true => pause.held.push(event),
+            false => self.emit(event),
+        }
+    }
+
+    /// Holds back the reply and starts no more model or tool calls, those of
+    /// subagents included, until resumed; calls already running finish. False
+    /// when paused already, ending, or only compacting.
+    pub fn pause(&self) -> bool {
+        let mut pause = lock(&self.pause);
+        if pause.paused || pause.closed || self.stop.is_cancelled() || self.task == Task::Compact {
+            return false;
+        }
+        pause.paused = true;
+        self.emit(Event::Notice {
+            text: "paused; /resume goes on, /stop ends it".into(),
+        });
+        true
+    }
+
+    /// Goes on from where the run was paused; false when it was not.
+    pub fn resume(&self) -> bool {
+        let mut pause = lock(&self.pause);
+        if !pause.paused || self.stop.is_cancelled() {
+            return false;
+        }
+        self.emit(Event::Notice {
+            text: "resumed".into(),
+        });
+        self.unpause(&mut pause);
+        true
+    }
+
+    /// Takes no more pauses, as the answer is over, and tells what was held.
+    pub fn close_pause(&self) {
+        let mut pause = lock(&self.pause);
+        pause.closed = true;
+        self.unpause(&mut pause);
+    }
+
+    /// What was held is told before anything waiting can say more.
+    fn unpause(&self, pause: &mut Pause) {
+        pause.held.drain(..).for_each(|event| self.emit(event));
+        pause.paused = false;
+        self.unpaused.notify_waiters();
+    }
+
+    /// Waits while the run is paused.
+    pub async fn unpaused(&self) {
+        loop {
+            // Made before the check, so a resume in between is not missed.
+            let unpaused = self.unpaused.notified();
+            if !lock(&self.pause).paused {
+                return;
+            }
+            unpaused.await;
+        }
     }
 
     /// Waits for a client to decide `ask`.
@@ -825,6 +904,50 @@ mod tests {
         assert!(matches!(run.discard(true), Discard::Unavailable));
         run.take_discard().unwrap().send(Ok(())).unwrap();
         done.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paused_run_holds_its_reply_and_waits_until_resumed() {
+        let run = Run::new("hi".into(), "test/model".into(), 0, || {});
+        let text = |text: &str| Event::Text { text: text.into() };
+        assert!(!run.resume(), "not paused");
+        assert!(run.unpaused().now_or_never().is_some());
+
+        run.say(text("a"));
+        assert!(run.pause());
+        assert!(!run.pause(), "paused only once");
+        run.say(text("b"));
+        assert_eq!(run.log.borrow().len(), 2, "`b` is held");
+        let mut waiting = Box::pin(run.unpaused());
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        assert!(run.resume());
+        waiting.await;
+        run.say(text("c"));
+        let said: String = run
+            .log
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, "abc");
+
+        assert!(run.pause());
+        run.stop();
+        assert!(!run.resume(), "a stopped run does not go on");
+        run.say(text("d"));
+        run.close_pause();
+        assert!(matches!(run.log.borrow().last(), Some(Event::Text { text }) if text == "d"));
+        assert!(!run.pause());
+    }
+
+    #[test]
+    fn a_compaction_cannot_be_paused() {
+        let run = Run::new(String::new(), "test/model".into(), 0, || {}).with_task(Task::Compact);
+        assert!(!run.pause());
     }
 
     #[test]

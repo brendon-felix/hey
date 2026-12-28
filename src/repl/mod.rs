@@ -40,7 +40,7 @@ use crate::steer::Steer;
 use crate::transcript;
 use crate::turn::{self, Follow, Outcome, Step, Turn};
 use crate::ui;
-use commands::{Command, GROUPS, Input, Scope};
+use commands::{ANSWERING, Command, GROUPS, Input, Scope};
 pub use editor::buffer_editor;
 use editor::{Choices, Editor, Read, SharedStatus, Status};
 use mentions::{Index, STALE_AFTER};
@@ -431,7 +431,7 @@ impl Session {
     }
 
     fn parse(&self, line: &str) -> Input {
-        commands::parse(line, |word| {
+        commands::parse(line, self.current.is_some(), |word| {
             let index = mentions::lock(&self.index);
             index.command(word).is_some() || index.prompt(word).is_some()
         })
@@ -640,8 +640,20 @@ impl Session {
         current.follow.stop(&self.backend, &self.thread).await;
     }
 
-    /// Ctrl+C: stops the answer, and puts back in the input what was typed
-    /// and what waited to be sent.
+    /// Holds the answer in progress, or goes on with it. The host tells every
+    /// client following it, this one included.
+    async fn pause(&self, paused: bool) -> Result<()> {
+        if !self.backend.pause(&self.thread, paused).await? {
+            render::notice(match paused {
+                true => "cannot pause: already paused, ending, or compacting",
+                false => "the response is not paused",
+            });
+        }
+        Ok(())
+    }
+
+    /// Ctrl+C or `/stop`: stops the answer, and puts back in the input what
+    /// was typed.
     async fn interrupt(&mut self, typed: String) {
         let Some(current) = &mut self.current else {
             return;
@@ -718,6 +730,7 @@ impl Session {
         let Some(Current { follow, then, mine }) = self.current.take() else {
             return;
         };
+        self.set_answering(false);
         let mut turn = follow.end(&self.backend, &self.thread, outcome).await;
         if mine {
             self.pending.append(&mut turn.actions);
@@ -883,8 +896,14 @@ impl Session {
         }
     }
 
+    /// Has the editor offer the commands there are while answering, or not.
+    fn set_answering(&self, answering: bool) {
+        mentions::lock(&self.index).answering = answering;
+    }
+
     /// Follows `follow` from here on.
     fn follow(&mut self, follow: Follow) {
+        self.set_answering(true);
         self.program_status.working();
         self.watch.set_following(true);
         self.status
@@ -903,6 +922,7 @@ impl Session {
     fn let_go(&mut self) {
         self.program_status.idle();
         if self.current.take().is_some() {
+            self.set_answering(false);
             self.watch.set_following(false);
             self.status
                 .lock()
@@ -1176,6 +1196,9 @@ impl Session {
             }
             Command::Threads => self.browse().await?,
             Command::Resume(query) => self.resume(query.as_deref()).await?,
+            Command::Pause => self.pause(true).await?,
+            Command::Unpause => self.pause(false).await?,
+            Command::Stop => self.interrupt(String::new()).await,
             Command::Fork => self.fork().await?,
             Command::Edit => self.view_and(None, true).await?,
             Command::View(query) => self.view(query.as_deref()).await?,
@@ -1992,7 +2015,7 @@ fn help() {
     let palette = palette();
     for (title, names) in GROUPS {
         println!("\n{}", title.bold());
-        for spec in names.iter().filter_map(|name| commands::find(name)) {
+        for spec in names.iter().filter_map(|name| commands::find(name, false)) {
             println!("  {:<22} {}", palette.name.paint(&spec.usage()), spec.about);
         }
     }
@@ -2025,6 +2048,9 @@ fn help() {
             ("Alt+Up", "Manage waiting messages"),
         ],
     );
+    for spec in ANSWERING {
+        println!("  {:<22} {}", palette.name.paint(&spec.usage()), spec.about);
+    }
     println!();
 }
 

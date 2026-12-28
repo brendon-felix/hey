@@ -35,6 +35,9 @@ pub struct HostIndex {
     pub skills: Found,
     pub prompts: Vec<mcp::Prompt>,
     pub models: Vec<ModelChoice>,
+    /// Whether the terminal follows an answer in progress, which decides the
+    /// commands there are.
+    pub answering: bool,
 }
 
 pub type Index = Arc<Mutex<HostIndex>>;
@@ -48,7 +51,7 @@ impl HostIndex {
     pub fn command(&self, name: &str) -> Option<&Skill> {
         self.skills
             .get(name)
-            .filter(|_| commands::find(name).is_none())
+            .filter(|_| commands::find(name, self.answering).is_none())
     }
 
     /// The MCP prompt `/word` invokes.

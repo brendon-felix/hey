@@ -339,6 +339,15 @@ impl Backend {
         }
     }
 
+    /// Pauses the thread's answer in progress, or resumes it; false when there
+    /// is none to, or it is so already.
+    pub async fn pause(&self, id: &SessionId, paused: bool) -> Result<bool> {
+        match self {
+            Backend::Local(host) => Ok(host.pause(id, paused)),
+            Backend::Connected(client, _) => client.pause(id, paused).await,
+        }
+    }
+
     /// Sets the thread's goal, which the host keeps, or clears it.
     pub async fn set_goal(&self, id: &SessionId, goal: Option<String>) -> Result<()> {
         match self {

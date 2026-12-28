@@ -513,6 +513,10 @@ impl Reporter for Tagged {
         self.run.begin_edit_sensitive_work()
     }
 
+    async fn unpaused(&self) {
+        self.run.unpaused().await;
+    }
+
     async fn emit(&self, event: Event) {
         self.team.step(&self.agent, &event);
         self.run.emit(Event::Agent {

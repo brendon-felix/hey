@@ -90,7 +90,9 @@ Type `/` or press Tab to see commands and skills; the status line describes the 
 | `/help`, `/h` | Show commands and shortcuts |
 | `/new`, `/reset`, `/r` | Start a new conversation |
 | `/threads`, `/load`, `/l` | List conversations to view, open, archive, delete or fork |
-| `/resume [thread]` | Continue the newest other conversation that is not archived, or the one named |
+| `/resume [thread]` | Continue the newest other conversation that is not archived, or the one named; while a response is in progress, `/resume` alone resumes it if paused |
+| `/pause` | Pause the response; only while one is in progress, see [Typing while it answers](#typing-while-it-answers) |
+| `/stop` | Stop the response, as Ctrl+C does; only while one is in progress |
 | `/fork` | Continue in a copy of this conversation, leaving the original as it is |
 | `/outline [agent]`, `/o`, `/view` | Outline this conversation full-screen (Ctrl+X), or one of its subagents; see [The outline](#the-outline) |
 | `/edit`, `/rewind` | Edit a message you sent, in a fork or in place, or fork from any point; see [The outline](#the-outline) |
@@ -303,7 +305,13 @@ running. A message sent meanwhile is held above the prompt until the answer take
 - **Ctrl+S** sends it now: the answer stops, and the message is sent at once. With nothing typed,
   it sends the first queued message.
 
-Ctrl+C stops the answer and puts what was queued, or steering but not yet handed over, back in the
+`/pause` holds the response where it is, on every client: no more of it shows, and no new model or
+tool call starts, in subagents either. A tool call already running finishes, and the model may finish
+the step it is writing, which shows once you `/resume`. A paused response stays paused until you
+`/resume` or `/stop` it, or the host restarts. These commands need the host to be as new as the
+terminal.
+
+Ctrl+C or `/stop` stops the answer and puts what was queued, or steering but not yet handed over, back in the
 input, as does an answer that fails or is stopped elsewhere. Commands run only with Enter.
 
 ### Conversations
