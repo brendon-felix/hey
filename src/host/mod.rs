@@ -2273,7 +2273,8 @@ impl Host {
             }
             content.extend(added.into_iter().map(UserContent::text));
         }
-        let (mut stops, mut rounds) = (0, 0);
+        let team = self.crew.team(id);
+        let (mut holds, mut stops, mut rounds) = (0, 0, 0);
         loop {
             let ending = self
                 .respond(id, run, agent, message, options.thinking)
@@ -2292,6 +2293,11 @@ impl Host {
             }
             if !matches!(ending, Ending::Answered) {
                 return ending;
+            }
+            if let Some(reminder) = team.hold(run, &mut holds) {
+                run.reopen_steers();
+                message = Message::user(reminder);
+                continue;
             }
             let reply = self
                 .sessions

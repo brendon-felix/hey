@@ -782,6 +782,23 @@ mod tests {
     }
 
     #[test]
+    fn a_route_that_takes_no_thinking_level_says_so_before_a_request() {
+        use crate::config::Thinking;
+        let connected = |path: &str| {
+            let wire = model_wire(model_config(None), "unknown", Some(&[path.into()]), None);
+            let model: DynModel<Completion> = Model::new(wire, rig_reqwest::shared()).into();
+            crate::agent::Model::scripted("copilot/unknown", model)
+        };
+        assert_eq!(
+            connected("/chat/completions")
+                .refuses(Thinking::High)
+                .as_deref(),
+            Some("unverified for copilot")
+        );
+        assert_eq!(connected("/responses").refuses(Thinking::High), None);
+    }
+
+    #[test]
     fn metadata_binds_the_exact_connected_spec_on_either_route() {
         let metadata = ModelMetadata {
             input: Some(175_000),

@@ -23,7 +23,8 @@ use rig_tools::Seen;
 use crate::agent::{self, Model};
 use crate::config::{Config, Providers, Thinking};
 use crate::gate;
-use crate::hooks::{Scope, ToolHooks};
+use crate::hooks::{MAX_STOP_BLOCKS, Scope, ToolHooks};
+use crate::host::Run;
 use crate::permissions::{Permissions, Reporter};
 use crate::protocol::{AgentId, AgentInfo, AgentSnapshot, Event, Working};
 use crate::results::ResultLimit;
@@ -40,6 +41,10 @@ pub use spawn::{Join, Resume, Spawn};
 pub const TOOL: &str = "spawn_agents";
 pub const RESUME: &str = "resume_agent";
 pub const JOIN: &str = "join_agents";
+
+/// How the reminder to join working subagents starts, which tells it from
+/// what the user typed once it is saved.
+pub const HELD: &str = "Your reply ended while subagents you started were still working: `task-";
 
 const PROMPT: &str = "You are a subagent of hey, working on one task that the main agent \
 delegated to you. You cannot see its conversation or ask the user anything: the task is all you \
@@ -213,12 +218,27 @@ impl Crew {
             .unwrap_or(turn.model);
         let model = Model::connect(model_name, &self.settings().providers)
             .map_err(|error| format!("{error:#}"))?;
+        let thinking = turn.kind.and_then(|kind| kind.thinking).or(turn.thinking);
+        let refused = thinking.and_then(|level| Some((level, model.refuses(level)?)));
+        if let Some((level, reason)) = &refused {
+            let level = level.as_str();
+            tracing::warn!(model = model_name, level, reason, "thinking level not used");
+            reporter
+                .emit(Event::Notice {
+                    text: format!(
+                        "`{model_name}` does not take thinking level `{level}` ({reason}); using \
+                         the model's default"
+                    ),
+                })
+                .await;
+        }
+        let thinking = thinking.filter(|_| refused.is_none());
         let agent = self.agent(team, kit, &turn, &model, reporter);
         let runner = agent
             .prompt(crate::media::prompt(turn.message, turn.selected))
             .conversation(turn.agent.as_str())
             .tool_concurrency(gate::CONCURRENCY);
-        let runner = match turn.kind.and_then(|kind| kind.thinking).or(turn.thinking) {
+        let runner = match thinking {
             Some(thinking) => runner.options(GenerationOptions::default().reasoning(thinking)),
             None => runner,
         };
@@ -445,6 +465,44 @@ impl Team {
                 known.join(", ")
             ),
         })
+    }
+
+    /// What the main agent is told when it ends its reply while subagents
+    /// still work, which ending the run would interrupt; at most
+    /// [`MAX_STOP_BLOCKS`] times, as `holds` counts.
+    pub fn hold(&self, run: &Run, holds: &mut usize) -> Option<String> {
+        let working: Vec<String> = self
+            .tasks
+            .recent(0, usize::MAX)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|task| task.status == tasks::Status::Running)
+            .map(|task| format!("`{}` ({})", task.task_id, task.label))
+            .collect();
+        // `HELD` ends with the start of the first task's ID.
+        if working.is_empty() {
+            return None;
+        }
+        let count = working.len();
+        if *holds >= MAX_STOP_BLOCKS {
+            run.emit(Event::Notice {
+                text: format!(
+                    "the agent did not wait for its subagents after {MAX_STOP_BLOCKS} reminders; \
+                     interrupting {count}"
+                ),
+            });
+            return None;
+        }
+        *holds += 1;
+        run.emit(Event::Notice {
+            text: format!("subagents still working: {count}; sent the agent back to join them"),
+        });
+        Some(format!(
+            "{HELD}{}. Ending now would interrupt them and lose their work. Call `{JOIN}` with \
+             these task IDs and wait for their reports, then finish your reply with what they \
+             found.",
+            working.join(", ").trim_start_matches("`task-")
+        ))
     }
 
     fn seen(&self, agent: &AgentId) -> Seen {

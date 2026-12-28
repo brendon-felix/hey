@@ -50,6 +50,7 @@ const RECONNECTED: &str = "` reconnected. You asked to be continued when it did:
 /// Keep them in the conversation, but don't echo them at the REPL prompt.
 pub fn is_prompt(text: &str) -> bool {
     text == RESTART_PROMPT
+        || text.starts_with(crate::subagents::HELD)
         || text.strip_prefix('`').is_some_and(|text| {
             text.split_once(RECONNECTED)
                 .is_some_and(|(machine, _)| !machine.is_empty() && !machine.contains(['`', '\n']))

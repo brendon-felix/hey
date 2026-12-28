@@ -679,6 +679,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_reply_is_held_while_subagents_work_but_not_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let team = Arc::new(Team::new(dir.path().join("thread.json")));
+        let run = Arc::new(Run::new("task".into(), "test/model".into(), 0, || {}));
+        let mut holds = 0;
+        assert_eq!(team.hold(&run, &mut holds), None);
+
+        let report = Report::new(AgentId::new(), "worker".into()).unwrap();
+        let ids = [report.task_id.clone()];
+        let (send, receive) = tokio::sync::oneshot::channel::<()>();
+        team.tasks
+            .register(std::slice::from_ref(&report), &[])
+            .unwrap();
+        launch_task(run.clone(), team.clone(), report, async move {
+            receive.await.unwrap();
+            Ok("done".into())
+        });
+        for _ in 0..MAX_STOP_BLOCKS {
+            let reminder = team.hold(&run, &mut holds).unwrap();
+            assert!(reminder.contains(&format!("`{}` (worker)", ids[0])));
+            assert!(reminder.contains(super::super::JOIN));
+            let said = ["my prompt".to_owned(), reminder].map(rig_core::message::Message::user);
+            let latest = crate::transcript::latest_prompt(&said);
+            assert_eq!(latest, Some((0, "my prompt".into())));
+        }
+        assert_eq!(team.hold(&run, &mut holds), None);
+
+        send.send(()).unwrap();
+        team.tasks.join(&ids, true).await.unwrap();
+        assert_eq!(team.hold(&run, &mut 0), None);
+    }
+
     #[test]
     fn the_description_lists_the_kinds_escaped() {
         assert_eq!(describe(&Kinds::default()), GUIDANCE);

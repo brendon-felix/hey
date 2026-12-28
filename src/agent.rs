@@ -10,12 +10,13 @@ use rig_agent::agent::AgentBuilder;
 use rig_agent::tool::server::ToolServer;
 use rig_core::DynModel;
 use rig_core::catalog::{Catalog, ModelSpec};
+use rig_core::completion::{CheckError, CompletionRequest};
 use rig_core::operation::{Completion, Embedding};
 use rig_core::providers::ollama::OllamaConfig;
 use rig_core::providers::registry::{ConnectOptions, ProviderId};
 use rig_tools::Spill;
 
-use crate::config::{self, Providers};
+use crate::config::{self, Providers, Thinking};
 use crate::copilot;
 use crate::gate::Gate;
 use crate::hooks::ToolHooks;
@@ -158,6 +159,22 @@ impl Model {
     /// This model's catalog reference, `vendor/model`.
     pub fn reference(&self) -> &str {
         &self.reference
+    }
+
+    /// Why this model would refuse a request to think `thinking`, if it
+    /// would. Nothing is sent.
+    pub fn refuses(&self, thinking: Thinking) -> Option<String> {
+        // Anthropic's requests cannot be built without `max_tokens`.
+        let request = CompletionRequest::new("check")
+            .max_tokens(32_000)
+            .reasoning(thinking);
+        match self.inner.check(&request) {
+            Err(CheckError::Unsupported(refused)) => refused
+                .into_iter()
+                .find(|refused| refused.option == "reasoning")
+                .map(|refused| refused.reason),
+            _ => None,
+        }
     }
 
     /// A model that answers as `inner` says, for tests.

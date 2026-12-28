@@ -687,8 +687,9 @@ hey (or, with a remote, the host) restarts.
 `spawn_agents` and `resume_agent` wait for reports by default. Set `wait: false` to get a task ID
 for each job while it runs, and call `join_agents` with those `task_ids` to wait for the reports
 (or set `wait: false` there to check their status). Each follow-up has its own task ID. Workers use
-the parent turn's tools and permissions, so unfinished work is interrupted when that turn ends
-or is stopped; it is not replayed after a restart. Interrupting a task does not undo its tool calls.
+the parent turn's tools and permissions, so an agent that ends its reply while some still work is
+sent back to join them, up to 8 times. Work left unfinished when the turn ends or is stopped is
+interrupted; it is not replayed after a restart. Interrupting a task does not undo its tool calls.
 Completed reports, failures, and interrupted task receipts stay available in the originating
 conversation across host restarts. Call `join_agents` without IDs to discover receipts, newest
 first; use `offset` for older ones. This saves reports, not the workers' full conversation histories.
@@ -713,7 +714,7 @@ by giving a task its `type`; a follow-up keeps its agent's type.
 | `description` | When to use it, for the agent to choose by |
 | `model` | Its model, as `vendor/model`; unset, the one subagents use otherwise |
 | `tools` | The only tools it has, by name; unset, all a subagent has |
-| `thinking` | `off`, `minimal`…`max`; unset, its parent's |
+| `thinking` | `off`, `minimal`…`max`; unset, its parent's. A level its model does not take is left out, with a notice |
 
 A file that breaks these, or has fields besides them, is not loaded; `/agents` lists the types and
 why any did not load. They are read afresh for every answer, from the host with a remote. An agent
