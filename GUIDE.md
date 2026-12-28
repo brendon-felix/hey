@@ -280,6 +280,10 @@ its selectable text. PDF uploads use host/client protocol 2; update the host and
 | Ctrl+C | Stop a running answer, or exit |
 | Ctrl+D | Exit |
 
+`[editor] mode` sets how text is edited everywhere hey asks for it: this prompt, answers to the
+agent's questions, waiting messages, and the filters and fields of pickers and lists. In Vi and Helix
+mode, Esc goes to normal mode first; from there it closes or cancels, and `j`/`k` move in a list.
+
 ### Typing while it answers
 
 The prompt stays at the bottom while an answer streams above it, so you can write the next message,
@@ -292,7 +296,7 @@ running. A message sent meanwhile is held above the prompt until the answer take
 - **Ctrl+Q** queues it without asking, to be sent once the answer ends; queued messages go one per answer, in
   order.
 - **Alt+Up** opens one list of every waiting message, steering first and then queued, in the order
-  they are delivered. ↑/↓ select, Shift+↑/↓ (or J/K) move a message, Enter edits it in place, `d`
+  they are delivered. ↑/↓ select, Shift+↑/↓ (or J/K) move a message, Enter edits it (Esc leaves it as it was), `d`
   removes it, Esc applies and Ctrl+C cancels. Kinds belong to places in the list, so moving a message
   across the boundary turns a queued message into a steering one or back. A steering message the
   model has already been handed is gone from the list.
@@ -1005,8 +1009,7 @@ server's.
 | `/` | Filter; Esc clears it |
 | `q`, Esc | Close the list |
 
-While editing, ← →, Home and End move, Ctrl+W erases a word and Ctrl+U everything before the
-cursor. A memory hey forgets while you edit it is saved anew with your words.
+Text is edited with the keys of `[editor] mode`; see [Keys](#keys). A memory hey forgets while you edit it is saved anew with your words.
 
 ```toml
 [memory]

@@ -26,6 +26,7 @@ mod goal;
 mod headless;
 mod hooks;
 mod host;
+mod input;
 mod instructions;
 mod lenient;
 #[cfg(any(unix, windows))]
@@ -293,6 +294,7 @@ async fn run(args: Args) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     render::configure(&config.display);
+    input::configure(&config.editor);
     let _logging = log::init(&config.log)
         .inspect_err(|error| render::notice(&format!("not logging: {error:#}")))
         .ok();

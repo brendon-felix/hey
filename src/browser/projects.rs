@@ -17,9 +17,9 @@ use futures::StreamExt;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use yansi::Paint;
 
-use super::field::Field;
 use super::{Note, REFRESH, fit};
 use crate::backend::Backend;
+use crate::input::{Field, Key};
 use crate::permissions::Permission;
 use crate::projects::{Change, Consent, Project};
 use crate::render::palette;
@@ -152,13 +152,10 @@ impl Browser<'_> {
                     self.remove(name).await;
                 }
             }
-            Mode::Edit(mut draft) => match key.code {
-                KeyCode::Enter => self.save(draft).await,
-                KeyCode::Esc => {}
-                _ => {
-                    draft.field.key(key);
-                    self.mode = Mode::Edit(draft);
-                }
+            Mode::Edit(mut draft) => match draft.field.key(key) {
+                Key::Submit => self.save(draft).await,
+                Key::Dismiss => {}
+                _ => self.mode = Mode::Edit(draft),
             },
             Mode::Browse => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.step(-1),

@@ -19,6 +19,7 @@ use yansi::{Paint, Painted};
 use super::viewer::{self, Closed};
 use super::{Note, REFRESH, SPINNER, fit};
 use crate::backend::Backend;
+use crate::input::{Field, Key};
 use crate::protocol::{ThreadInfo, ThreadStatus};
 use crate::render::{Style, palette};
 use crate::sessions::{SessionId, ThreadOrigin};
@@ -66,7 +67,7 @@ pub async fn browse(
         current: current.cloned(),
         threads: backend.threads().await?,
         archived: false,
-        filter: String::new(),
+        filter: Field::default(),
         mode: Mode::Browse,
         selected: current.cloned(),
         scroll: 0,
@@ -86,7 +87,7 @@ struct Browser<'a> {
     threads: Vec<ThreadInfo>,
     /// Whether the archived threads are shown, rather than the rest.
     archived: bool,
-    filter: String,
+    filter: Field,
     mode: Mode,
     /// Kept by id, so it stays put as the list refreshes.
     selected: Option<SessionId>,
@@ -193,20 +194,23 @@ impl Browser<'_> {
                 }
             }
             Mode::Help if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) => {}
-            Mode::Filter => match key.code {
-                KeyCode::Enter => return self.chosen(Act::View),
-                KeyCode::Esc => String::clear(&mut self.filter),
-                KeyCode::Up => self.filtering(|browser| browser.step(-1)),
-                KeyCode::Down => self.filtering(|browser| browser.step(1)),
-                KeyCode::Backspace => self.filtering(|browser| _ = browser.filter.pop()),
-                KeyCode::Char(c) => self.filtering(|browser| {
-                    browser.filter.push(c);
-                    browser.selected = browser
-                        .shown()
-                        .first()
-                        .map(|i| browser.threads[*i].summary.id.clone());
-                }),
-                _ => self.mode = Mode::Filter,
+            Mode::Filter => match self.filter.key(key) {
+                Key::Submit => return self.chosen(Act::View),
+                Key::Dismiss => self.filter = Field::default(),
+                did => {
+                    self.mode = Mode::Filter;
+                    match did {
+                        Key::Up => self.step(-1),
+                        Key::Down => self.step(1),
+                        Key::Changed => {
+                            self.selected = self
+                                .shown()
+                                .first()
+                                .map(|i| self.threads[*i].summary.id.clone());
+                        }
+                        _ => {}
+                    }
+                }
             },
             Mode::Browse | Mode::Help => match key.code {
                 KeyCode::Char('?') => self.mode = Mode::Help,
@@ -229,9 +233,13 @@ impl Browser<'_> {
                     self.archived = !self.archived;
                     self.selected = None;
                 }
-                KeyCode::Char('/') => self.mode = Mode::Filter,
+                KeyCode::Char('/') => {
+                    // Typing goes on where it ended, whatever mode that was in.
+                    self.filter = Field::new(self.filter.text());
+                    self.mode = Mode::Filter;
+                }
                 KeyCode::Char('r') => self.refresh().await,
-                KeyCode::Esc if !self.filter.is_empty() => String::clear(&mut self.filter),
+                KeyCode::Esc if !self.filter.is_empty() => self.filter = Field::default(),
                 KeyCode::Char('q') | KeyCode::Esc => return Act::Close(None),
                 _ => {}
             },
@@ -245,14 +253,9 @@ impl Browser<'_> {
             .map_or(Act::Stay, |thread| act(thread.summary.id.clone()))
     }
 
-    fn filtering(&mut self, change: impl FnOnce(&mut Self)) {
-        change(self);
-        self.mode = Mode::Filter;
-    }
-
     /// Indexes of the threads in view: archived or not, matching the filter.
     fn shown(&self) -> Vec<usize> {
-        let filter = self.filter.to_lowercase();
+        let filter = self.filter.text().to_lowercase();
         self.threads
             .iter()
             .enumerate()
@@ -380,7 +383,7 @@ impl Browser<'_> {
         let filtering = matches!(self.mode, Mode::Filter);
         let mut lines = vec![
             self.header(width),
-            super::filter_line(filtering, &self.filter),
+            super::filter_line(filtering, &self.filter, width),
         ];
         lines.extend(
             shown
@@ -434,7 +437,7 @@ impl Browser<'_> {
 
     fn empty(&self) -> String {
         match (self.filter.is_empty(), self.archived) {
-            (false, _) => format!("Nothing matches “{}”.", self.filter),
+            (false, _) => format!("Nothing matches “{}”.", self.filter.text()),
             (true, true) => "Nothing archived.".into(),
             (true, false) => "No conversations yet.".into(),
         }

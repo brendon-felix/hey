@@ -15,9 +15,9 @@ use futures::StreamExt;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use yansi::Paint;
 
-use super::field::Field;
 use super::{Note, REFRESH, fit};
 use crate::backend::Backend;
+use crate::input::{Field, Key};
 use crate::memory;
 use crate::protocol::Revision;
 use crate::render::palette;
@@ -29,7 +29,7 @@ pub async fn browse(backend: &Backend) -> Result<()> {
     let mut browser = Browser {
         backend,
         memories: backend.memories().await?,
-        filter: String::new(),
+        filter: Field::default(),
         mode: Mode::Browse,
         selected: None,
         scroll: 0,
@@ -43,7 +43,7 @@ struct Browser<'a> {
     backend: &'a Backend,
     /// Oldest first, as saved.
     memories: Vec<String>,
-    filter: String,
+    filter: Field,
     mode: Mode,
     /// Kept by text, so it stays put as the list refreshes.
     selected: Option<String>,
@@ -103,28 +103,25 @@ impl Browser<'_> {
                     self.forget(memory).await;
                 }
             }
-            Mode::Edit(mut draft) => match key.code {
-                KeyCode::Enter => self.save(draft).await,
-                KeyCode::Esc => {}
-                _ => {
-                    draft.field.key(key);
-                    self.mode = Mode::Edit(draft);
-                }
+            Mode::Edit(mut draft) => match draft.field.key(key) {
+                Key::Submit => self.save(draft).await,
+                Key::Dismiss => {}
+                _ => self.mode = Mode::Edit(draft),
             },
-            Mode::Filter => match key.code {
-                KeyCode::Enter => self.edit(),
-                KeyCode::Esc => String::clear(&mut self.filter),
-                KeyCode::Up => self.filtering(|browser| browser.step(-1)),
-                KeyCode::Down => self.filtering(|browser| browser.step(1)),
-                KeyCode::Backspace => self.filtering(|browser| _ = browser.filter.pop()),
-                KeyCode::Char(c) => self.filtering(|browser| {
-                    browser.filter.push(c);
-                    browser.selected = browser
-                        .shown()
-                        .first()
-                        .map(|i| browser.memories[*i].clone());
-                }),
-                _ => self.mode = Mode::Filter,
+            Mode::Filter => match self.filter.key(key) {
+                Key::Submit => self.edit(),
+                Key::Dismiss => self.filter = Field::default(),
+                did => {
+                    self.mode = Mode::Filter;
+                    match did {
+                        Key::Up => self.step(-1),
+                        Key::Down => self.step(1),
+                        Key::Changed => {
+                            self.selected = self.shown().first().map(|i| self.memories[*i].clone());
+                        }
+                        _ => {}
+                    }
+                }
             },
             Mode::Browse => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.step(-1),
@@ -145,9 +142,13 @@ impl Browser<'_> {
                         self.mode = Mode::ConfirmForget(memory.clone());
                     }
                 }
-                KeyCode::Char('/') => self.mode = Mode::Filter,
+                KeyCode::Char('/') => {
+                    // Typing goes on where it ended, whatever mode that was in.
+                    self.filter = Field::new(self.filter.text());
+                    self.mode = Mode::Filter;
+                }
                 KeyCode::Char('r') => self.refresh().await,
-                KeyCode::Esc if !self.filter.is_empty() => String::clear(&mut self.filter),
+                KeyCode::Esc if !self.filter.is_empty() => self.filter = Field::default(),
                 KeyCode::Char('q') | KeyCode::Esc => return ControlFlow::Break(()),
                 _ => {}
             },
@@ -155,14 +156,9 @@ impl Browser<'_> {
         ControlFlow::Continue(())
     }
 
-    fn filtering(&mut self, change: impl FnOnce(&mut Self)) {
-        change(self);
-        self.mode = Mode::Filter;
-    }
-
     /// Indexes of the memories in view, newest first, matching the filter.
     fn shown(&self) -> Vec<usize> {
-        let filter = self.filter.to_lowercase();
+        let filter = self.filter.text().to_lowercase();
         (0..self.memories.len())
             .rev()
             .filter(|i| self.memories[*i].to_lowercase().contains(&filter))
@@ -285,7 +281,7 @@ impl Browser<'_> {
         let filtering = matches!(self.mode, Mode::Filter);
         let mut lines = vec![
             self.header(width),
-            super::filter_line(filtering, &self.filter),
+            super::filter_line(filtering, &self.filter, width),
         ];
         match &self.mode {
             Mode::Edit(Draft {
@@ -328,7 +324,7 @@ impl Browser<'_> {
 
     fn empty(&self) -> String {
         match self.filter.is_empty() {
-            false => format!("Nothing matches “{}”.", self.filter),
+            false => format!("Nothing matches “{}”.", self.filter.text()),
             true => "Nothing remembered yet; n writes a memory.".into(),
         }
     }

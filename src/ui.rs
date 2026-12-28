@@ -2,54 +2,25 @@
 /*                                   ui.rs                                    */
 /* -------------------------------------------------------------------------- */
 
-use std::io::{self, ErrorKind, IsTerminal, Write, stdout};
+use std::io::{self, IsTerminal, Write, stdout};
 
 use anyhow::{Result, bail};
 use crossterm::cursor::{MoveToColumn, MoveUp};
-use crossterm::event::{Event as Input, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, Event as Input, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 use crossterm::style::Print;
 use crossterm::terminal::{Clear, ClearType};
 use crossterm::{cursor, execute, queue, terminal};
-use dialoguer::console::{self, Style};
-use dialoguer::{FuzzySelect, Password, theme::ColorfulTheme};
 use futures::StreamExt;
+use fuzzy_matcher::FuzzyMatcher;
+use fuzzy_matcher::skim::SkimMatcherV2;
 use yansi::Paint;
 
 use crate::focus;
+use crate::input::{self, Field, Key, Line, Request};
 use crate::protocol::{Ask, Decision};
 use crate::render::{self, Palette, palette};
-
-fn theme() -> ColorfulTheme {
-    theme_in(palette())
-}
-
-/// dialoguer's colourful theme in `palette`'s colours.
-pub fn theme_in(palette: Palette) -> ColorfulTheme {
-    let style = |color| tint(Style::new().for_stderr(), color);
-    let mark = |text: &str, color| style(color).apply_to(text.to_owned());
-    ColorfulTheme {
-        defaults_style: style(palette.value),
-        prompt_prefix: mark("?", palette.accent),
-        prompt_suffix: mark("›", palette.muted),
-        success_prefix: mark("✔", palette.input),
-        success_suffix: mark("·", palette.muted),
-        hint_style: style(palette.muted),
-        values_style: style(palette.input),
-        active_item_style: style(palette.name),
-        active_item_prefix: mark("❯", palette.accent),
-        picked_item_prefix: mark("❯", palette.accent),
-        fuzzy_match_highlight_style: style(palette.name).bold(),
-        ..ColorfulTheme::default()
-    }
-}
-
-fn tint(style: Style, color: render::Color) -> Style {
-    match color {
-        render::Color::Default => style,
-        render::Color::Ansi(index) => style.fg(console::Color::Color256(index)),
-        render::Color::Rgb(r, g, b) => style.true_color(r, g, b),
-    }
-}
 
 /// Asks `ask`. Esc declines; Ctrl+C stops the run. Dropped unanswered, as
 /// when another client decides first, it takes the question off the screen.
@@ -162,7 +133,6 @@ pub async fn manage(texts: Vec<String>, steering: usize) -> Option<(Vec<String>,
         texts,
         steering,
         selected: 0,
-        editing: false,
         rows: 0,
     };
     terminal::enable_raw_mode().ok()?;
@@ -174,19 +144,18 @@ struct Manager {
     texts: Vec<String>,
     steering: usize,
     selected: usize,
-    editing: bool,
     rows: u16,
 }
 
 impl Manager {
     async fn run(&mut self) -> io::Result<Option<(Vec<String>, usize)>> {
-        let mut input = EventStream::new();
+        let mut events = EventStream::new();
         loop {
             if self.texts.is_empty() {
                 return Ok(Some((Vec::new(), 0)));
             }
             self.draw()?;
-            let Some(input) = input.next().await else {
+            let Some(input) = events.next().await else {
                 return Ok(None);
             };
             let input = input?;
@@ -195,32 +164,13 @@ impl Manager {
             if key.kind == KeyEventKind::Release {
                 continue;
             }
-            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            if input::is_control(key, 'c') {
+                return Ok(None);
+            }
             let moving = key
                 .modifiers
                 .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
-            if control && key.code == KeyCode::Char('c') {
-                return Ok(None);
-            }
             let last = self.texts.len() - 1;
-            if self.editing {
-                let text = &mut self.texts[self.selected];
-                match key.code {
-                    KeyCode::Enter if moving => text.push('\n'),
-                    KeyCode::Enter | KeyCode::Esc => {
-                        if text.trim().is_empty() {
-                            self.remove();
-                        }
-                        self.editing = false;
-                    }
-                    KeyCode::Backspace => {
-                        text.pop();
-                    }
-                    KeyCode::Char(c) if !control => text.push(c),
-                    _ => {}
-                }
-                continue;
-            }
             match key.code {
                 KeyCode::Up if moving => self.shift(false),
                 KeyCode::Down if moving => self.shift(true),
@@ -236,7 +186,14 @@ impl Manager {
                         self.selected + 1
                     };
                 }
-                KeyCode::Enter | KeyCode::Char('e') => self.editing = true,
+                KeyCode::Enter | KeyCode::Char('e') => {
+                    // The line editor reads the keys meanwhile.
+                    drop(events);
+                    if !self.edit().await? {
+                        return Ok(None);
+                    }
+                    events = EventStream::new();
+                }
                 KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('d' | 'x') => self.remove(),
                 KeyCode::Esc | KeyCode::Char('q') => {
                     return Ok(Some((std::mem::take(&mut self.texts), self.steering)));
@@ -244,6 +201,45 @@ impl Manager {
                 _ => {}
             }
         }
+    }
+
+    /// Edits the selected message in place of the list, removing it when left
+    /// empty; Esc keeps it as it was, and Ctrl+C returns false.
+    async fn edit(&mut self) -> io::Result<bool> {
+        self.erase()?;
+        self.rows = 0;
+        let request = Request {
+            heading: vec![format!(
+                "{} {} {}",
+                palette().accent.paint("?"),
+                "Edit message".bold(),
+                palette()
+                    .muted
+                    .paint("⏎ done · Alt+⏎ newline · Esc leaves it")
+            )],
+            text: self.texts[self.selected].clone(),
+            ..Request::default()
+        };
+        let line = request.read().await?;
+        terminal::enable_raw_mode()?;
+        focus::reports(true);
+        match line {
+            Line::Entered(text) if text.trim().is_empty() => self.remove(),
+            Line::Entered(text) => self.texts[self.selected] = text,
+            Line::Dismissed => {}
+            Line::Interrupted => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn erase(&self) -> io::Result<()> {
+        let mut out = stdout();
+        queue!(out, MoveToColumn(0))?;
+        if self.rows > 1 {
+            queue!(out, MoveUp(self.rows - 1))?;
+        }
+        queue!(out, Clear(ClearType::FromCursorDown))?;
+        out.flush()
     }
 
     /// Moves the selected message a place down or up; the kinds stay with
@@ -267,12 +263,8 @@ impl Manager {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        self.erase()?;
         let mut out = stdout();
-        queue!(out, MoveToColumn(0))?;
-        if self.rows > 1 {
-            queue!(out, MoveUp(self.rows - 1))?;
-        }
-        queue!(out, Clear(ClearType::FromCursorDown))?;
         let palette = palette();
         let width = render::terminal_width().saturating_sub(14).max(1);
         let mut lines = vec![format!(
@@ -290,13 +282,9 @@ impl Manager {
                 true => palette.accent.paint("❯").to_string(),
                 false => " ".to_owned(),
             };
-            let shown = match (selected, self.editing) {
-                (true, true) => format!("{text}▏"),
-                _ => text.clone(),
-            };
             let rows = match selected {
-                true => render::wrapped(&shown, width),
-                false => vec![render::clip(&shown, width)],
+                true => render::wrapped(text, width),
+                false => vec![render::clip(text, width)],
             };
             for (n, row) in rows.iter().enumerate() {
                 let head = if n == 0 { label } else { "          " };
@@ -308,10 +296,7 @@ impl Manager {
                 lines.push(format!("{} {head} {row}", if n == 0 { &mark } else { " " }));
             }
         }
-        let keys = match self.editing {
-            true => "Enter done · Alt+Enter newline",
-            false => "Enter edit · J/K move · d remove · Esc apply · Ctrl+C cancel",
-        };
+        let keys = "Enter edit · J/K move · d remove · Esc apply · Ctrl+C cancel";
         lines.push(palette.muted.paint(keys).to_string());
         queue!(out, Print(lines.join("\r\n")))?;
         self.rows = lines.len() as u16;
@@ -321,13 +306,7 @@ impl Manager {
 
 impl Drop for Manager {
     fn drop(&mut self) {
-        let mut out = stdout();
-        queue!(out, MoveToColumn(0)).ok();
-        if self.rows > 1 {
-            queue!(out, MoveUp(self.rows - 1)).ok();
-        }
-        queue!(out, Clear(ClearType::FromCursorDown)).ok();
-        out.flush().ok();
+        _ = self.erase();
         focus::reports(false);
         _ = terminal::disable_raw_mode();
     }
@@ -337,22 +316,42 @@ impl Drop for Manager {
 async fn answer(question: &str, choices: &[String]) -> Decision {
     const TYPE: &str = "Type an answer…";
     let options: Vec<String> = choices.iter().cloned().chain([TYPE.to_owned()]).collect();
-    let picked = async {
-        let mut menu = Menu::open(question.to_owned(), options)?;
-        match menu.answer().await? {
-            Answer::Picked(index) if index < choices.len() => Ok(Some(choices[index].clone())),
-            Answer::Picked(_) => menu.typed().await,
-            Answer::Dismissed => Ok(None),
-            Answer::Interrupted => Err(io::Error::from(ErrorKind::Interrupted)),
-        }
-    };
+    let picked = async { Menu::open(question.to_owned(), options)?.answer().await };
     match picked.await {
-        Ok(Some(answer)) => {
-            println!("  {} {answer}", palette().accent.paint("›"));
-            Decision::Answer(answer)
+        Ok(Answer::Picked(index)) => match choices.get(index) {
+            Some(choice) => {
+                show_answer(choice);
+                Decision::Answer(choice.clone())
+            }
+            None => typed(question).await,
+        },
+        Ok(Answer::Dismissed) => Decision::Decline,
+        Ok(Answer::Interrupted) | Err(_) => Decision::Stop,
+    }
+}
+
+/// Leaves `answer` on the screen, above the prompt if it will be drawn again.
+fn show_answer(answer: &str) {
+    let mark = palette().accent.paint("›").to_string();
+    for (n, row) in answer.lines().enumerate() {
+        let mark = if n == 0 { &mark } else { " " };
+        render::screen::line(format_args!("  {mark} {row}"));
+    }
+}
+
+/// Reads the answer to `question`; Esc or an empty one declines.
+async fn typed(question: &str) -> Decision {
+    let request = Request {
+        heading: question_rows(question),
+        ..Request::default()
+    };
+    match request.read().await {
+        Ok(Line::Entered(text)) if !text.trim().is_empty() => {
+            show_answer(text.trim());
+            Decision::Answer(text.trim().to_owned())
         }
-        Ok(None) => Decision::Decline,
-        Err(_) => Decision::Stop,
+        Ok(Line::Entered(_) | Line::Dismissed) => Decision::Decline,
+        Ok(Line::Interrupted) | Err(_) => Decision::Stop,
     }
 }
 
@@ -364,21 +363,37 @@ async fn approve_plan() -> Decision {
         "Tell it what to change…".to_owned(),
     ];
     let picked = async {
-        let mut menu = Menu::open(
+        Menu::open(
             "Approve this plan and leave plan mode?".to_owned(),
             options.into(),
-        )?;
-        match menu.answer().await? {
-            Answer::Picked(0) => io::Result::Ok(Decision::Once),
-            Answer::Picked(1) | Answer::Dismissed => Ok(Decision::Decline),
-            Answer::Picked(_) => Ok(menu
-                .typed()
-                .await?
-                .map_or(Decision::Decline, Decision::Answer)),
-            Answer::Interrupted => Ok(Decision::Stop),
-        }
+        )?
+        .answer()
+        .await
     };
-    picked.await.unwrap_or(Decision::Stop)
+    match picked.await {
+        Ok(Answer::Picked(0)) => Decision::Once,
+        Ok(Answer::Picked(1) | Answer::Dismissed) => Decision::Decline,
+        Ok(Answer::Picked(_)) => typed("What should change?").await,
+        Ok(Answer::Interrupted) | Err(_) => Decision::Stop,
+    }
+}
+
+/// `question` wrapped to the terminal's width, after a mark.
+fn question_rows(question: &str) -> Vec<String> {
+    let palette = palette();
+    let width = render::terminal_width().saturating_sub(4).max(1);
+    let mut rows: Vec<String> = render::wrapped(question, width)
+        .iter()
+        .enumerate()
+        .map(|(n, row)| match n {
+            0 => format!("{} {}", palette.accent.paint("?"), row.bold()),
+            _ => format!("  {}", row.bold()),
+        })
+        .collect();
+    if let Some(last) = rows.last_mut() {
+        last.push_str(&format!(" {}", palette.muted.paint("›")));
+    }
+    rows
 }
 
 enum Answer {
@@ -444,62 +459,15 @@ impl Menu {
         }
     }
 
-    /// Reads a line typed in place of the options; `None` when Esc
-    /// dismisses it or nothing is typed.
-    async fn typed(&mut self) -> io::Result<Option<String>> {
-        let mut input = EventStream::new();
-        let mut typed = String::new();
-        self.options = vec![String::new()];
-        loop {
-            self.options[0] = format!("{typed}▏");
-            self.selected = 0;
-            self.draw()?;
-            let Some(input) = input.next().await else {
-                return Err(ErrorKind::Interrupted.into());
-            };
-            let input = input?;
-            focus::saw(&input);
-            let Input::Key(key) = input else { continue };
-            if key.kind == KeyEventKind::Release {
-                continue;
-            }
-            match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Err(ErrorKind::Interrupted.into());
-                }
-                KeyCode::Enter => {
-                    return Ok(Some(typed.trim().to_owned()).filter(|typed| !typed.is_empty()));
-                }
-                KeyCode::Esc => return Ok(None),
-                KeyCode::Backspace => {
-                    typed.pop();
-                }
-                KeyCode::Char(c) => typed.push(c),
-                _ => {}
-            }
-        }
-    }
-
-    /// Draws in the colours dialoguer's prompts use, wrapping the question
-    /// and options at the terminal's width so all of them can be read; the
-    /// rows are counted from the wrapping so they can be erased.
+    /// Draws the question and options, wrapping them at the terminal's
+    /// width so all of them can be read; the rows are counted from the
+    /// wrapping so they can be erased.
     fn draw(&mut self) -> io::Result<()> {
         let mut out = stdout();
         self.erase(&mut out)?;
         let palette = palette();
         let width = render::terminal_width().saturating_sub(4).max(1);
-        let mut lines = Vec::new();
-        for (n, row) in render::wrapped(&self.question, width).iter().enumerate() {
-            let mark = if n == 0 {
-                palette.accent.paint("?").to_string()
-            } else {
-                " ".to_owned()
-            };
-            lines.push(format!("{mark} {}", row.bold()));
-        }
-        if let Some(last) = lines.last_mut() {
-            last.push_str(&format!(" {}", palette.muted.paint("›")));
-        }
+        let mut lines = question_rows(&self.question);
         for (index, option) in self.options.iter().enumerate() {
             for (n, row) in render::wrapped(option, width).iter().enumerate() {
                 lines.push(match (index == self.selected, n == 0) {
@@ -542,31 +510,204 @@ pub fn secret(prompt: &str, why_needed: &str) -> Result<Option<String>> {
     if !std::io::stdin().is_terminal() {
         bail!("{why_needed}");
     }
-    let secret = Password::with_theme(&theme())
-        .with_prompt(prompt)
-        .allow_empty_password(true)
-        .interact()?;
-    Ok(Some(secret.trim().to_owned()).filter(|secret| !secret.is_empty()))
+    let request = Request {
+        heading: question_rows(prompt),
+        secret: true,
+        ..Request::default()
+    };
+    match request.read_blocking()? {
+        Line::Entered(secret) => {
+            Ok(Some(secret.trim().to_owned()).filter(|secret| !secret.is_empty()))
+        }
+        Line::Dismissed => Ok(None),
+        Line::Interrupted => bail!("interrupted"),
+    }
 }
 
 /// Picks one of `items`, starting at `current`; `None` when cancelled with
 /// Esc or Ctrl+C.
 pub fn pick(prompt: &str, items: &[String], current: usize) -> Result<Option<usize>> {
-    // On Ctrl+C dialoguer raises SIGINT, which ends hey unless something
-    // listens for it; the error that follows then reports the cancel.
-    #[cfg(unix)]
-    let _listening = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    if !std::io::stdin().is_terminal() || !stdout().is_terminal() {
+        bail!("a choice needs a terminal");
+    }
     println!();
-    let picked = FuzzySelect::with_theme(&theme())
-        .with_prompt(prompt)
-        .items(items)
-        .default(current)
-        .max_length(15)
-        .interact_opt();
+    let picked = Picking::open()?.run(prompt, List::new(items.to_vec(), Some(current)))?;
+    if let Some(item) = picked.and_then(|index| items.get(index)) {
+        let palette = palette();
+        println!(
+            "{} {} {} {}",
+            palette.input.paint("✔"),
+            prompt.bold(),
+            palette.muted.paint("·"),
+            palette.input.paint(item.trim())
+        );
+    }
     println!();
-    match picked {
-        Err(dialoguer::Error::IO(error)) if error.kind() == ErrorKind::Interrupted => Ok(None),
-        picked => Ok(picked?),
+    Ok(picked)
+}
+
+/// A [`List`] drawn below the output in raw mode, cleared when dropped.
+struct Picking {
+    rows: usize,
+}
+
+impl Picking {
+    const MOST: usize = 15;
+
+    fn open() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        focus::reports(true);
+        _ = execute!(stdout(), cursor::Hide);
+        Ok(Self { rows: 0 })
+    }
+
+    fn run(mut self, prompt: &str, mut list: List) -> io::Result<Option<usize>> {
+        loop {
+            let most = Self::MOST.min(render::terminal_height().saturating_sub(2).max(1));
+            let lines = list.rows(prompt, palette(), most);
+            input::erase(self.rows.saturating_sub(1));
+            self.rows = lines.len();
+            let mut out = stdout();
+            queue!(out, Print(lines.join("\r\n")))?;
+            out.flush()?;
+            let event = event::read()?;
+            focus::saw(&event);
+            if let Input::Key(key) = event
+                && key.kind != KeyEventKind::Release
+                && let Some(picked) = list.key(key)
+            {
+                return Ok(picked);
+            }
+        }
+    }
+}
+
+impl Drop for Picking {
+    fn drop(&mut self) {
+        input::erase(self.rows.saturating_sub(1));
+        _ = execute!(stdout(), cursor::Show);
+        focus::reports(false);
+        _ = terminal::disable_raw_mode();
+    }
+}
+
+/// Items to pick one of, narrowed by what is typed.
+pub struct List {
+    items: Vec<String>,
+    filter: Field,
+    /// An index into `items`, so it stays put as the filter changes.
+    selected: Option<usize>,
+    scroll: usize,
+    matcher: SkimMatcherV2,
+}
+
+impl List {
+    pub fn new(items: Vec<String>, selected: Option<usize>) -> Self {
+        Self {
+            items,
+            filter: Field::default(),
+            selected,
+            scroll: 0,
+            matcher: SkimMatcherV2::default(),
+        }
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Handles a key; `Some` ends the picking with the item it holds.
+    pub fn key(&mut self, key: KeyEvent) -> Option<Option<usize>> {
+        match key.code {
+            _ if input::is_control(key, 'c') => return Some(None),
+            KeyCode::BackTab => self.step(-1),
+            KeyCode::Tab => self.step(1),
+            _ => match self.filter.key(key) {
+                Key::Submit => return self.selected.map(Some),
+                Key::Dismiss => return Some(None),
+                Key::Up => self.step(-1),
+                Key::Down => self.step(1),
+                Key::Changed => {
+                    self.selected = self.shown().first().copied();
+                    self.scroll = 0;
+                }
+                Key::Kept => {}
+            },
+        }
+        None
+    }
+
+    /// Indexes of the items matching the filter, best first.
+    fn shown(&self) -> Vec<usize> {
+        let mut scored: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                Some((index, self.matcher.fuzzy_match(item, self.filter.text())?))
+            })
+            .collect();
+        scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(index, _)| index).collect()
+    }
+
+    /// Moves the selection by `by`, wrapping around the ends.
+    fn step(&mut self, by: isize) {
+        let shown = self.shown();
+        if shown.is_empty() {
+            return;
+        }
+        let at = self.position(&shown) as isize;
+        let to = (at + by).rem_euclid(shown.len() as isize) as usize;
+        self.selected = Some(shown[to]);
+    }
+
+    fn position(&self, shown: &[usize]) -> usize {
+        shown
+            .iter()
+            .position(|index| Some(*index) == self.selected)
+            .unwrap_or(0)
+    }
+
+    /// `prompt` with the filter, then at most `most` items, in `palette`'s
+    /// colours.
+    pub fn rows(&mut self, prompt: &str, palette: Palette, most: usize) -> Vec<String> {
+        let shown = self.shown();
+        let at = self.position(&shown);
+        let rows = most.min(shown.len());
+        self.scroll = self.scroll.min(at).max((at + 1).saturating_sub(rows));
+
+        let width = render::terminal_width();
+        let room = width.saturating_sub(prompt.chars().count() + 6);
+        let mut lines = vec![format!(
+            "{} {} {} {}",
+            palette.accent.paint("?"),
+            prompt.bold(),
+            palette.muted.paint("›"),
+            self.filter.view(room)
+        )];
+        lines.extend(shown.iter().skip(self.scroll).take(rows).map(|index| {
+            let item = render::clip(&self.items[*index], width.saturating_sub(3));
+            let active = Some(*index) == self.selected;
+            let matched = self
+                .matcher
+                .fuzzy_indices(&item, self.filter.text())
+                .map_or_else(Vec::new, |(_, indices)| indices);
+            let text: String = item
+                .chars()
+                .enumerate()
+                .map(|(at, c)| match (matched.contains(&at), active) {
+                    (true, _) => palette.name.paint(&c).bold().to_string(),
+                    (false, true) => palette.name.paint(&c).to_string(),
+                    (false, false) => c.to_string(),
+                })
+                .collect();
+            match active {
+                true => format!("{} {text}", palette.accent.paint("❯")),
+                false => format!("  {text}"),
+            }
+        }));
+        lines
     }
 }
 

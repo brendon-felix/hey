@@ -41,6 +41,7 @@ use crate::transcript;
 use crate::turn::{self, Follow, Outcome, Step, Turn};
 use crate::ui;
 use commands::{Command, GROUPS, Input, Scope};
+pub use editor::buffer_editor;
 use editor::{Choices, Editor, Read, SharedStatus, Status};
 use mentions::{Index, STALE_AFTER};
 use outbox::Outbox;

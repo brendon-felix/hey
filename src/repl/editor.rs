@@ -8,18 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crossterm::cursor::{MoveToColumn, MoveUp, SetCursorStyle};
-use crossterm::execute;
-use crossterm::terminal::{Clear, ClearType};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use nu_ansi_term::{Color, Style};
 use reedline::{
-    ColumnarMenu, Completer, CompletionResult, CursorConfig, DefaultHinter, EditCommand, EditMode,
-    Emacs, FileBackedHistory, Helix, Highlighter, Hinter, History, HistoryItem, KeyCode,
-    KeyModifiers, Keybindings, MenuBuilder, Prompt, PromptEditMode, PromptHelixMode,
-    PromptHistorySearch, PromptHistorySearchStatus, PromptViMode, Reedline, ReedlineEvent,
-    ReedlineMenu, RepaintSignal, Signal, Span, StatusLine, StyledText, Suggestion, Vi,
-    default_emacs_keybindings, default_helix_insert_keybindings, default_helix_normal_keybindings,
+    ColumnarMenu, Completer, CompletionResult, DefaultHinter, EditCommand, EditMode, Emacs,
+    FileBackedHistory, Helix, Highlighter, Hinter, History, HistoryItem, KeyCode, KeyModifiers,
+    Keybindings, MenuBuilder, Prompt, PromptEditMode, PromptHistorySearch,
+    PromptHistorySearchStatus, Reedline, ReedlineEvent, ReedlineMenu, RepaintSignal, Signal, Span,
+    StatusLine, StyledText, Suggestion, Vi, default_emacs_keybindings,
+    default_helix_insert_keybindings, default_helix_normal_keybindings,
     default_vi_insert_keybindings, default_vi_normal_keybindings, default_vi_visual_keybindings,
 };
 use textwrap::core::display_width;
@@ -30,6 +27,7 @@ use super::models;
 use super::outbox::Outbox;
 use crate::config::{self, EditMode as Mode, RightPrompt};
 use crate::focus;
+use crate::input::{self, erase, rows, rows_to_cursor};
 use crate::mention::{self, Mention, Reference};
 use crate::render::{self, Palette, palette, screen};
 
@@ -38,9 +36,6 @@ const MENU: &str = "completion_menu";
 /// How often the editor looks for output to show while it waits for keys,
 /// and so how smoothly an answer streams above it.
 const POLL: Duration = Duration::from_millis(33);
-
-/// Columns the prompt indicator, `> ` or another, takes before the input.
-const INDICATOR: usize = 2;
 
 /// What the right prompt shows: how full the context is, plan mode, the goal
 /// and how long the answer has taken.
@@ -162,9 +157,8 @@ impl Editor {
         let at_start = Arc::new(AtomicBool::new(true));
         let mut line_editor = Reedline::create()
             .with_edit_mode(Box::new(SlashGuard {
-                inner: edit_mode(config.mode),
+                inner: input::Watched::new(edit_mode(config.mode)),
                 at_start: at_start.clone(),
-                lent: false,
             }))
             .with_completer(Box::new(completer))
             .with_transient_prompt(Box::new(HeyPrompt::Submitted))
@@ -173,14 +167,7 @@ impl Editor {
             .with_buffer_editor(buffer_editor(), std::env::temp_dir().join("hey-prompt.md"))
             .with_history_exclusion_prefix(Some(" ".into()))
             .with_ansi_colors(colors)
-            .with_cursor_config(CursorConfig {
-                vi_insert: Some(SetCursorStyle::BlinkingBar),
-                vi_normal: Some(SetCursorStyle::BlinkingBlock),
-                hx_insert: Some(SetCursorStyle::BlinkingBar),
-                hx_normal: Some(SetCursorStyle::BlinkingBlock),
-                hx_select: Some(SetCursorStyle::BlinkingUnderScore),
-                ..CursorConfig::default()
-            })
+            .with_cursor_config(input::cursor_config())
             .use_kitty_keyboard_enhancement(true)
             .use_bracketed_paste(config.bracketed_paste)
             .with_break_signal(wake.clone())
@@ -338,16 +325,8 @@ impl Editor {
     pub fn erase_prompt(&self) {
         let width = render::terminal_width().max(1);
         let typed = self.line_editor.current_buffer_contents();
-        let before = typed
-            .get(..self.line_editor.current_insertion_point())
-            .unwrap_or(typed);
-        let (lines, last) = before
-            .rsplit_once('\n')
-            .map_or((None, before), |(lines, last)| (Some(lines), last));
-        let project = self.project_width();
-        let above_cursor = self.above() + lines.map_or(0, |lines| rows(lines, width, project));
-        let prefix = if lines.is_none() { project } else { 0 };
-        erase(above_cursor + (prefix + INDICATOR + display_width(last)) / width);
+        let at = self.line_editor.current_insertion_point();
+        erase(self.above() + rows_to_cursor(typed, at, width, self.project_width()));
     }
 
     /// Rows the prompt showed above the input when last drawn.
@@ -370,34 +349,6 @@ impl Editor {
             render::error(&error);
         }
     }
-}
-
-/// Rows `text` takes after the prompt, with the project on its first line only.
-fn rows(text: &str, width: usize, project: usize) -> usize {
-    text.split('\n')
-        .enumerate()
-        .map(|(index, line)| {
-            let prefix = if index == 0 { project } else { 0 };
-            (prefix + INDICATOR + display_width(line))
-                .div_ceil(width)
-                .max(1)
-        })
-        .sum()
-}
-
-/// Clears the cursor's row and those below, and the `up` rows above it,
-/// leaving the cursor where the first of them began.
-fn erase(up: usize) {
-    let mut out = std::io::stdout();
-    let _ = match u16::try_from(up) {
-        Ok(0) => execute!(out, MoveToColumn(0), Clear(ClearType::FromCursorDown)),
-        up => execute!(
-            out,
-            MoveToColumn(0),
-            MoveUp(up.unwrap_or(u16::MAX)),
-            Clear(ClearType::FromCursorDown)
-        ),
-    };
 }
 
 /// The parts of `line_editor` that keep their colours: the completion menu,
@@ -775,32 +726,16 @@ fn slash_start(before: &str) -> Option<usize> {
 /// out; commands and their arguments as their roles.
 struct InputHighlighter(Index, Arc<AtomicBool>);
 
-/// Lets `/` open the completion menu only at the start of a word, as in Zed,
-/// and takes note of the terminal's focus.
+/// Lets `/` open the completion menu only at the start of a word, as in Zed.
 struct SlashGuard {
-    inner: Box<dyn EditMode>,
+    inner: input::Watched,
     at_start: Arc<AtomicBool>,
-    /// Whether the last event gave the terminal to an external editor.
-    lent: bool,
 }
 
 impl EditMode for SlashGuard {
     fn parse_event(&mut self, event: reedline::ReedlineRawEvent) -> ReedlineEvent {
-        let event = crossterm::event::Event::from(event);
-        if std::mem::take(&mut self.lent) {
-            focus::reports(true);
-        }
-        focus::saw(&event);
-        let Ok(event) = reedline::ReedlineRawEvent::try_from(event) else {
-            return ReedlineEvent::None;
-        };
         let parsed = self.inner.parse_event(event);
         match parsed {
-            ReedlineEvent::OpenEditor => {
-                focus::lend();
-                self.lent = true;
-                parsed
-            }
             ReedlineEvent::Multiple(ref events)
                 if !self.at_start.load(Ordering::Relaxed)
                     && matches!(events.first(), Some(ReedlineEvent::Edit(edits))
@@ -1079,13 +1014,7 @@ impl Prompt for HeyPrompt {
     }
 
     fn render_prompt_indicator(&self, mode: PromptEditMode) -> Cow<'_, str> {
-        match mode {
-            PromptEditMode::Vi(PromptViMode::Normal | PromptViMode::Visual)
-            | PromptEditMode::Helix(PromptHelixMode::Normal | PromptHelixMode::Select) => {
-                Cow::Borrowed(": ")
-            }
-            _ => Cow::Borrowed("> "),
-        }
+        Cow::Borrowed(input::indicator(&mode))
     }
 
     fn render_prompt_multiline_indicator(&self) -> Cow<'_, str> {
@@ -1134,11 +1063,5 @@ mod tests {
         assert_eq!(colored.render_prompt_left(), format!("{LEFT}{name}"));
         assert_eq!(prompt("", true).render_prompt_left(), LEFT);
         assert_eq!(HeyPrompt::Submitted.render_prompt_left(), LEFT);
-    }
-
-    #[test]
-    fn only_the_first_input_line_wraps_with_the_project_prefix() {
-        assert_eq!(rows("12345\n12345", 10, 0), 2);
-        assert_eq!(rows("12345\n12345", 10, display_width("話題")), 3);
     }
 }

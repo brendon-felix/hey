@@ -5,7 +5,6 @@
 //! Full-screen lists of what a host keeps, to look through and change.
 
 mod entries;
-mod field;
 pub mod memories;
 pub mod projects;
 pub mod threads;
@@ -21,6 +20,7 @@ use crossterm::{cursor, queue};
 use yansi::Paint;
 
 use crate::backend::Backend;
+use crate::input::Field;
 use crate::render::palette;
 
 const REFRESH: Duration = Duration::from_secs(2);
@@ -103,10 +103,16 @@ fn header(backend: &Backend, view: &str, tallies: &[String], width: usize) -> St
     )
 }
 
-fn filter_line(filtering: bool, filter: &str) -> String {
+fn filter_line(filtering: bool, filter: &Field, width: usize) -> String {
     match (filtering, filter.is_empty()) {
-        (true, _) => format!(" {} {filter}▏", palette().accent.paint("/")),
-        (false, false) => format!(" {}", palette().muted.paint(&format!("/ {filter}"))),
+        (true, _) => {
+            let filter = filter.view(width.saturating_sub(4));
+            format!(" {} {filter}", palette().accent.paint("/"))
+        }
+        (false, false) => {
+            let filter = fit(&format!(" / {}", filter.text()), width);
+            palette().muted.paint(&filter).to_string()
+        }
         (false, true) => String::new(),
     }
 }
