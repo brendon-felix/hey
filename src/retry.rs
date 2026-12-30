@@ -26,6 +26,12 @@ impl Backoff {
         base: Duration::from_secs(5),
         attempts: 4,
     };
+    /// As many retries as a model call, without the waits.
+    #[cfg(test)]
+    pub const IMMEDIATE: Self = Self {
+        base: Duration::ZERO,
+        ..Self::MODEL
+    };
     /// A request to a host that never reached it.
     pub const REQUEST: Self = Self {
         base: Duration::from_millis(500),

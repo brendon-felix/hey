@@ -6,6 +6,7 @@
 //! each. They have its tools, so they work on the host or on the client
 //! that lends its own, as their calls say.
 
+mod answer;
 mod kinds;
 mod spawn;
 mod tasks;
@@ -16,18 +17,17 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use rig_agent::agent::Agent;
-use rig_core::completion::GenerationOptions;
 use rig_memory::MemoryStore;
 use rig_tools::Seen;
 
 use crate::agent::{self, Model};
 use crate::config::{Config, Providers, Thinking};
-use crate::gate;
 use crate::hooks::{MAX_STOP_BLOCKS, Scope, ToolHooks};
-use crate::host::Run;
+use crate::host::{Record, Run};
 use crate::permissions::{Permissions, Reporter};
 use crate::protocol::{AgentId, AgentInfo, AgentSnapshot, Event, Working};
 use crate::results::ResultLimit;
+use crate::retry::{Attempts, Backoff};
 use crate::route::{Kit, Tag};
 use crate::sessions::SessionId;
 use crate::skills;
@@ -233,19 +233,24 @@ impl Crew {
                 .await;
         }
         let thinking = thinking.filter(|_| refused.is_none());
-        let agent = self.agent(team, kit, &turn, &model, reporter);
-        let runner = agent
-            .prompt(crate::media::prompt(turn.message, turn.selected))
-            .conversation(turn.agent.as_str())
-            .tool_concurrency(gate::CONCURRENCY);
-        let runner = match thinking {
-            Some(thinking) => runner.options(GenerationOptions::default().reasoning(thinking)),
-            None => runner,
-        };
-        runner
-            .await
-            .map(|response| response.output())
-            .map_err(|error| error.to_string())
+        let reporter = Arc::new(reporter);
+        let record = Record::default();
+        let agent = self.agent(team, kit, &turn, &model, reporter.clone(), record.clone());
+        answer::Answer {
+            agent: &agent,
+            id: turn.agent,
+            store: &team.store,
+            record: &record,
+            thinking,
+            reporter: &*reporter,
+        }
+        .to(
+            crate::media::prompt(turn.message, turn.selected),
+            Attempts::new(Backoff::MODEL),
+            // Its steps so far are in its conversation now.
+            || team.begin(turn.agent, turn.label, answer::CONTINUE),
+        )
+        .await
     }
 
     fn agent(
@@ -254,7 +259,8 @@ impl Crew {
         kit: &Kit,
         turn: &Turn<'_>,
         model: &Model,
-        reporter: impl Reporter,
+        reporter: Arc<impl Reporter>,
+        record: Record,
     ) -> Agent {
         let tag = Tag {
             agent: turn.agent.clone(),
@@ -301,7 +307,7 @@ impl Crew {
             crate::stock::prepare(tools, local_mcp, turn.permissions.clone(), routes.clone()),
             routes,
             turn.permissions.clone(),
-            Arc::new(reporter),
+            reporter,
             hooks,
         )
         .name("hey subagent")
@@ -375,7 +381,8 @@ impl Crew {
             .memory(team.store.clone())
             .tool(results.reader())
             .add_hook(results)
-            .add_hook(turn.artifacts.clone());
+            .add_hook(turn.artifacts.clone())
+            .add_hook(record);
         if let Some(max_tokens) = settings.max_tokens {
             builder = builder.max_tokens(max_tokens);
         }

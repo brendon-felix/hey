@@ -695,7 +695,9 @@ The agent can hand tasks to subagents with its `spawn_agents` tool, several at o
 on one task with the agent's own tools and replies with a report, which is all the agent sees;
 its tool calls show under its label as it works, and are permitted as the agent's are. The agent
 can follow up with `resume_agent` using the agent ID. A subagent remembers its earlier work until
-hey (or, with a remote, the host) restarts.
+hey (or, with a remote, the host) restarts. When its model fails for a reason that may pass, such
+as a lost connection, it tries again and goes on from its last step, as the agent does; one that
+fails for good can still be followed up with.
 
 `spawn_agents` and `resume_agent` wait for reports by default. Set `wait: false` to get a task ID
 for each job while it runs, and call `join_agents` with those `task_ids` to wait for the reports

@@ -9,6 +9,8 @@ mod presence;
 mod record;
 mod run;
 
+pub(crate) use record::Record;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
