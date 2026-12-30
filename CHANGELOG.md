@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Keep the agent's initial toolbox smaller: `download`, `image_search`, `compare_images`, `inspect_pdf`, `runner_read` and `runner_exec` are now found with `tool_search` when needed, while `read_pdf` and `todo` are offered from the start. Their permissions are unchanged.
 - Choose the shell the agent's `shell` and `spawn_process` use with `[tools] shell`, such as `["nu", "-c"]`. The agent is told which shell each machine uses. Update the host as well as the client before setting it on a client.
 - Allow MCP tools that run a different shell from the built-in one, such as `nu:evaluate` where `shell` runs `sh`. They are refused only on a machine whose built-in shell is the same.
 - Set what the terminal shows when starting with `welcome_message`, in place of "Hey!". Empty shows nothing; `greetings = false` still turns off both it and "Bye!".

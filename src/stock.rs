@@ -22,16 +22,14 @@ use crate::route::{ARG, Routes, Target};
 
 pub const GUIDANCE: &str = "\nPrefer hey's built-in tools to MCP for the same operation on the same machine. \
     Use `tool_search` for capabilities not in your direct toolbox. Call its `call_as` name with typed arguments, including `machine` when the result specifies it. Activations last for this run; use `mcp_call` only as a fallback. \
-    Deferred built-ins cover file moves and deletion, background processes, desktop notifications, \
-    terminal tables and clipboard, plans and todos, memory, and conversation and subagent management.";
+    Deferred built-ins cover file moves and deletion, downloads, image search and comparison, uploaded PDFs, \
+    enrolled runners, background processes, desktop notifications, \
+    terminal tables and clipboard, plans, memory, and conversation and subagent management.";
 
 const DIRECT: &[&str] = &[
     "read",
     "read_many",
-    crate::toolbox::RUNNER_READ,
-    crate::toolbox::RUNNER_EXEC,
-    "compare_images",
-    crate::pdf_media::TOOL,
+    "read_pdf",
     "list",
     "search",
     "edit",
@@ -40,9 +38,8 @@ const DIRECT: &[&str] = &[
     "shell",
     "fetch",
     "web_search",
-    "image_search",
-    "download",
     "skill",
+    crate::tools::TODO,
     "ask_user",
     crate::control::CONNECTIONS,
     crate::projects::TOOL,
