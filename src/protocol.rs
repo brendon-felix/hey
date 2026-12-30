@@ -351,6 +351,10 @@ pub struct Lent {
     /// What its agents are told of the machine's deferred MCP servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred: Option<String>,
+    /// What its `shell` runs a command with, such as `nu -c`; older clients
+    /// do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
 }
 
 /// One run, distinct from every other on the host, even across restarts.

@@ -696,24 +696,13 @@ pub fn normalize(url: &str) -> String {
     joined.trim_matches('/').to_lowercase()
 }
 
-/// A script that prints a git repository's state in sections, each opened by
-/// a `@name` line. It runs on either machine, in `sh` or PowerShell, so it
-/// uses only `echo`, `;` and `git`, with the path in single quotes. It does
-/// not fetch: ahead and behind are as of the last fetch.
+/// A command that prints a git repository's state. It runs on either machine,
+/// in whatever shell its user chose, so it is one plain command with the path
+/// in single quotes. It does not fetch: ahead and behind are as of the last
+/// fetch.
 pub fn report_script(path: &str) -> String {
-    let quoted = format!("'{}'", path.replace('\'', "''"));
-    let git = |marker: &str, args: &str| format!("echo '@{marker}'; git -C {quoted} {args}");
-    [
-        git("inside", "rev-parse --is-inside-work-tree"),
-        git("branch", "rev-parse --abbrev-ref HEAD"),
-        git("head", "rev-parse HEAD"),
-        git("dirty", "status --porcelain"),
-        git("upstream", "rev-parse --abbrev-ref '@{u}'"),
-        git("ahead", "rev-list --count '@{u}..HEAD'"),
-        git("behind", "rev-list --count 'HEAD..@{u}'"),
-        "echo '@end'".to_owned(),
-    ]
-    .join("; ")
+    let path = path.replace('\'', "''");
+    format!("git -C '{path}' status --porcelain=v2 --branch")
 }
 
 /// What [`report_script`] printed.
@@ -730,46 +719,36 @@ pub struct Report {
 
 impl Report {
     pub fn parse(text: &str) -> Self {
-        let mut sections: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut current = None;
+        let mut report = Report {
+            missing: true,
+            ..Report::default()
+        };
         for line in text.lines().map(str::trim_end) {
-            match line.strip_prefix('@') {
-                Some(name) if !name.contains(' ') => {
-                    current = Some(name);
-                    sections.entry(name).or_default();
-                }
-                _ => {
-                    if let (Some(name), false) = (current, line.is_empty()) {
-                        sections.entry(name).or_default().push(line);
+            if let Some(header) = line.strip_prefix("# branch.") {
+                report.missing = false;
+                let Some((name, value)) = header.split_once(' ') else {
+                    continue;
+                };
+                match name {
+                    "oid" if value != "(initial)" => report.head = value.to_owned(),
+                    "head" => report.branch = value.to_owned(),
+                    "upstream" => report.upstream = value.to_owned(),
+                    "ab" => {
+                        let mut counts = value
+                            .split(' ')
+                            .map(|count| count.trim_start_matches(['+', '-']).parse().ok());
+                        report.ahead = counts.next().flatten();
+                        report.behind = counts.next().flatten();
                     }
+                    _ => {}
                 }
+            } else if ["1 ", "2 ", "u ", "? "]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+            {
+                report.dirty += 1;
             }
         }
-        // Git's own complaints, which a shell may merge into the output, are
-        // not values.
-        let first = |name: &str| {
-            sections
-                .get(name)
-                .and_then(|lines| lines.first())
-                .filter(|line| !line.starts_with("fatal:") && !line.starts_with("error:"))
-                .map(|line| line.trim().to_owned())
-        };
-        let mut report = Report::default();
-        if first("inside").as_deref() != Some("true") {
-            report.missing = true;
-            return report;
-        }
-        report.branch = first("branch").unwrap_or_default();
-        report.head = first("head").unwrap_or_default();
-        report.dirty = sections.get("dirty").map_or(0, |lines| {
-            lines
-                .iter()
-                .filter(|line| !line.starts_with("fatal:") && !line.starts_with("error:"))
-                .count()
-        });
-        report.upstream = first("upstream").unwrap_or_default();
-        report.ahead = first("ahead").and_then(|value| value.parse().ok());
-        report.behind = first("behind").and_then(|value| value.parse().ok());
         report
     }
 
@@ -946,10 +925,22 @@ mod tests {
     fn a_report_parses_and_compares() {
         let report = |head: &str, dirty: usize| {
             Report::parse(&format!(
-                "@inside\ntrue\n@branch\nmain\n@head\n{head}\n@dirty\n{}@upstream\nfatal: none\n",
-                "M x\n".repeat(dirty)
+                "# branch.oid {head}\n# branch.head main\n# branch.upstream origin/main\n\
+                 # branch.ab +2 -1\n{}[exit code 0]",
+                "? x\n".repeat(dirty)
             ))
         };
+        let parsed = report("abc", 2);
+        assert_eq!(
+            (parsed.branch.as_str(), parsed.head.as_str()),
+            ("main", "abc")
+        );
+        assert_eq!(parsed.upstream, "origin/main");
+        assert_eq!(
+            (parsed.ahead, parsed.behind, parsed.dirty),
+            (Some(2), Some(1), 2)
+        );
+        assert!(Report::parse("fatal: not a git repository\n[exit code 128]").missing);
         assert_eq!(
             compare(&report("abc", 0), &report("abc", 0)),
             "synced: same commit, both clean"

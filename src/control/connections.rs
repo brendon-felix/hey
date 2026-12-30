@@ -146,6 +146,7 @@ mod tests {
             machine: "laptop".into(),
             tools: vec![tool("shell").definition(), tool("other").definition()],
             deferred: None,
+            shell: None,
         };
         let routes = Routes::new("fermi", &lent, &[tool("shell")]).with_run(run.clone());
         let connections = Connections {

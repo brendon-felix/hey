@@ -457,7 +457,7 @@ impl<R: Reporter> AgentHook for Approval<R> {
         {
             return DispatchAction::skip(error);
         }
-        if let Some(message) = crate::mcp::deferred::overlap(name, args) {
+        if let Some(message) = self.routes.overlap(name, args) {
             return DispatchAction::skip(message);
         }
         let operation = self.activation.operation(name, args);

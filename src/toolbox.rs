@@ -230,7 +230,7 @@ impl Mcp {
             };
             connected.servers.push(report);
         }
-        connected.deferred = Arc::new(Deferred::new(deferred_servers));
+        connected.deferred = Arc::new(Deferred::new(deferred_servers, self.tools.shell.clone()));
         connected.resources = resources.into();
         let origins = origins(&self.web, &connected, self.push_configured);
         connected.rules = Permissions::resolved(
@@ -370,6 +370,11 @@ impl Toolbox {
         self.mcp.clone()
     }
 
+    /// The shell this machine's commands run in.
+    pub fn shell(&self) -> &crate::sh::Shell {
+        &self.mcp.tools.shell
+    }
+
     pub fn servers(&self) -> Vec<ServerReport> {
         self.mcp.snapshot().servers.clone()
     }
@@ -439,7 +444,7 @@ impl Toolbox {
         if !exec_runners.is_empty() {
             tools.push(dynamic(runner_exec::RunnerExec(exec_runners)));
         }
-        (tools, connected.deferred.tools().cloned().collect())
+        (tools, connected.deferred.offered().cloned().collect())
     }
 
     fn tools_from(
@@ -455,6 +460,7 @@ impl Toolbox {
             confine,
             live,
         } = place;
+        let workspace = Arc::new((*workspace).clone().with_shell(self.shell().clone()));
         let launcher = match &base {
             Some(dir) => Launcher::default().in_dir(dir),
             None => Launcher::default(),
@@ -466,7 +472,7 @@ impl Toolbox {
             spill: agent::spill(),
         };
         let located = |tool| located(tool, workspace.clone(), base.clone(), confine);
-        let background = located(dynamic(spawn()));
+        let background = located(in_shell(dynamic(spawn()), self.shell()));
         let shell = Shell {
             workspace: workspace.clone(),
             launcher,
@@ -475,7 +481,10 @@ impl Toolbox {
             confine,
             ..Shell::default()
         };
-        let shell = backgrounded(located(dynamic(shell)), background.clone());
+        let shell = backgrounded(
+            located(in_shell(dynamic(shell), self.shell())),
+            background.clone(),
+        );
         let builtin = [
             dynamic(Read {
                 workspace: workspace.clone(),
@@ -595,6 +604,21 @@ pub fn dynamic<T: Tool + 'static>(tool: T) -> DynamicTool {
         })
     })
     .with_annotations(annotations)
+}
+
+/// `tool`, which starts a command, saying which shell it runs in.
+fn in_shell(tool: DynamicTool, shell: &crate::sh::Shell) -> DynamicTool {
+    let definition = tool.definition();
+    DynamicTool::new_with_context(
+        definition.name,
+        shell.describe(&definition.description),
+        definition.parameters,
+        move |context, args| {
+            let tool = tool.clone();
+            Box::pin(async move { tool.run_with(context, args).await })
+        },
+    )
+    .with_annotations(definition.annotations)
 }
 
 /// `tool`, which starts a command, checking first that the directory it is to
@@ -881,6 +905,34 @@ mod tests {
             std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
             1
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commands_run_in_the_configured_shell() {
+        use serde_json::json;
+
+        // `echo` stands in for a shell: it prints how it was called.
+        let run = async |shell: &str| {
+            let config = format!("[tools]\nshell = [\"{shell}\", \"-x\"]");
+            let toolbox = Toolbox::new(&toml::from_str(&config).unwrap()).unwrap();
+            let tools = toolbox.tools(&Seen::default(), Place::here(None), None);
+            let find = |name: &str| tools.iter().find(|tool| tool.name() == name).unwrap();
+            for name in ["shell", "spawn_process"] {
+                let description = find(name).definition().description;
+                assert!(
+                    description.contains(&format!("`{shell} -x`")),
+                    "{description}"
+                );
+                assert!(!description.contains("`sh -c`"), "{description}");
+            }
+            find("shell").run(json!({"command": "a | b"})).await
+        };
+        let output = run("echo").await.unwrap().into_content();
+        let text = output[0].as_text().unwrap();
+        assert!(text.starts_with("-x a | b\n"), "{text}");
+        let error = run("hey-no-such-shell").await.unwrap_err();
+        assert!(error.message().contains("`hey-no-such-shell`"), "{error}");
     }
 
     #[cfg(unix)]

@@ -93,13 +93,16 @@ impl Kit {
                 .collect(),
         };
         let Some(lent) = &self.lent else {
-            let routes = Routes::host_only(&self.host).with_projects(self.projects.clone());
+            let routes = Routes::host_only(&self.host)
+                .with_projects(self.projects.clone())
+                .with_shell(self.toolbox.shell().clone());
             return (own, Arc::new(routes), local_mcp);
         };
         let routes = Arc::new(
             Routes::new(&self.host, lent, &own)
                 .with_run(self.run.clone())
-                .with_projects(self.projects.clone()),
+                .with_projects(self.projects.clone())
+                .with_shell(self.toolbox.shell().clone()),
         );
         let mut tools: Vec<DynamicTool> = own
             .into_iter()
@@ -131,8 +134,21 @@ impl Kit {
         let description = format!(
             "{description} A machine of the user's that opens this conversation while it runs can be named too; a call naming one that is not following it fails and lists those that are."
         );
-        let (run, routes) = (self.run.clone(), routes.clone());
         let name = definition.name.clone();
+        let shell = self.lent.as_ref().and_then(|lent| lent.shell.as_deref());
+        let description = match shell {
+            Some(shell)
+                if matches!(name.as_str(), "shell" | "spawn_process")
+                    && shell != self.toolbox.shell().label() =>
+            {
+                format!(
+                    "{description} On `{client}` the command runs with `{shell}` instead: write \
+                     it in that shell's syntax there. Other machines may use yet another shell."
+                )
+            }
+            _ => description,
+        };
+        let (run, routes) = (self.run.clone(), routes.clone());
         DynamicTool::new_with_context(
             definition.name,
             description,
@@ -249,6 +265,8 @@ pub struct Routes {
     /// The run, whose followers include clients that joined after it began.
     run: Option<Arc<Run>>,
     projects: Option<Arc<Projects>>,
+    /// The shell the host's commands run in.
+    shell: crate::sh::Shell,
 }
 
 impl std::fmt::Debug for Routes {
@@ -324,6 +342,7 @@ impl Routes {
             on,
             run: None,
             projects: None,
+            shell: crate::sh::Shell::default(),
         }
     }
 
@@ -336,6 +355,20 @@ impl Routes {
     pub fn with_projects(mut self, projects: Arc<Projects>) -> Self {
         self.projects = Some(projects);
         self
+    }
+
+    pub fn with_shell(mut self, shell: crate::sh::Shell) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// Why a call must use a built-in tool instead, when it runs on the host.
+    /// A client answers for its own calls, as its shell may differ.
+    pub fn overlap(&self, tool: &str, args: &str) -> Option<String> {
+        match self.target_of(tool, args) {
+            Ok(Target::Client(_)) => None,
+            _ => crate::mcp::deferred::overlap(tool, args, &self.shell),
+        }
     }
 
     /// `tool`, when it runs only on the host, taking a `machine` that names
@@ -569,6 +602,7 @@ mod tests {
                 .map(|name| tool(name, json!({ "type": "object" })).definition())
                 .collect(),
             deferred: None,
+            shell: None,
         };
         Routes::new("fermi", &lent, &own)
     }

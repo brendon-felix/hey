@@ -5,6 +5,8 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Choose the shell the agent's `shell` and `spawn_process` use with `[tools] shell`, such as `["nu", "-c"]`. The agent is told which shell each machine uses. Update the host as well as the client before setting it on a client.
+- Allow MCP tools that run a different shell from the built-in one, such as `nu:evaluate` where `shell` runs `sh`. They are refused only on a machine whose built-in shell is the same.
 - Set what the terminal shows when starting with `welcome_message`, in place of "Hey!". Empty shows nothing; `greetings = false` still turns off both it and "Bye!".
 - Pause, resume and stop a response in the terminal with `/pause`, `/resume` and `/stop`, offered only while one is in progress. `/resume` still continues another conversation when nothing is answering or a conversation is named. Update the host as well as the terminal.
 - Stop subagents ending early. One whose model does not take the thinking level asked for runs at the model's default, with a notice, instead of failing at once; and an agent that ends its reply while subagents still work is sent back to join them, rather than interrupting them.

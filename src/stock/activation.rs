@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{BUILTIN, CALL, MAX_FOUND, McpTool, SEARCH, name, tool_id};
-use crate::mcp::deferred::{call_arguments, preferred_builtin, resolved_builtin};
+use crate::mcp::deferred::{call_arguments, resolved_builtin};
 use crate::permissions::{Origin, Permission, Permissions, mcp_key, plans_with};
 use crate::route::{ARG, Routes, Target};
 
@@ -181,7 +181,7 @@ impl Activation {
             }
             (registered, None)
         } else {
-            if self.permissions.planning() || preferred_builtin(server, tool).is_some() {
+            if self.permissions.planning() {
                 return None;
             }
             let key = mcp_key(server, tool);

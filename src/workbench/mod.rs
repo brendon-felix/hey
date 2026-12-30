@@ -101,6 +101,7 @@ impl Workbench {
             machine: self.machine().to_owned(),
             tools,
             deferred: self.toolbox.preamble(),
+            shell: Some(self.toolbox.shell().label()),
         }
     }
 
@@ -218,7 +219,8 @@ impl Workbench {
         reporter: &impl Reporter,
     ) -> Result<(), String> {
         let machine = self.machine();
-        if let Some(message) = crate::mcp::deferred::overlap(&call.tool, &call.args) {
+        let shell = self.toolbox.shell();
+        if let Some(message) = crate::mcp::deferred::overlap(&call.tool, &call.args, shell) {
             return Err(message);
         }
         let called = crate::mcp::deferred::called(&call.tool, &call.args);

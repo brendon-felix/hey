@@ -661,10 +661,23 @@ To run every tool without asking, ignoring all rules:
 allow_all = true
 ```
 
+### The shell
+
+The agent's `shell` and `spawn_process` run commands with `sh -c`, or PowerShell (else `cmd`) on
+Windows. To use another shell, give its program and arguments; the command line comes last:
+
+```toml
+[tools]
+shell = ["nu", "-c"]
+```
+
+The agent is told which shell each machine uses. A client uses its own config's; put the setting
+under `[on.NAME.tools]` where machines sharing a config differ. Hooks keep the default shell.
+
 ### Background processes
 
 `shell` waits for its command to end, so the agent starts what runs on, such as a dev
-server, a watcher or a long build, with `spawn_process`: it runs with `sh -c` in a process
+server, a watcher or a long build, with `spawn_process`: it runs in the same shell, in a process
 group of its own, with no stdin, and the call returns its id at once. `process_output` reads
 what it printed, stdout and stderr together, from an offset or its last lines, waiting up to
 two minutes for more if asked; `process_list` lists them, and `process_kill` stops one and all
@@ -872,7 +885,8 @@ Stock hey loads its common built-ins directly and discovers other built-ins and 
 on demand. The model sees each MCP server's name and a short summary, not its inventory.
 `tool_search` returns a few relevant schemas, with built-ins first. `mcp_call` uses the called
 tool's own rules, including `mcp:<server>:<tool>` for MCP. Known MCP equivalents of built-ins
-(such as `nu:evaluate` for `shell`) cannot be used in place of the built-in.
+cannot be used in place of the built-in. One that runs a different shell is not an equivalent:
+`nu:evaluate` is refused only on a machine whose `[tools] shell` is Nushell.
 
 A server's `tools` setting still limits which of its tools hey can discover. The legacy
 `deferred` and `[tools] defer_mcp_above` settings are accepted but no longer affect exposure.

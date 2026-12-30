@@ -263,6 +263,13 @@ allow_all = false
 # "confirm" asks before each call and offers to allow the tool for the conversation.
 default = "confirm"
 
+# What `shell` and `spawn_process` run a command with: a program and its
+# arguments, which the command line follows. The program may use `~` and `$VAR`.
+# When unset, `sh -c`, or on Windows PowerShell (else `cmd`). Each machine uses
+# its own config's; set it under `[on.NAME.tools]` where they differ. Hooks keep
+# the default shell.
+# shell = ["nu", "-c"]
+
 # Most bytes of a result from an MCP tool, `fetch` or `web_search` the model
 # reads. The model reads all of a result before it can go on, at a few seconds
 # per 16 KiB on a local model, so a longer one is cut here and kept whole in a

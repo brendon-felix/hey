@@ -702,6 +702,8 @@ pub struct Tools {
     /// Run every tool without asking, whatever `default` and `permissions` say.
     pub allow_all: bool,
     pub default: Permission,
+    /// What `shell` and `spawn_process` run a command with.
+    pub shell: crate::sh::Shell,
     #[serde(deserialize_with = "over_default_rules")]
     pub permissions: BTreeMap<String, Permission>,
     /// Most bytes of a result from an MCP tool, `fetch` or `web_search` the
@@ -717,6 +719,7 @@ impl Default for Tools {
         Self {
             allow_all: false,
             default: Permission::Confirm,
+            shell: crate::sh::Shell::default(),
             permissions: permissions::default_rules(),
             result_bytes: 16 * 1024,
             defer_mcp_above: None,
@@ -1215,6 +1218,7 @@ mod tests {
         assert!(documented.hooks.is_empty());
         assert_eq!(documented.tools.allow_all, built_in.tools.allow_all);
         assert_eq!(documented.tools.default, built_in.tools.default);
+        assert_eq!(documented.tools.shell, built_in.tools.shell);
         assert_eq!(documented.tools.permissions, built_in.tools.permissions);
         assert_eq!(documented.tools.result_bytes, built_in.tools.result_bytes);
         assert_eq!(
@@ -1248,6 +1252,8 @@ mod tests {
         );
         assert!(error("wrap_width = 80").contains("unknown field"));
         assert!(error("[tools]\ndefault = \"maybe\"").contains("unknown variant"));
+        assert!(error("[tools]\nshell = []").contains("needs a program"));
+        assert!(error("[tools]\nshell = [\" \", \"-c\"]").contains("needs a program"));
         assert!(error("thinking = \"huge\"").contains("unknown variant"));
         assert!(error("[server]\ntoken = \"t\"\ntoken_file = \"f\"").contains("not both"));
     }

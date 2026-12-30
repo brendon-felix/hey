@@ -61,11 +61,14 @@ fn mcp(tool: &str, action: DynamicTool) -> McpTool {
 }
 
 fn stand_ins(tools: Vec<McpTool>, permissions: Arc<Permissions>) -> Vec<DynamicTool> {
-    let deferred = Arc::new(Deferred::new(vec![Server {
-        name: "demo".into(),
-        summary: None,
-        tools,
-    }]));
+    let deferred = Arc::new(Deferred::new(
+        vec![Server {
+            name: "demo".into(),
+            summary: None,
+            tools,
+        }],
+        crate::sh::Shell::default(),
+    ));
     deferred::tools(&deferred, Some(permissions))
 }
 
@@ -229,6 +232,7 @@ async fn old_client_receives_typed_mcp_call_through_its_gateway_and_host_plan_mo
         machine: "laptop".into(),
         tools: raw.iter().map(DynamicTool::definition).collect(),
         deferred: None,
+        shell: None,
     };
     let routes = Arc::new(Routes::new("fermi", &lent, &raw));
     let script = MockCompletionModel::from_turns([

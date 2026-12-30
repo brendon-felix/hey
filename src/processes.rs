@@ -9,6 +9,7 @@
 //! and kills them all when hey exits.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -137,7 +138,8 @@ fn ended(status: std::process::ExitStatus) -> String {
     }
 }
 
-/// Starts `command` with `sh -c` in `dir` of `workspace`, in the background.
+/// Starts `command` in `dir` of `workspace`, in the background. The workspace
+/// puts the shell to use in place of `sh -c`.
 fn spawn(
     workspace: &dyn Workspace,
     launcher: &Launcher,
@@ -149,8 +151,8 @@ fn spawn(
         stdin: None,
         merge_stderr: true,
     };
-    let (program, args) = crate::sh::command_line(command);
-    let process = workspace.spawn(launcher, dir, &program, &args, how)?;
+    let line = [OsString::from("-c"), OsString::from(command)];
+    let process = workspace.spawn(launcher, dir, OsStr::new("sh"), &line, how)?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let state = State {
         spill: spill.and_then(|spill| spill.create(&format!("process-{id}")).ok()),
@@ -211,7 +213,7 @@ pub struct SpawnProcess {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpawnArgs {
-    /// The command, run with `sh -c`.
+    /// The command line.
     pub command: String,
     /// The directory it runs in; default the current directory.
     #[serde(default)]
@@ -265,7 +267,7 @@ impl Tool for SpawnProcess {
             &args.command,
             self.spill.as_ref(),
         )
-        .map_err(|error| ToolExecutionError::other(format!("could not run sh: {error}")))?;
+        .map_err(|error| ToolExecutionError::other(format!("could not run the shell: {error}")))?;
         Ok(format!(
             "Started background process {id}. Read its output with `process_output`, and stop it with `process_kill`."
         ))

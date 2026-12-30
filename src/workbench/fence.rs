@@ -20,6 +20,7 @@ pub struct Fenced {
     excluded: Vec<PathBuf>,
     admitted: Option<Vec<PathBuf>>,
     edit_version: Option<(PathBuf, ContentHash)>,
+    shell: crate::sh::Shell,
 }
 
 impl Fenced {
@@ -28,7 +29,14 @@ impl Fenced {
             excluded,
             admitted: None,
             edit_version: None,
+            shell: crate::sh::Shell::default(),
         }
+    }
+
+    /// Runs the built-in tools' commands in `shell`.
+    pub(crate) fn with_shell(mut self, shell: crate::sh::Shell) -> Self {
+        self.shell = shell;
+        self
     }
 
     pub(crate) fn guarded_edit(&self, path: PathBuf, expected: ContentHash) -> Self {
@@ -315,9 +323,15 @@ impl Workspace for Fenced {
         if let Some(dir) = dir.or(launcher.cwd.as_deref()) {
             self.check(dir)?;
         }
-        // The built-in shell asks for `sh -c`; Windows has no `sh`.
-        let (program, args) = crate::sh::invocation(program, args);
-        Local.spawn(launcher, dir, &program, &args, how)
+        // The built-in tools ask for `sh -c`; Windows has no `sh`, and the
+        // user may have chosen another shell.
+        let (program, args) = self.shell.invocation(program, args);
+        Local
+            .spawn(launcher, dir, &program, &args, how)
+            .map_err(|error| {
+                let program = program.to_string_lossy();
+                io::Error::new(error.kind(), format!("cannot start `{program}`: {error}"))
+            })
     }
 }
 

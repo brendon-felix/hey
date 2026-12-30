@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::mcp::deferred::rank::{Candidate, ranked};
 use crate::mcp::deferred::{
     BUILTIN, CALL, MAX_FOUND, SEARCH, builtin_call, call_arguments, check_gateway, no_match,
-    only_server, preferred_builtin,
+    only_server,
 };
 use crate::permissions::{Permission, Permissions, plans_with};
 use crate::route::{ARG, Routes, Target};
@@ -158,7 +158,9 @@ pub(crate) fn prepare(
                                             && (!planning || plans_with(tool))
                                             && routes.target_of(tool, &route_args).is_ok_and(|on| on == target)
                                     } else {
-                                        !planning && preferred_builtin(source, tool).is_none()
+                                        // The machine searched leaves out what its
+                                        // own built-ins replace.
+                                        !planning
                                     }
                                 })
                             }));
@@ -193,11 +195,6 @@ pub(crate) fn prepare(
                     let (name, inner) = builtin_call(&args, &routes).ok_or_else(invalid_arguments)?;
                     let tool = deferred.iter().find(|t| t.name().as_str() == name).ok_or_else(|| missing(name))?;
                     return tool.run_with(context, inner).await;
-                }
-                if let Some((server, tool)) = args.get("server").and_then(Value::as_str).zip(args.get("tool").and_then(Value::as_str))
-                    && let Some(builtin) = preferred_builtin(server, tool)
-                {
-                    return Err(ToolExecutionError::invalid_args(format!("Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`.")));
                 }
                 let call = mcp_call.ok_or_else(|| missing(CALL))?;
                 let arguments = call_arguments(&args).ok_or_else(invalid_arguments)?;
@@ -421,8 +418,7 @@ mod tests {
             Box::pin(async {
                 Ok(ToolOutput::json(json!([
                     {"server":"jira", "tool":"issue", "description":"Look up a ticket."},
-                    {"server":"github", "tool":"issue", "description":"Look up a ticket."},
-                    {"server":"nu", "tool":"evaluate", "description":"Issue a command."}
+                    {"server":"github", "tool":"issue", "description":"Look up a ticket."}
                 ])))
             })
         });
@@ -469,11 +465,6 @@ mod tests {
             let hits = output.as_json().unwrap().as_array().unwrap();
             assert_eq!(tool_id(&hits[0]), Some(expected), "{query}: {hits:?}");
             assert!(hits.len() <= MAX_FOUND);
-            assert!(
-                !hits
-                    .iter()
-                    .any(|hit| tool_id(hit) == Some(("nu", "evaluate")))
-            );
         }
         permissions.set_planning(true);
         let output = search
@@ -530,11 +521,6 @@ mod tests {
                 .await
                 .is_err()
         );
-        let overlap = call
-            .run(json!({"server":"nu","tool":"evaluate","arguments":{}}))
-            .await
-            .unwrap_err();
-        assert!(overlap.message().contains("built-in `shell`"));
         permissions.set_planning(true);
         let output = search.run(json!({"query":"delete"})).await.unwrap();
         assert!(output.as_json().is_none());

@@ -20,6 +20,7 @@ use rmcp::model::ResourceContents;
 use serde_json::{Value, json};
 
 use super::Tool;
+use crate::sh::Shell;
 
 pub(crate) mod rank;
 use rank::{Candidate, ranked};
@@ -34,9 +35,12 @@ pub const MAX_FOUND: usize = 4;
 pub const BUILTIN: &str = "builtin";
 
 /// Known same-machine equivalents; similar names alone do not imply overlap.
-pub fn preferred_builtin(server: &str, tool: &str) -> Option<&'static str> {
+/// A tool that runs another shell than the machine's built-in one, `shell`,
+/// is no equivalent.
+pub fn preferred_builtin(server: &str, tool: &str, shell: &Shell) -> Option<&'static str> {
     match (server, tool) {
-        ("nu", "evaluate") | ("macos", "Shell") => Some("shell"),
+        ("nu", "evaluate") => (shell.name() == "nu").then_some("shell"),
+        ("macos", "Shell") => shell.posix().then_some("shell"),
         ("filesystem", "read_file" | "read_text_file") => Some("read"),
         ("filesystem", "list_directory") => Some("list"),
         ("filesystem", "write_file") => Some("write"),
@@ -105,8 +109,9 @@ pub fn resolved_builtin(
 }
 
 /// Refuse the overlapping call before routing or asking, even if a model
-/// guesses a name instead of discovering it. Applies to older clients too.
-pub fn overlap(tool: &str, args: &str) -> Option<String> {
+/// guesses a name instead of discovering it. `shell` is that of the machine
+/// the call runs on, which alone knows it.
+pub fn overlap(tool: &str, args: &str, shell: &Shell) -> Option<String> {
     let parsed: Value;
     let (server, tool) = if tool == CALL {
         parsed = serde_json::from_str(args).ok()?;
@@ -117,7 +122,7 @@ pub fn overlap(tool: &str, args: &str) -> Option<String> {
     } else {
         tool.strip_prefix("mcp__")?.split_once("__")?
     };
-    let builtin = preferred_builtin(server, tool)?;
+    let builtin = preferred_builtin(server, tool, shell)?;
     Some(format!(
         "Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`."
     ))
@@ -134,6 +139,8 @@ pub struct Server {
 #[derive(Default)]
 pub struct Deferred {
     servers: Vec<Server>,
+    /// The shell of the machine they are on.
+    shell: Shell,
 }
 
 /// The original server/tool permission identity for a gateway call.
@@ -152,8 +159,8 @@ pub fn called(tool: &str, args: &str) -> Option<String> {
 }
 
 impl Deferred {
-    pub fn new(servers: Vec<Server>) -> Self {
-        Self { servers }
+    pub fn new(servers: Vec<Server>, shell: Shell) -> Self {
+        Self { servers, shell }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -162,6 +169,15 @@ impl Deferred {
 
     pub fn tools(&self) -> impl Iterator<Item = &Tool> {
         self.servers.iter().flat_map(|server| &server.tools)
+    }
+
+    /// The tools an agent may activate: all but those a built-in replaces.
+    pub fn offered(&self) -> impl Iterator<Item = &Tool> {
+        self.servers.iter().flat_map(|server| {
+            server.tools.iter().filter(|tool| {
+                preferred_builtin(&server.name, mcp_tool(tool), &self.shell).is_none()
+            })
+        })
     }
 
     /// What the model is told of the deferred servers: only what each is for.
@@ -201,7 +217,7 @@ impl Deferred {
             .filter(|of| server.is_none_or(|server| of.name == server))
             .flat_map(|of| of.tools.iter().map(move |tool| (of.name.as_str(), tool)))
             .filter_map(|(server, tool)| {
-                if preferred_builtin(server, mcp_tool(tool)).is_some()
+                if preferred_builtin(server, mcp_tool(tool), &self.shell).is_some()
                     || permissions.is_some_and(|p| {
                         p.planning()
                             || p.get(&tool.origin.identity(&tool.name))
@@ -377,7 +393,7 @@ pub fn tools(
                     else {
                         return Err(invalid("`server` and `tool` are required"));
                     };
-                    if let Some(builtin) = preferred_builtin(&server, &tool) {
+                    if let Some(builtin) = preferred_builtin(&server, &tool, &deferred.shell) {
                         return Err(invalid(format!(
                             "Use the built-in `{builtin}` on this machine instead of `{server}:{tool}`."
                         )));
@@ -555,14 +571,17 @@ mod tests {
     }
 
     fn deferred() -> Arc<Deferred> {
-        Arc::new(Deferred::new(vec![Server {
-            name: "web".into(),
-            summary: Some("Scrapes pages.".into()),
-            tools: vec![
-                tool("web", "scrape", "Scrape one page as Markdown"),
-                tool("web", "crawl", "Crawl a site, page after page"),
-            ],
-        }]))
+        Arc::new(Deferred::new(
+            vec![Server {
+                name: "web".into(),
+                summary: Some("Scrapes pages.".into()),
+                tools: vec![
+                    tool("web", "scrape", "Scrape one page as Markdown"),
+                    tool("web", "crawl", "Crawl a site, page after page"),
+                ],
+            }],
+            Shell::default(),
+        ))
     }
 
     #[tokio::test]
@@ -626,14 +645,19 @@ mod tests {
 
     #[tokio::test]
     async fn known_mcp_overlap_is_neither_discoverable_nor_callable() {
-        let deferred = Arc::new(Deferred::new(vec![Server {
-            name: "nu".into(),
-            summary: None,
-            tools: vec![
-                tool("nu", "evaluate", "run a command"),
-                tool("nu", "command_help", "describe a command"),
-            ],
-        }]));
+        let nu = Shell::try_from(vec!["nu".to_owned(), "-c".to_owned()]).unwrap();
+        let sh = Shell::try_from(vec!["sh".to_owned(), "-c".to_owned()]).unwrap();
+        let servers = || {
+            vec![Server {
+                name: "nu".into(),
+                summary: None,
+                tools: vec![
+                    tool("nu", "evaluate", "run a command"),
+                    tool("nu", "command_help", "describe a command"),
+                ],
+            }]
+        };
+        let deferred = Arc::new(Deferred::new(servers(), nu.clone()));
         let found = deferred.search("command", None, None);
         assert_eq!(found.len(), 1);
         assert_eq!(mcp_tool(found[0].1), "command_help");
@@ -645,14 +669,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.message().contains("built-in `shell`"));
-        assert!(overlap("mcp__nu__evaluate", "{}").is_some());
+        assert!(overlap("mcp__nu__evaluate", "{}", &nu).is_some());
         assert!(
             overlap(
                 CALL,
-                r#"{"server":"nu","tool":"evaluate","machine":"client"}"#
+                r#"{"server":"nu","tool":"evaluate","machine":"client"}"#,
+                &nu
             )
             .is_some()
         );
+        assert_eq!(deferred.offered().count(), 1);
+
+        // Where the built-in runs another shell, Nushell's is no duplicate.
+        let deferred = Arc::new(Deferred::new(servers(), sh.clone()));
+        assert_eq!(deferred.search("command", None, None).len(), 2);
+        assert_eq!(deferred.offered().count(), 2);
+        let [_, call] = <[DynamicTool; 2]>::try_from(tools(&deferred, None))
+            .ok()
+            .unwrap();
+        call.run(json!({"server":"nu","tool":"evaluate","arguments":{}}))
+            .await
+            .unwrap();
+        assert!(overlap("mcp__nu__evaluate", "{}", &sh).is_none());
+        assert!(overlap("mcp__macos__Shell", "{}", &sh).is_some());
+        assert!(overlap("mcp__macos__Shell", "{}", &nu).is_none());
     }
 
     #[test]
