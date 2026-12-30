@@ -531,6 +531,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
                 system_prompt,
                 style,
                 greetings: config.greetings,
+                welcome_message: config.welcome_message,
                 config_file: config.file,
                 editor: config.editor,
                 colors: config.display.colors,

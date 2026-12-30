@@ -5,6 +5,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 
 ## Unreleased
 
+- Set what the terminal shows when starting with `welcome_message`, in place of "Hey!". Empty shows nothing; `greetings = false` still turns off both it and "Bye!".
 - Pause, resume and stop a response in the terminal with `/pause`, `/resume` and `/stop`, offered only while one is in progress. `/resume` still continues another conversation when nothing is answering or a conversation is named. Update the host as well as the terminal.
 - Stop subagents ending early. One whose model does not take the thinking level asked for runs at the model's default, with a notice, instead of failing at once; and an agent that ends its reply while subagents still work is sent back to join them, rather than interrupting them.
 - Type everywhere in the terminal with the editor `[editor] mode` sets, Vi and Helix included: answers to the agent's questions, plan feedback, waiting messages, a remote's token, and the filters and fields of pickers and full-screen lists. In Vi and Helix mode, Esc leaves insert mode first and closes from normal mode.

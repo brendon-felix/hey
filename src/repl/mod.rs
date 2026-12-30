@@ -66,6 +66,7 @@ struct Session {
     while_answering: crate::config::WhileAnswering,
     outline_edit: crate::config::OutlineEdit,
     greetings: bool,
+    welcome_message: String,
     /// Where settings changed here are saved.
     config_file: Option<PathBuf>,
     status: SharedStatus,
@@ -144,6 +145,7 @@ pub struct Setup {
     pub system_prompt: Option<String>,
     pub style: Style,
     pub greetings: bool,
+    pub welcome_message: String,
     pub config_file: Option<PathBuf>,
     pub editor: crate::config::Editor,
     pub colors: bool,
@@ -193,6 +195,7 @@ impl Repl {
             while_answering: setup.editor.send_while_answering,
             outline_edit: setup.editor.outline_edit,
             greetings: setup.greetings,
+            welcome_message: setup.welcome_message,
             config_file: setup.config_file,
             status,
             watch,
@@ -226,8 +229,8 @@ impl Repl {
             mut session,
             mut editor,
         } = self;
-        if session.greetings {
-            snailprint("\nHey!\n", 10000);
+        if let Some(welcome) = welcome(session.greetings, &session.welcome_message) {
+            snailprint(&welcome, 10000);
         }
         session.program_status.idle();
         session.show_thread(false).await;
@@ -257,6 +260,12 @@ impl Repl {
         }
         Ok(())
     }
+}
+
+/// What to print when starting, if anything.
+fn welcome(greetings: bool, message: &str) -> Option<String> {
+    let message = message.trim_end();
+    (greetings && !message.is_empty()).then(|| format!("\n{message}\n"))
 }
 
 impl Session {
@@ -2093,6 +2102,17 @@ mod tests {
     use crate::{client::Client, config::Remote, protocol::Machine, workbench::Workbench};
 
     #[test]
+    fn welcome_shows_the_message_unless_off_or_empty() {
+        assert_eq!(welcome(true, "Hey!").as_deref(), Some("\nHey!\n"));
+        assert_eq!(
+            welcome(true, "Hi\nthere\n").as_deref(),
+            Some("\nHi\nthere\n")
+        );
+        assert_eq!(welcome(true, ""), None);
+        assert_eq!(welcome(false, "Hey!"), None);
+    }
+
+    #[test]
     fn prompt_project_matches_the_deepest_location_on_this_machine() {
         let at = |machine: &str, path: &str| Project {
             locations: BTreeMap::from([(machine.into(), path.into())]),
@@ -2150,6 +2170,7 @@ mod tests {
             system_prompt: None,
             style: style.clone(),
             greetings: false,
+            welcome_message: String::new(),
             config_file: None,
             editor: config.editor,
             colors: false,

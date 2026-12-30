@@ -23,6 +23,8 @@ pub struct Config {
     pub max_tokens: Option<u64>,
     pub max_turns: usize,
     pub greetings: bool,
+    /// What `greetings` shows when starting; nothing when empty.
+    pub welcome_message: String,
     /// Stay in the REPL after answering a message given on the command
     /// line, as `--interactive` does.
     pub interactive: bool,
@@ -66,6 +68,7 @@ impl Default for Config {
             max_tokens: None,
             max_turns: 150,
             greetings: true,
+            welcome_message: "Hey!".into(),
             interactive: false,
             providers: Providers::default(),
             display: Display::default(),
@@ -1163,6 +1166,8 @@ mod tests {
         let built_in = Config::default();
         assert_eq!(documented.model, built_in.model);
         assert_eq!(documented.max_turns, built_in.max_turns);
+        assert_eq!(documented.greetings, built_in.greetings);
+        assert_eq!(documented.welcome_message, built_in.welcome_message);
         assert_eq!(documented.interactive, built_in.interactive);
         assert_eq!(documented.display.theme, built_in.display.theme);
         assert_eq!(documented.display.wrap_width, built_in.display.wrap_width);
