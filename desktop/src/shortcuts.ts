@@ -1,5 +1,5 @@
 export type DesktopAction = 'new' | 'open' | 'commands' | 'sidebar' | 'settings' | 'back' | 'forward' | 'refresh' | 'help'
-  | 'close' | 'quit' | 'minimize' | 'fullscreen' | 'next-pane' | 'previous-pane';
+  | 'close' | 'quit' | 'minimize' | 'fullscreen' | 'next-pane' | 'previous-pane' | 'insert-mode' | 'normal-mode';
 
 const common = new Map<string, DesktopAction>([
   ['n', 'new'], ['o', 'open'], ['k', 'open'], ['b', 'sidebar'], [',', 'settings'], ['r', 'refresh'], ['q', 'quit'],
@@ -19,6 +19,10 @@ export function desktopShortcut(event: KeyboardEvent, mac: boolean, editing: boo
     if (key === 'arrowright') return 'forward';
   }
   if (mac && ctrl && meta && !alt && !shift && key === 'f') return 'fullscreen';
+  if (ctrl && !shift && (mac ? meta && !alt : alt && !meta)) {
+    if (key === 'i') return 'insert-mode';
+    if (key === 'n') return 'normal-mode';
+  }
   if (alt || !(mac ? meta && !ctrl : ctrl && !meta)) return;
   if (shift) {
     if (key === 'k') return 'commands';

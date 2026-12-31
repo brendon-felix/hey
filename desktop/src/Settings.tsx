@@ -104,6 +104,7 @@ export function KeyboardSettings({ isMac, vimEnabled, onChange }: { isMac: boole
     ['gg / G', 'Go to the top or bottom.'], ['Ctrl+u / Ctrl+d', 'Move up or down half a page.'],
     ['Ctrl+n / Ctrl+p', 'Move through search, model, and command results without leaving the keyboard.'],
     ['i', 'Focus the composer in Insert mode.'], ['Esc', 'Return to Normal mode; press again to leave the editor.'],
+    [isMac ? 'Ctrl+⌘I / Ctrl+⌘N' : 'Ctrl+Alt+I / Ctrl+Alt+N', 'Switch the editor to Insert or Normal mode from any mode.'],
     ['w b e 0 $ f t', 'Move by word, to a line edge, or to a character in the editor.'],
     ['d c y p u .', 'Delete, change, yank, put, undo, or repeat an edit; v selects.'],
   ];

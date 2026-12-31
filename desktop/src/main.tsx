@@ -737,6 +737,10 @@ function App() {
     // Do not replace a prompt edit or interrupt a connection form while it submits.
     if (connecting || managerDirty.current || sheet?.type === 'text') return;
     if (action === 'next-pane' || action === 'previous-pane') { cyclePane(action === 'next-pane' ? 1 : -1); return; }
+    if (action === 'insert-mode' || action === 'normal-mode') {
+      if (!sheet && !menu) vimComposer.current?.setMode(action === 'insert-mode' ? 'insert' : 'normal');
+      return;
+    }
     setMenu(null);
     switch (action) {
       case 'new': select(null, true); break;

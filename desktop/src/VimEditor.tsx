@@ -3,8 +3,10 @@ import { EditorState, Prec, Transaction } from '@codemirror/state';
 import { EditorView, drawSelection, keymap, placeholder as hint } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, insertNewline } from '@codemirror/commands';
 import { getCM, vim, Vim } from '@replit/codemirror-vim';
+import { desktopShortcut } from './shortcuts';
+import { dictation, setVimMode, type VimMode } from './vimMode';
 
-export interface VimHandle { focus: (insert?: boolean) => void; replace: (from: number, to: number, text: string) => void }
+export interface VimHandle { focus: (insert?: boolean) => void; setMode: (mode: VimMode) => void; replace: (from: number, to: number, text: string) => void }
 interface Props {
   ref?: Ref<VimHandle>;
   value: string;
@@ -39,6 +41,11 @@ export function VimEditor(props: Props) {
     const cm = getCM(editor);
     if (insert && cm?.state.vim && !cm.state.vim.insertMode) Vim.handleKey(cm, 'A', 'user');
     report(editor);
+  }, setMode(mode) {
+    const editor = view.current;
+    if (!editor) return;
+    editor.focus();
+    setVimMode(editor, mode);
   }, replace(from, to, text) {
     const editor = view.current;
     if (!editor || to > editor.state.doc.length) return;
@@ -50,9 +57,15 @@ export function VimEditor(props: Props) {
     const mount = parent.current;
     if (!mount) return;
     const editor = new EditorView({ parent: mount, state: EditorState.create({ doc: latest.current.value, extensions: [
+      Prec.highest(dictation()),
       Prec.highest(EditorView.domEventHandlers({
         keydown(event, current) {
           if (event.isComposing || event.keyCode === 229) return false;
+          const action = desktopShortcut(event, /Mac/.test(navigator.platform), true);
+          if (action === 'insert-mode' || action === 'normal-mode') {
+            setVimMode(current, action === 'insert-mode' ? 'insert' : 'normal');
+            return true;
+          }
           const state = getCM(current)?.state.vim;
           if (state?.insertMode && latest.current.onPickerKey?.(event)) return true;
           const input = state?.inputState;

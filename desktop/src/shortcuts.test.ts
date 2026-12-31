@@ -17,6 +17,13 @@ test('honors platform modifiers, pane traversal, and fullscreen', () => {
   assert.equal(desktopShortcut(event('ArrowRight', { altKey: true }), false, true), undefined);
 });
 
+test('sets the Vim mode directly on each platform', () => {
+  assert.equal(desktopShortcut(event('i', { ctrlKey: true, metaKey: true }), true, true), 'insert-mode');
+  assert.equal(desktopShortcut(event('n', { ctrlKey: true, metaKey: true }), true, true), 'normal-mode');
+  assert.equal(desktopShortcut(event('i', { ctrlKey: true, altKey: true }), false, true), 'insert-mode');
+  assert.equal(desktopShortcut(event('n', { ctrlKey: true, altKey: true }), false, true), 'normal-mode');
+});
+
 test('leaves Vim, ordinary typing, and IME input alone', () => {
   for (const key of ['[', 'w', 'd', 'p', 't', 'z']) {
     assert.equal(desktopShortcut(event(key, { ctrlKey: true }), false, true), undefined);

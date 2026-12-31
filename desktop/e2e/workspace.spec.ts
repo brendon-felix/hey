@@ -1163,6 +1163,38 @@ test('Vim stays in Insert mode after sending the first message of a new conversa
   await expect(editor).toHaveText('and a follow-up');
 });
 
+test('Vim takes dictated text in Insert mode and switches modes by shortcut', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('this is a test');
+  await page.keyboard.press('Escape');
+  await expect(badge).toHaveText('Normal');
+  // Dictation inserts text without a key event.
+  await page.keyboard.insertText(' delete');
+  await expect(badge).toHaveText('Insert');
+  await expect(editor).toHaveText('this is a test delete');
+
+  await page.keyboard.press('Control+Meta+n');
+  await expect(badge).toHaveText('Normal');
+  await page.keyboard.press('Control+Meta+n');
+  await expect(badge).toHaveText('Normal');
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('0x');
+  await expect(editor).toHaveText('his is a test delete');
+  await page.keyboard.press('Control+Meta+i');
+  await expect(badge).toHaveText('Insert');
+  await page.keyboard.press('Control+Meta+i');
+  await page.keyboard.type('T');
+  await expect(editor).toHaveText('This is a test delete');
+
+  await page.keyboard.press('F6');
+  await expect(editor).not.toBeFocused();
+  await page.keyboard.press('Control+Meta+i');
+  await expect(editor).toBeFocused();
+  await expect(badge).toHaveText('Insert');
+});
+
 test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields to the Normal cursor', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   const cursorLayer = page.locator('.composer .cm-cursorLayer:not(.cm-vimCursorLayer)');

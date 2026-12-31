@@ -176,6 +176,11 @@ mode, then **Esc** again to return to the transcript without losing the draft.
 In Insert mode **Enter** sends and **Shift+Enter** adds a newline;
 **⌘/Ctrl+Enter** sends or queues from any mode.
 
+**Ctrl+⌘I** and **Ctrl+⌘N** (**Ctrl+Alt+I** and **Ctrl+Alt+N** on Windows and
+Linux) switch to Insert or Normal mode from any mode; assign them to custom
+macOS Voice Control commands to change modes by voice. Text dictated in Normal
+mode switches to Insert automatically.
+
 Outside the editor, **h/l** move between sidebar, transcript, and composer;
 **j/k**, **gg/G**, and **Ctrl+u/d** navigate or scroll the focused pane.
 **l**, **o**, or **Enter** opens the focused sidebar conversation.
