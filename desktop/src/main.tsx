@@ -114,6 +114,7 @@ function App() {
   const sidebarView = useRef<HTMLElement>(null);
   const mainPane = useRef<HTMLElement>(null);
   const vimComposer = useRef<VimHandle>(null);
+  const focusOnSelect = useRef(false);
   const [composerMode, setComposerMode] = useState('normal');
   const [railWidth, setRailWidth] = useState(() => clampRail(Number(stored('rail-width')) || defaultRailWidth));
   const [resizingRail, setResizingRail] = useState(false);
@@ -297,10 +298,16 @@ function App() {
     if (id !== selected) {
       rememberScroll();
       setNavigation(old => ({ list: [...old.list.slice(0, old.index + 1), id], index: old.index + 1 }));
+      // Each conversation mounts its own editor, so focus must wait for that commit.
+      focusOnSelect.current = focus || !id;
       setSelected(id);
-    }
-    if (focus || !id) focusComposer();
+    } else if (focus || !id) focusComposer();
   }
+  useLayoutEffect(() => {
+    if (!focusOnSelect.current) return;
+    focusOnSelect.current = false;
+    focusComposer();
+  }, [selected]);
   function navigate(delta: number) {
     const i = navigation.index + delta;
     if (i < 0 || i >= navigation.list.length) return;

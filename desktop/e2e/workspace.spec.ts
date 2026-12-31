@@ -1140,6 +1140,29 @@ test('Vim starts in Insert mode when returning to a new conversation', async ({ 
   await expect(badge).toHaveText('Insert');
 });
 
+test('Vim stays in Insert mode after sending the first message of a new conversation', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('Start something new');
+  // A real host answers after the key event, when React no longer renders synchronously.
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    internals.invoke = async (command: string, args: any, options: any) => {
+      if (args?.method === 'POST' && args.path?.endsWith('/run')) await new Promise(resolve => setTimeout(resolve, 50));
+      return invoke(command, args, options);
+    };
+  });
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'New conversation' })).toHaveCount(0);
+  await expect(editor.locator('.cm-placeholder')).toBeVisible();
+  await expect(editor).toBeFocused();
+  await expect(badge).toHaveText('Insert');
+  await page.keyboard.type('and a follow-up');
+  await expect(editor).toHaveText('and a follow-up');
+});
+
 test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields to the Normal cursor', async ({ page }) => {
   const editor = page.getByRole('textbox', { name: 'Message to Hey' });
   const cursorLayer = page.locator('.composer .cm-cursorLayer:not(.cm-vimCursorLayer)');
