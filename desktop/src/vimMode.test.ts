@@ -4,6 +4,9 @@ import { isDictation } from './vimMode';
 
 test('tells dictated text from keys, dead keys, and pasted text', () => {
   assert.equal(isDictation('insertText', ' delete', false), true);
+  assert.equal(isDictation('', 'Hello', false), true);
+  assert.equal(isDictation('', 'Hello', true), false);
+  assert.equal(isDictation('', null, false), false);
   assert.equal(isDictation('insertCompositionText', 'Hello', false), true);
   assert.equal(isDictation('insertCompositionText', 'I', false), true);
   assert.equal(isDictation('insertCompositionText', 'I', true), false);

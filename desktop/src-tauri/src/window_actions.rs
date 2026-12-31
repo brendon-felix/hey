@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -15,6 +18,33 @@ pub(crate) fn desktop_shortcuts_ready(window: WebviewWindow, state: State<'_, Sh
     if window.label() == "main" {
         state.0.store(true, Ordering::Release);
     }
+}
+
+/// Enables or disables the Conversation menu's actions, by their IDs, as the workspace changes.
+#[tauri::command]
+pub(crate) fn desktop_menu_state(
+    window: WebviewWindow,
+    enabled: HashMap<String, bool>,
+) -> Reply<()> {
+    if window.label() != "main" {
+        return Err("Not the Hey workspace window.".into());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = window.app_handle().menu()
+        && let Some(conversation) = menu.get(CONVERSATION_MENU)
+        && let Some(conversation) = conversation.as_submenu()
+    {
+        for (id, enabled) in enabled {
+            if let Some(item) = conversation.get(&format!("{MENU_PREFIX}{id}"))
+                && let Some(item) = item.as_menuitem()
+            {
+                item.set_enabled(enabled).map_err(error)?;
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = enabled;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -71,6 +101,8 @@ pub(crate) fn request(app: &AppHandle, action: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 const MENU_PREFIX: &str = "hey-action-";
+#[cfg(target_os = "macos")]
+const CONVERSATION_MENU: &str = "hey-conversation";
 
 #[cfg(target_os = "macos")]
 pub(crate) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -126,6 +158,27 @@ pub(crate) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .separator()
         .fullscreen()
         .build()?;
+    // Disabled until the window reports what applies; see `desktop_menu_state`. Voice Control
+    // commands can name these titles, so keep them stable.
+    let contextual = |id, title| {
+        MenuItem::with_id(
+            app,
+            format!("{MENU_PREFIX}{id}"),
+            title,
+            false,
+            None::<&str>,
+        )
+    };
+    let conversation = SubmenuBuilder::with_id(app, CONVERSATION_MENU, "Conversation")
+        .item(&contextual("send", "Send Message")?)
+        .item(&contextual("stop", "Stop Response")?)
+        .separator()
+        .item(&contextual("plan", "Toggle Plan Mode")?)
+        .item(&contextual("tasks", "Show Tasks")?)
+        .separator()
+        .item(&contextual("insert-mode", "Insert Mode")?)
+        .item(&contextual("normal-mode", "Normal Mode")?)
+        .build()?;
     let history = SubmenuBuilder::new(app, "History")
         .item(&action("back", "Back", Some("Cmd+BracketLeft"))?)
         .item(&action("forward", "Forward", Some("Cmd+BracketRight"))?)
@@ -144,7 +197,16 @@ pub(crate) fn menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         )?)
         .build()?;
     MenuBuilder::new(app)
-        .items(&[&application, &file, &edit, &view, &history, &window, &help])
+        .items(&[
+            &application,
+            &file,
+            &edit,
+            &view,
+            &conversation,
+            &history,
+            &window,
+            &help,
+        ])
         .build()
 }
 

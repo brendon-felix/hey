@@ -18,7 +18,8 @@ export function setVimMode(view: EditorView, mode: VimMode) {
 
 /** Whether inserted text came from dictation, such as macOS Voice Control, rather than a key. */
 export function isDictation(inputType: string, text: string | null, keyed: boolean) {
-  if (keyed || !text || inputType !== 'insertText' && inputType !== 'insertCompositionText') return false;
+  // WebKit gives dictation that has alternative transcriptions no input type.
+  if (keyed || !text || !['insertText', 'insertCompositionText', ''].includes(inputType)) return false;
   // WebKit reports a dead key or IME's first character before its keydown, so one character is
   // ambiguous. A capital without Shift is a dictated word, such as "I".
   return text.length > 1 || /^\p{Lu}$/u.test(text);
@@ -58,15 +59,17 @@ export function dictation() {
       restore = null;
       // A Visual selection is replaced by the text, as it is in any text field.
       if (!resting(view)) return false;
-      if (!isDictation(event.inputType, event.data, keyed)) {
+      // WebKit puts text that replaces a range in rich text in dataTransfer instead.
+      const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? null;
+      if (!isDictation(event.inputType, text, keyed)) {
         if (back !== null) view.dispatch({ selection: { anchor: back } });
         return false;
       }
       setVimMode(view, 'insert');
       if (back !== null) view.dispatch({ selection: { anchor: back + 1 } });
-      if (event.inputType !== 'insertText' || !event.data) return false;
+      if (event.inputType === 'insertCompositionText' || !text || !event.cancelable) return false;
       // The browser would insert at the position from before the mode change.
-      view.dispatch(view.state.replaceSelection(event.data), { userEvent: 'input.type', scrollIntoView: true });
+      view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true });
       event.preventDefault();
       return true;
     },

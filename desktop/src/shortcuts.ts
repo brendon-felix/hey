@@ -1,5 +1,6 @@
 export type DesktopAction = 'new' | 'open' | 'commands' | 'sidebar' | 'settings' | 'back' | 'forward' | 'refresh' | 'help'
-  | 'close' | 'quit' | 'minimize' | 'fullscreen' | 'next-pane' | 'previous-pane' | 'insert-mode' | 'normal-mode';
+  | 'close' | 'quit' | 'minimize' | 'fullscreen' | 'next-pane' | 'previous-pane' | 'insert-mode' | 'normal-mode'
+  | 'send' | 'stop' | 'plan' | 'tasks';
 
 const common = new Map<string, DesktopAction>([
   ['n', 'new'], ['o', 'open'], ['k', 'open'], ['b', 'sidebar'], [',', 'settings'], ['r', 'refresh'], ['q', 'quit'],

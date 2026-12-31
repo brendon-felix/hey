@@ -91,6 +91,7 @@ test.beforeEach(async ({ page }, testInfo) => {
       invoke(command: string, args: any) {
         if (command === 'plugin:event|listen' && args.event === desktopEvent) { desktopListener = args.handler; return Promise.resolve(args.handler); }
         if (command === 'desktop_shortcuts_ready') return Promise.resolve();
+        if (command === 'desktop_menu_state') { (window as any).heyMenuState = args.enabled; return Promise.resolve(); }
         if (command === 'desktop_window_action') { windowActions.push(args.action); return Promise.resolve(); }
         if (command === 'show_desktop_notification') { notifications.push(args.kind); return Promise.resolve(); }
         if (['connect_saved', 'connect_cli', 'import_cli', 'connect', 'connect_workos', 'cancel_workos', 'open_link', 'forget_saved_connection'].includes(command)) {
@@ -198,7 +199,7 @@ test('desktop notifications are opt-in, persistent, and sent only for live chang
   const activity = (status: string, reconnect = false) => page.evaluate(({ status, reconnect }) => (window as any).heyActivity(status, reconnect), { status, reconnect });
   const openSettings = () => page.getByRole('button', { name: 'Settings', exact: true }).click();
   const setting = page.getByRole('switch', { name: 'Desktop notifications' });
-  await expect(page.getByRole('button', { name: /Alpha project/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Alpha project', exact: true })).toBeVisible();
   await openSettings();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await expect(setting).not.toBeChecked();
@@ -257,7 +258,7 @@ test('archived conversations expand alongside Recent without closing the transcr
 test('manual workspace refresh is read-only and preserves an unsent draft', async ({ page }) => {
   await page.getByRole('button', { name: 'Beta notes', exact: true }).click();
   await expect(page.getByText('formatted', { exact: true })).toBeVisible();
-  const draft = page.getByRole('textbox', { name: 'Message to Hey' });
+  const draft = page.getByRole('textbox', { name: 'Message Hey' });
   await draft.fill('Keep this draft');
   const writes = () => page.evaluate(() => (window as any).heyTestRequests.filter((entry: any) => entry.method === 'POST').length);
   await expect.poll(writes).toBeGreaterThan(0);
@@ -530,7 +531,7 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
   await expect(page.getByRole('dialog')).toContainText('working tree clean');
   await page.keyboard.press('Escape');
 
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   const submit = page.getByRole('button', { name: 'Follow-up actions' });
   await composer.fill('A queued reply');
   await submit.click();
@@ -561,7 +562,7 @@ test('inspect tool output and queue, steer, or interrupt without swapping thread
 test('a steered message is in the queue or the conversation, never both or neither', async ({ page }) => {
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   for (let i = 0; i < 2; i++) {
     await composer.fill('Same note');
     await page.getByRole('button', { name: 'Follow-up actions' }).click();
@@ -701,7 +702,7 @@ test('live updates leave an elastic scroll alone until the rebound settles', asy
 });
 
 test('loads older messages near the top without moving the reader', async ({ page }) => {
-  await page.getByRole('button', { name: 'Long conversation' }).click();
+  await page.getByRole('button', { name: 'Long conversation', exact: true }).click();
   const transcript = page.getByLabel('Conversation transcript');
   const message = (index: number) => transcript.getByText(`Saved message ${index}`, { exact: true });
   const queries = () => page.evaluate(() => (window as any).heyHistoryQueries as string[]);
@@ -733,7 +734,7 @@ test('loads older messages near the top without moving the reader', async ({ pag
 });
 
 test('a failed history page can be retried without losing the loaded transcript', async ({ page }) => {
-  await page.getByRole('button', { name: 'Long conversation' }).click();
+  await page.getByRole('button', { name: 'Long conversation', exact: true }).click();
   const transcript = page.getByLabel('Conversation transcript');
   await expect(transcript.getByText('Saved message 225', { exact: true })).toBeInViewport();
   await transcript.evaluate(el => { el.scrollTop = 0; });
@@ -754,7 +755,7 @@ test('Mac shortcuts open, navigate, move focus, and control the single window', 
   await search.fill('Beta');
   await press('Enter');
   await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   await composer.fill('Draft stays in this conversation');
   await press('F6');
   await expect(page.getByRole('button', { name: 'Beta notes', exact: true })).toBeFocused();
@@ -797,7 +798,7 @@ test('native quit skips confirmation for an unchanged edit', async ({ page }) =>
 test('native quit skips confirmation with host-queued messages and a running reply', async ({ page }) => {
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   await composer.fill('Saved on the host');
   await page.getByRole('button', { name: 'Follow-up actions' }).click();
   await page.getByRole('menuitem', { name: 'Queue after this reply' }).click();
@@ -838,7 +839,7 @@ test('native quit checks drafts outside the visible conversation and honors canc
   const send = (payload: string) => page.evaluate(action => (window as any).heyDesktopEvent(action), payload);
   await send('open');
   await page.getByRole('dialog', { name: 'Find conversation' }).getByRole('button', { name: 'Beta notes' }).click();
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   await composer.fill('Unsent elsewhere');
   await send('new');
   await expect(composer).toHaveValue('');
@@ -867,7 +868,7 @@ test('Windows shortcuts use Ctrl, Alt history, and F11; native close protects dr
   await page.keyboard.press('Alt+ArrowRight');
   await expect(page.getByText('Beta prompt', { exact: true })).toBeVisible();
   await page.keyboard.press('F11');
-  await page.getByRole('textbox', { name: 'Message to Hey' }).fill('Unsent Windows draft');
+  await page.getByRole('textbox', { name: 'Message Hey' }).fill('Unsent Windows draft');
   await page.evaluate(() => (window as any).heyDesktopEvent('close'));
   await page.getByRole('dialog', { name: 'Close Hey?' }).getByRole('button', { name: 'Close Anyway' }).click();
   expect(await page.evaluate(() => (window as any).heyWindowActions)).toEqual(['fullscreen', 'show', 'close']);
@@ -916,7 +917,7 @@ test('Mac toolbar material appears only on interaction or transcript underlap', 
 
   await toolbar.getByRole('button', { name: 'Conversation options' }).focus();
   await expect.poll(material).toBe('1');
-  await page.getByRole('textbox', { name: 'Message to Hey' }).focus();
+  await page.getByRole('textbox', { name: 'Message Hey' }).focus();
   await expect.poll(material).toBe('0');
 
   await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
@@ -973,7 +974,7 @@ for (const mode of ['docked', 'overlay'] as const) {
 
 for (const mode of ['plain', 'Vim']) {
   test(`${mode} composer shows a focus ring only after Tab, until a key is used in it`, async ({ page }) => {
-    const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+    const editor = page.getByRole('textbox', { name: 'Message Hey' });
     const ring = page.locator(mode === 'Vim' ? '.composer .cm-editor' : '.composer textarea');
     const tabIn = async () => {
       await page.keyboard.press('Shift+Tab');
@@ -1008,7 +1009,7 @@ for (const mode of ['plain', 'Vim']) {
 }
 
 test('Vim edits and undo stay inside the draft; pane motions do not type or send', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   await expect(editor).toBeFocused();
   await page.keyboard.type('alpha beta gamma');
   await page.keyboard.press('Escape');
@@ -1088,7 +1089,7 @@ test('Vim mode badges share existing controls without a permanent editor panel',
   await expect(panel.locator('input')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(panel).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Message to Hey' })).toHaveText('a draft');
+  await expect(page.getByRole('textbox', { name: 'Message Hey' })).toHaveText('a draft');
 
   await page.evaluate(() => (window as any).heyDesktopEvent('commands'));
   const commands = page.getByRole('dialog', { name: 'Commands' });
@@ -1114,14 +1115,14 @@ test('the goal badge follows the host, whichever client sets the goal', async ({
   await expect(badge).toHaveCount(0);
 
   // A running conversation hears of it from the run it follows.
-  await page.getByRole('button', { name: /Alpha project/ }).click();
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
   await expect(page.getByText('I checked the repository.')).toBeVisible();
   await page.evaluate(() => (window as any).heyAlphaEvent({ event: 'client', action: { action: 'set_goal', goal: 'lint is clean' } }));
   await expect(badge).toHaveAttribute('title', 'lint is clean');
 });
 
 test('Vim starts in Insert mode when returning to a new conversation', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
   await expect(editor).toBeFocused();
   await expect(badge).toHaveText('Insert');
@@ -1141,7 +1142,7 @@ test('Vim starts in Insert mode when returning to a new conversation', async ({ 
 });
 
 test('Vim stays in Insert mode after sending the first message of a new conversation', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
   await expect(editor).toBeFocused();
   await page.keyboard.type('Start something new');
@@ -1164,7 +1165,7 @@ test('Vim stays in Insert mode after sending the first message of a new conversa
 });
 
 test('Vim takes dictated text in Insert mode and switches modes by shortcut', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
   await expect(editor).toBeFocused();
   await page.keyboard.type('this is a test');
@@ -1195,8 +1196,70 @@ test('Vim takes dictated text in Insert mode and switches modes by shortcut', as
   await expect(badge).toHaveText('Insert');
 });
 
+test('Vim takes dictation without an input type and text carried in dataTransfer', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
+  const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('one');
+  for (const [inputType, transfer, text] of [['', false, ' two'], ['insertText', true, ' three']] as const) {
+    await page.keyboard.press('Escape');
+    await expect(badge).toHaveText('Normal');
+    const handled = await editor.evaluate((element, { inputType, transfer, text }) => {
+      const event = new InputEvent('beforeinput', { inputType, data: transfer ? null : text, bubbles: true, cancelable: true });
+      if (transfer) {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setData('text/plain', text);
+        Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      }
+      return !element.dispatchEvent(event);
+    }, { inputType, transfer, text });
+    expect(handled).toBe(true);
+    await expect(badge).toHaveText('Insert');
+  }
+  await expect(editor).toHaveText('one two three');
+});
+
+test('the Conversation menu follows the workspace and runs its actions, Vim modes included', async ({ page }) => {
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
+  const badge = page.locator('.composer').getByRole('status', { name: 'Vim mode' });
+  const state = () => page.evaluate(() => (window as any).heyMenuState);
+  const act = (action: string) => page.evaluate(action => (window as any).heyDesktopEvent(action), action);
+  const requests = (method: string, path: string) => page.evaluate(([method, path]) =>
+    (window as any).heyTestRequests.filter((r: any) => r.method === method && r.path.endsWith(path)).length, [method, path]);
+  await expect(editor).toBeFocused();
+  await expect.poll(state).toEqual({ send: false, stop: false, plan: true, tasks: true, 'insert-mode': true, 'normal-mode': true });
+  await act('normal-mode');
+  await expect(badge).toHaveText('Normal');
+  await act('insert-mode');
+  await expect(badge).toHaveText('Insert');
+  await act('plan');
+  await expect(page.locator('.composer').getByRole('button', { name: 'Plan mode' })).toBeVisible();
+  await act('tasks');
+  await expect(page.getByRole('dialog', { name: 'Conversation tasks' })).toBeVisible();
+  await expect.poll(state).toEqual({ send: false, stop: false, plan: false, tasks: false, 'insert-mode': false, 'normal-mode': false });
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Alpha project', exact: true }).click();
+  await expect.poll(async () => (await state()).stop).toBe(true);
+  await act('stop');
+  await expect.poll(() => requests('DELETE', '/alpha/run')).toBe(1);
+
+  await page.getByRole('button', { name: 'New conversation' }).click();
+  await act('send');
+  expect(await requests('POST', '/run')).toBe(0);
+  await editor.fill('Sent from the menu');
+  await expect.poll(async () => (await state()).send).toBe(true);
+  await act('send');
+  await expect.poll(() => requests('POST', '/run')).toBe(1);
+});
+
+test('conversation actions are visible without hovering', async ({ page }) => {
+  await expect(page.getByRole('button', { name: 'Actions for Beta notes' })).toBeVisible();
+});
+
 test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields to the Normal cursor', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   const cursorLayer = page.locator('.composer .cm-cursorLayer:not(.cm-vimCursorLayer)');
   const caret = cursorLayer.locator('.cm-cursor-primary');
   const block = page.locator('.composer .cm-fat-cursor');
@@ -1229,7 +1292,7 @@ test('the Vim Insert caret blinks on an empty draft, tracks typing, and yields t
 });
 
 test('Vim Insert mode completes host mentions without sending the draft', async ({ page }) => {
-  const editor = page.getByRole('textbox', { name: 'Message to Hey' });
+  const editor = page.getByRole('textbox', { name: 'Message Hey' });
   await expect(editor).toBeFocused();
   await page.keyboard.type('Use @skill:rev');
   await expect(page.getByRole('option', { name: /review/i })).toBeVisible();
@@ -1249,7 +1312,7 @@ test('Vim Insert mode completes host mentions without sending the draft', async 
 });
 
 test('standalone @ opens the local attachment picker and removes the trigger on selection', async ({ page }) => {
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   await composer.fill('Please read @');
   const picker = page.waitForEvent('filechooser');
   await composer.press('Enter');
@@ -1263,7 +1326,7 @@ test('standalone @ opens the local attachment picker and removes the trigger on 
 });
 
 test('preserve drafts across views, rename from context, edit previous prompt, and send', async ({ page }) => {
-  const composer = page.getByRole('textbox', { name: 'Message to Hey' });
+  const composer = page.getByRole('textbox', { name: 'Message Hey' });
   await composer.fill('Keep this new draft');
   await page.getByRole('button', { name: 'Beta notes', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Rename…' }).click();

@@ -181,6 +181,11 @@ Linux) switch to Insert or Normal mode from any mode; assign them to custom
 macOS Voice Control commands to change modes by voice. Text dictated in Normal
 mode switches to Insert automatically.
 
+On macOS, the **Conversation** menu has Send Message, Stop Response, Toggle
+Plan Mode, Show Tasks, Insert Mode, and Normal Mode, so Voice Control can reach
+them by name or from a custom command. Send Message queues or steers while a
+response is running, as **⌘Enter** does.
+
 Outside the editor, **h/l** move between sidebar, transcript, and composer;
 **j/k**, **gg/G**, and **Ctrl+u/d** navigate or scroll the focused pane.
 **l**, **o**, or **Enter** opens the focused sidebar conversation.

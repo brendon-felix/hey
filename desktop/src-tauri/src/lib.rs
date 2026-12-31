@@ -752,6 +752,7 @@ pub fn run() {
             open_link,
             show_desktop_notification,
             window_actions::desktop_shortcuts_ready,
+            window_actions::desktop_menu_state,
             window_actions::desktop_window_action
         ])
         .build(tauri::generate_context!())

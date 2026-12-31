@@ -741,6 +741,17 @@ function App() {
       if (!sheet && !menu) vimComposer.current?.setMode(action === 'insert-mode' ? 'insert' : 'normal');
       return;
     }
+    // The menu bar can lag behind the window, so check again what these need.
+    if (action === 'send' || action === 'stop' || action === 'plan' || action === 'tasks') {
+      if (!signedIn || sheet) return;
+      setMenu(null);
+      if (action === 'tasks') setSheet({ type: 'tasks', title: 'Conversation tasks' });
+      else if (busy) return;
+      else if (action === 'plan') void attempt(() => togglePlan());
+      else if (action === 'send') { if (hasDraft) send(undefined, true); }
+      else if (running) void attempt(() => stop(false));
+      return;
+    }
     setMenu(null);
     switch (action) {
       case 'new': select(null, true); break;
@@ -757,6 +768,17 @@ function App() {
         break;
     }
   };
+  const menuReady = signedIn && !sheet && !exitRequest && !connecting;
+  const canSend = menuReady && !busy && hasDraft;
+  const canStop = menuReady && !busy && running && !!selected;
+  const canPlan = menuReady && !busy;
+  const canSetMode = menuReady && vimEnabled;
+  useEffect(() => {
+    if (!isMac) return;
+    void invoke('desktop_menu_state', { enabled: {
+      send: canSend, stop: canStop, plan: canPlan, tasks: menuReady, 'insert-mode': canSetMode, 'normal-mode': canSetMode,
+    } }).catch(e => inform(messageOf(e), true));
+  }, [canSend, canStop, canPlan, menuReady, canSetMode]);
   useEffect(() => {
     let active = true;
     const subscription = listen<DesktopAction>('hey-desktop-action', ({ payload }) => {
@@ -893,8 +915,8 @@ function App() {
 
   const composer = <div className={`composer glass ${drag ? 'drop-active' : ''}`} onDragOver={event => { event.preventDefault(); if (event.dataTransfer.types.includes('Files')) setDrag(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrag(false); }} onDrop={event => { event.preventDefault(); setDrag(false); void addFiles(event.dataTransfer.files); }}>
     {draft.files.length > 0 && <div className="attachments">{draft.files.map((file, i) => <AttachmentChip key={`${file.path}:${i}`} name={file.path} remove={() => updateDraft({ files: (draftsRef.current[key]?.files ?? []).filter(attachment => attachment !== file) })} />)}</div>}
-    {vimEnabled ? <VimEditor key={key} ref={vimComposer} startInInsertMode={!selected} label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onModeChange={setComposerMode} onPickerKey={mentionKeydown} picker={picker} />
-      : <textarea ref={textarea} aria-label="Message to Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => { updateDraft({ text: event.target.value }); setMentionCursor(event.target.selectionStart); }} onSelect={event => setMentionCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionStart : null)} onBlur={() => setMentionCursor(null)} aria-autocomplete="list" aria-controls={picker?.id} aria-activedescendant={picker?.selectedId} onKeyDown={handleInput} onPaste={event => {
+    {vimEnabled ? <VimEditor key={key} ref={vimComposer} startInInsertMode={!selected} label="Message Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={text => updateDraft({ text })} onSend={submitComposer} onFiles={files => void addFiles(files)} onLeave={focusReading} onCursor={setMentionCursor} onModeChange={setComposerMode} onPickerKey={mentionKeydown} picker={picker} />
+      : <textarea ref={textarea} aria-label="Message Hey" placeholder={running ? 'Send a follow-up…' : 'Message Hey…'} value={draft.text} onChange={event => { updateDraft({ text: event.target.value }); setMentionCursor(event.target.selectionStart); }} onSelect={event => setMentionCursor(event.currentTarget.selectionStart === event.currentTarget.selectionEnd ? event.currentTarget.selectionStart : null)} onBlur={() => setMentionCursor(null)} aria-autocomplete="list" aria-controls={picker?.id} aria-activedescendant={picker?.selectedId} onKeyDown={handleInput} onPaste={event => {
         if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(event.clipboardData.files); }
       }} />}
     <div className="composer-bar">
@@ -914,7 +936,7 @@ function App() {
       <span className="composer-spacer" />
       {view?.run?.tokens && <small className="context-count" title="Context tokens">{new Intl.NumberFormat(undefined, { notation: 'compact' }).format(view.run.tokens)} tokens</small>}
       {vimEnabled && <VimModeBadge mode={composerMode} />}
-      <button id="composer-send" className={`send ${running && !hasDraft ? 'stop' : ''}`} type="button" disabled={busy || (!running && !hasDraft)} aria-label={running ? hasDraft ? 'Follow-up actions' : 'Stop run' : 'Send message'} title={running ? hasDraft ? 'Queue, steer, or interrupt' : 'Stop run' : 'Send message'} onClick={event => send(event)}><QueueIcon sending={busy} running={running} hasDraft={hasDraft} /></button>
+      <button id="composer-send" className={`send ${running && !hasDraft ? 'stop' : ''}`} type="button" disabled={busy || (!running && !hasDraft)} aria-label={running ? hasDraft ? 'Follow-up actions' : 'Stop response' : 'Send message'} title={running ? hasDraft ? 'Queue, steer, or interrupt' : 'Stop response' : 'Send message'} onClick={event => send(event)}><QueueIcon sending={busy} running={running} hasDraft={hasDraft} /></button>
     </div>
     {mentionOpen && <div className="mention-picker frosted"><div className="mention-heading">Mention or attach <span>↑ ↓ · Enter</span></div>
       <div id={picker?.id} role="listbox" aria-label="Mention suggestions" className="mention-list">
