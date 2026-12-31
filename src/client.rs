@@ -1409,6 +1409,7 @@ mod tests {
             task: Default::default(),
             goal: None,
             surface: Default::default(),
+            no_alert: false,
         };
 
         let events: Vec<Event> = client

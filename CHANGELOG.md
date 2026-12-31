@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org). See
 ## Unreleased
 
 - Alert the hey Android app through Firebase when a conversation finishes unseen or waits for you, even when the app is closed. Before, those alerts stopped about five minutes after you left it. Update the host before the app; an older app can show an alert twice in those five minutes.
+- Submit with `--background --no-alert` to skip the phone alert when the answer ends, for scripts that send their own. A question still alerts. Update the host as well as the client.
 - Reach more of Hey Desktop with macOS Voice Control: a Conversation menu sends, stops, toggles plan mode, shows tasks and sets the Vim mode; conversation action buttons are always visible; and the composer is named "Message Hey", as it reads. Recognize more forms of dictated text in Vim's Normal mode.
 - Keep the agent's initial toolbox smaller: `download`, `image_search`, `compare_images`, `inspect_pdf`, `runner_read` and `runner_exec` are now found with `tool_search` when needed, while `read_pdf` and `todo` are offered from the start. Their permissions are unchanged.
 - Choose the shell the agent's `shell` and `spawn_process` use with `[tools] shell`, such as `["nu", "-c"]`. The agent is told which shell each machine uses. Update the host as well as the client before setting it on a client.

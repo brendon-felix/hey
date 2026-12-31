@@ -84,6 +84,12 @@ impl Happened {
         }
     }
 
+    /// Whether to tell the phone, given whether the asker wanted no alert of
+    /// the end. A question always needs the user.
+    pub fn alerts(self, no_alert: bool) -> bool {
+        !no_alert || self == Self::Asking
+    }
+
     /// The name the app knows it by.
     fn name(self) -> &'static str {
         match self {
@@ -492,6 +498,16 @@ mod tests {
         ] {
             assert_eq!(Happened::between(None, &quiet), None);
         }
+    }
+
+    #[test]
+    fn no_alert_silences_the_end_but_not_a_question() {
+        assert!(!Happened::Finished.alerts(true));
+        assert!(Happened::Asking.alerts(true));
+        assert!(Happened::Finished.alerts(false));
+        let request = |json| serde_json::from_value::<crate::protocol::RunRequest>(json).unwrap();
+        assert!(!request(json!({"prompt": "a", "model": "m"})).no_alert);
+        assert!(request(json!({"prompt": "a", "model": "m", "no_alert": true})).no_alert);
     }
 
     #[test]

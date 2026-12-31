@@ -209,7 +209,8 @@ To send through the **hey Android app** instead of ntfy, set `fcm_key_file` to a
 account key, readable only by the host's user, and restart the host. Set it or `ntfy_url`, not both.
 Then turn on Notifications in an app built with the same Firebase project. `hey --serve` then also
 alerts the phone by itself when a conversation finishes unseen or waits for you, with fixed text that
-says nothing of the conversation, unless a hey client was focused. `push_notify` can also
+says nothing of the conversation, unless a hey client was focused. A script that sends its own alert
+can submit with `--background --no-alert` to skip the one for the end of the answer. `push_notify` can also
 name the conversation that tapping the alert opens. Scripts can send with `POST /v1/push` and a JSON
 `title`, `message` and optional `thread`, using the host's token. Keep this text neutral too: it goes
 through Google and may appear on your lock screen.

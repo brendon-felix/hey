@@ -170,6 +170,11 @@ struct Args {
     #[arg(long, conflicts_with_all = ["threads", "memories", "interactive", "serve", "login", "print", "json", "yes", "acp", "check_config"])]
     background: bool,
 
+    /// With --background, don't alert the phone when the answer ends, as when a
+    /// script sends its own alert; a question still alerts
+    #[arg(long, requires = "background")]
+    no_alert: bool,
+
     /// Stop the local background worker; its work can resume the next time hey runs
     #[arg(long, conflicts_with_all = ["prompt_path", "model", "think", "resume", "threads", "memories", "interactive", "remote", "serve", "login", "print", "json", "yes", "plan", "message", "acp", "check_config", "background"])]
     stop_local: bool,
@@ -452,6 +457,7 @@ async fn dispatch(args: Args, config: Config) -> Result<ExitCode> {
         );
         request.attachments = headless::attachments(&prompt);
         request.prompt = prompt;
+        request.no_alert = args.no_alert;
         if args.background {
             if args.plan {
                 backend.set_plan(&thread, true).await?;

@@ -155,6 +155,8 @@ struct Thread {
     last: Option<RunId>,
     /// Whether a client was focused as it last ended or began to ask.
     attended: bool,
+    /// Whether the phone is not told that the latest run ended.
+    no_alert: bool,
 }
 
 struct Ended {
@@ -536,6 +538,7 @@ impl Host {
                 task: Task::Answer,
                 goal: None,
                 surface,
+                no_alert: false,
             };
             match self
                 .start_with_claim(
@@ -797,6 +800,7 @@ impl Host {
                 ended: None,
                 last: None,
                 attended: false,
+                no_alert: false,
             }
         })
     }
@@ -1046,6 +1050,7 @@ impl Host {
                 host.publish(&threads);
             }
         };
+        let no_alert = request.no_alert;
         let shown = match request.task {
             Task::Answer => request.prompt.clone(),
             Task::Compact => format!("/compact {}", request.prompt).trim_end().to_owned(),
@@ -1118,6 +1123,7 @@ impl Host {
         thread.run = Some(run.clone());
         thread.before_run_message_at = last_message_at;
         thread.last = Some(run.id());
+        thread.no_alert = no_alert;
         self.publish(&threads);
         self.tasks
             .spawn(agent::in_directory(agent::run_directory(), work));
@@ -2611,7 +2617,8 @@ impl Host {
             if changed && self.pushes_activity() {
                 happened.extend(now.iter().filter_map(|(id, next)| {
                     let new = crate::push::Happened::between(activity.get(id), next)?;
-                    Some((id.clone(), new))
+                    let no_alert = threads.get(id).is_some_and(|thread| thread.no_alert);
+                    new.alerts(no_alert).then(|| (id.clone(), new))
                 }));
             }
             *activity = now;

@@ -59,6 +59,7 @@ pub fn request(prompt: String, options: RunOptions) -> RunRequest {
         task: Task::Answer,
         goal: None,
         surface: crate::protocol::Surface::current(),
+        no_alert: false,
     }
 }
 
@@ -73,6 +74,7 @@ pub fn compaction(focus: String, options: RunOptions) -> RunRequest {
         task: Task::Compact,
         goal: None,
         surface: crate::protocol::Surface::current(),
+        no_alert: false,
     }
 }
 

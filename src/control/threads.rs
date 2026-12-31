@@ -479,6 +479,7 @@ impl Tool for ThreadMessage {
             task: Task::Answer,
             goal: None,
             surface: Surface::Thread,
+            no_alert: false,
         };
         let origin = if existing {
             ThreadOrigin::Unknown

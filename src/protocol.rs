@@ -475,6 +475,10 @@ pub struct RunRequest {
     /// How this turn was submitted; absent on clients that do not report it.
     #[serde(default, skip_serializing_if = "Surface::is_unknown")]
     pub surface: Surface,
+    /// Whether the phone is not alerted when the answer ends, as the asker
+    /// sends its own alert. A question still alerts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_alert: bool,
 }
 
 /// How the user is talking to hey.
