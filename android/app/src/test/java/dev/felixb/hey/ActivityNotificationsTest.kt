@@ -17,6 +17,12 @@ class ActivityNotificationsTest {
         assertNull(activityAlert(activity("running"), activity("asking", archived = true)))
     }
 
+    @Test fun `pushes name the activity they are about`() {
+        assertEquals(ActivityAlert.Attention, ActivityAlert.named("attention"))
+        assertEquals(ActivityAlert.Finished, ActivityAlert.named("finished"))
+        for (other in listOf(null, "", "other")) assertNull(ActivityAlert.named(other))
+    }
+
     @Test fun `nothing alerts of what happened while a client was focused`() {
         for (status in listOf("asking", "unseen"))
             assertNull(activityAlert(activity("running"), activity(status).copy(attended = true)))

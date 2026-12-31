@@ -166,7 +166,7 @@ to set its machine's clipboard (OSC 52), which most modern terminals do.
 
 The [Desktop](desktop/README.md#desktop-notifications) and [Android](android/README.md#notifications)
 apps have opt-in OS alerts for live conversation activity. These are separate from the tools below
-and do not deliver push notifications when the app is closed.
+and do not arrive when the app is closed, except on Android with `fcm_key_file` set (below).
 
 None of these alerts, nor the terminal's, are sent if any hey client was focused when the answer ended
 or the question was asked, even if it showed another conversation. An answer counts as read once a
@@ -207,7 +207,9 @@ short title and message go through ntfy and may appear on your lock screen, so k
 
 To send through the **hey Android app** instead of ntfy, set `fcm_key_file` to a Firebase service
 account key, readable only by the host's user, and restart the host. Set it or `ntfy_url`, not both.
-Then turn on Notifications in an app built with the same Firebase project. `push_notify` can also
+Then turn on Notifications in an app built with the same Firebase project. `hey --serve` then also
+alerts the phone by itself when a conversation finishes unseen or waits for you, with fixed text that
+says nothing of the conversation, unless a hey client was focused. `push_notify` can also
 name the conversation that tapping the alert opens. Scripts can send with `POST /v1/push` and a JSON
 `title`, `message` and optional `thread`, using the host's token. Keep this text neutral too: it goes
 through Google and may appear on your lock screen.

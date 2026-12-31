@@ -12,7 +12,16 @@ import android.os.Build
 
 internal enum class ActivityAlert(val text: String) {
     Attention("A conversation needs your attention."),
-    Finished("A run finished. Open hey to see the result."),
+    Finished("A run finished. Open hey to see the result.");
+
+    companion object {
+        /** The alert a push from the host names, if it is about a conversation's activity. */
+        fun named(name: String?): ActivityAlert? = when (name) {
+            "attention" -> Attention
+            "finished" -> Finished
+            else -> null
+        }
+    }
 }
 
 // Snapshots on initial connection/reconnect are a baseline, not new events.

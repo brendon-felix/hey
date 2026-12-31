@@ -90,6 +90,8 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
     private var foreground = false
     private var requestedThread: String? = null
     private var pushJob: Job? = null
+    /** The host alerts this phone itself, so the app must not do so too. */
+    private var pushed = false
     private var activityJob: Job? = null
     private var backgroundActivityTimeout: Job? = null
     private var detailJob: Job? = null
@@ -167,13 +169,14 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
         val client = api ?: return
         val previous = pushJob
         previous?.cancel()
+        pushed = false
         pushJob = viewModelScope.launch {
             previous?.join() // Keep a quick off-and-on in order.
             val id = pushId(getApplication(), enabled)
             val status = try {
                 when {
                     id == null -> "Push isn’t available, so alerts stop about five minutes after you leave hey."
-                    enabled -> { client.registerDevice(id); "hey can alert you even when the app is closed." }
+                    enabled -> { client.registerDevice(id); pushed = api === client; "hey can alert you even when the app is closed." }
                     else -> { client.unregisterDevice(id); null }
                 }
             } catch (e: IOException) {
@@ -224,7 +227,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
             followSelected()
             watchOutbox()
         } else {
-            if (mutable.value.notificationsEnabled && notifications.systemEnabled()) {
+            if (!pushed && mutable.value.notificationsEnabled && notifications.systemEnabled()) {
                 // Best effort only: keep the existing status stream briefly, without
                 // a foreground service or new transcript reads.
                 backgroundActivityTimeout = viewModelScope.launch {
@@ -318,7 +321,7 @@ internal class HeyModel(application: Application) : AndroidViewModel(application
                         val old = mutable.value.activities
                         val selected = mutable.value.selected?.id
                         mutable.update { it.copy(activities = next, listError = null) }
-                        if (!foreground && !first && mutable.value.notificationsEnabled) {
+                        if (!foreground && !first && !pushed && mutable.value.notificationsEnabled) {
                             for ((id, activity) in next) activityAlert(old[id], activity)?.let { notifications.post(id, it) }
                         }
                         if (first || selected?.let { old[it]?.run != next[it]?.run || old[it]?.goal != next[it]?.goal } == true) {

@@ -12,11 +12,11 @@ Threads open at the newest 100 saved entries. As you scroll back, the app prefet
 
 ## Notifications
 
-In the conversation drawer, open **Server settings** and switch on **Notifications**. Allow notifications when Android asks. When you leave hey, it can show an OS alert if a run starts waiting for input or finishes with an unseen result. Nothing is shown if any hey client, on any device, was focused at that moment. Alerts don’t include conversation titles, messages, or tool arguments. Tapping one opens hey.
+In the conversation drawer, open **Server settings** and switch on **Notifications**. Allow notifications when Android asks. When you are away from hey, it can show an OS alert if a run starts waiting for input or finishes with an unseen result. Nothing is shown if any hey client, on any device, was focused at that moment. Alerts don’t include conversation titles, messages, or tool arguments. Tapping one opens the conversation.
 
-These activity alerts are best-effort: hey follows activity for up to five minutes after you leave, and Android can suspend the app sooner. Old activity isn't replayed as alerts on reconnect.
+With push set up, the host sends these alerts, so they arrive even when the app is closed. Without it they are best-effort: hey follows activity for up to five minutes after you leave, and Android can suspend the app sooner. Old activity isn't replayed as alerts on reconnect.
 
-The same switch registers the phone for push alerts, which hey sends with its `push_notify` tool and which arrive when the app is closed. Tapping one opens the conversation it names. This needs a build with your Firebase project's `app/google-services.json` (ignored by git; without it the app builds with push off) and a host with [`fcm_key_file`](../GUIDE.md#notifications) set. Settings shows whether push is working. The alert's title and message pass through Google.
+The same switch registers the phone for push, which also carries the alerts hey sends with its `push_notify` tool. Tapping one opens the conversation it names. This needs a build with your Firebase project's `app/google-services.json` (ignored by git; without it the app builds with push off) and a host with [`fcm_key_file`](../GUIDE.md#notifications) set. Settings shows whether push is working. The alert's title and message pass through Google.
 
 ## Build and install
 

@@ -58,7 +58,10 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (!alertsEnabled(this)) return
         val text = message.data["message"]?.takeIf(String::isNotBlank) ?: return
-        ActivityNotifications(this).push(message.messageId ?: text, message.data["title"] ?: "hey", text,
-            threadId(message.data["thread"]))
+        val thread = threadId(message.data["thread"])
+        val activity = ActivityAlert.named(message.data["activity"])
+        val notifications = ActivityNotifications(this)
+        if (activity != null && thread != null) notifications.post(thread, activity)
+        else notifications.push(message.messageId ?: text, message.data["title"] ?: "hey", text, thread)
     }
 }

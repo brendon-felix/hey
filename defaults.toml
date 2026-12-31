@@ -101,6 +101,8 @@ notify_after_secs = 0
 # ntfy_url = "https://ntfy.example.com/hey-alerts"
 # Or send through the hey Android app: a Firebase service account key file,
 # kept private. Set this or ntfy_url, not both. Restart the host to load it.
+# hey --serve then also alerts the phone when a conversation finishes unseen or
+# waits for you.
 # fcm_key_file = "~/.config/hey/firebase-key.json"
 
 [editor]

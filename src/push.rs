@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::notify_tool::{PUSH, check};
+use crate::protocol::{Activity, ThreadStatus};
 
 const API: &str = "https://fcm.googleapis.com";
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
@@ -51,6 +52,52 @@ pub struct Alert {
     /// ID of the hey conversation that tapping the alert opens.
     #[serde(default)]
     pub thread: Option<String>,
+}
+
+/// What a conversation did that the user should hear of. The text is fixed, as
+/// it passes through Google and may show on the lock screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Happened {
+    Asking,
+    Finished,
+}
+
+impl Happened {
+    /// What is new in `next`, if anything; the same rules as the clients'.
+    pub fn between(old: Option<&Activity>, next: &Activity) -> Option<Self> {
+        if next.attended
+            || next.archived
+            || next.run.is_none()
+            || old.is_some_and(|old| old.archived)
+        {
+            return None;
+        }
+        let before = old.filter(|old| old.run == next.run).map(|old| old.status);
+        match (next.status, before) {
+            (ThreadStatus::Asking, before) if before != Some(ThreadStatus::Asking) => {
+                Some(Self::Asking)
+            }
+            (ThreadStatus::Unseen, None | Some(ThreadStatus::Running | ThreadStatus::Asking)) => {
+                Some(Self::Finished)
+            }
+            _ => None,
+        }
+    }
+
+    /// The name the app knows it by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Asking => "attention",
+            Self::Finished => "finished",
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Asking => "A conversation needs your attention.",
+            Self::Finished => "A run finished. Open hey to see the result.",
+        }
+    }
 }
 
 /// A phone's registration, as the app sends it.
@@ -194,8 +241,22 @@ impl Fcm {
         Ok(granted.access_token)
     }
 
+    /// Tells the phones, if there are any, what happened in `thread`.
+    pub async fn activity(&self, happened: Happened, thread: &str) -> Result<()> {
+        if self.devices()?.is_empty() {
+            return Ok(());
+        }
+        let data = json!({
+            "title": "hey",
+            "message": happened.message(),
+            "thread": thread,
+            "activity": happened.name(),
+        });
+        self.send(data).await.map(drop)
+    }
+
     /// Sends to every registered phone and says how many Firebase accepted.
-    pub async fn send(&self, title: &str, message: &str, thread: Option<&str>) -> Result<usize> {
+    async fn send(&self, data: Value) -> Result<usize> {
         let devices = self.devices()?;
         ensure!(
             !devices.is_empty(),
@@ -206,10 +267,6 @@ impl Fcm {
             "{}/v1/projects/{}/messages:send",
             self.0.api, self.0.account.project_id
         );
-        let mut data = json!({"title": title, "message": message});
-        if let Some(thread) = thread {
-            data["thread"] = thread.into();
-        }
         let (mut accepted, mut problem) = (0, "no registered phone is reachable".to_owned());
         for device in devices {
             // Data only, so the app shows it and can respect its own setting.
@@ -260,7 +317,11 @@ impl Fcm {
                 "thread must be a conversation ID",
             ));
         }
-        self.send(title, message, thread)
+        let mut data = json!({"title": title, "message": message});
+        if let Some(thread) = thread {
+            data["thread"] = thread.into();
+        }
+        self.send(data)
             .await
             .map_err(|error| ToolExecutionError::new(ToolErrorKind::Other, format!("{error:#}")))
     }
@@ -361,6 +422,76 @@ mod tests {
         fcm.unregister("good").unwrap();
         assert!(fcm.alert(&alert("2026-a_b")).await.is_err());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn activity_names_the_thread_and_needs_no_phone() {
+        let app = Router::new().route(
+            "/v1/projects/test/messages:send",
+            post(|Json(body): Json<Value>| async move {
+                let data = &body["message"]["data"];
+                match data["activity"] == "finished" && data["thread"] == "mine" {
+                    true => Json(json!({"name": "sent"})).into_response(),
+                    false => StatusCode::BAD_REQUEST.into_response(),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let fcm = fcm(dir.path(), &api);
+        fcm.activity(Happened::Finished, "mine").await.unwrap();
+        *fcm.0.access.lock().await =
+            Some(("access".into(), Instant::now() + Duration::from_secs(60)));
+        fcm.register("phone").unwrap();
+        fcm.activity(Happened::Finished, "mine").await.unwrap();
+        assert!(fcm.activity(Happened::Asking, "mine").await.is_err());
+        server.abort();
+    }
+
+    #[test]
+    fn only_new_unattended_activity_is_told() {
+        use ThreadStatus::{Asking, Idle, Running, Unseen};
+        let activity = |status, run| Activity {
+            run: Some(crate::protocol::RunId(run)),
+            status,
+            archived: false,
+            goal: None,
+            attended: false,
+        };
+        let between = |old, next| Happened::between(Some(&activity(old, 1)), &activity(next, 1));
+        assert_eq!(between(Running, Asking), Some(Happened::Asking));
+        assert_eq!(between(Running, Unseen), Some(Happened::Finished));
+        assert_eq!(between(Asking, Unseen), Some(Happened::Finished));
+        for (old, next) in [
+            (Asking, Asking),
+            (Asking, Running),
+            (Unseen, Unseen),
+            (Idle, Unseen),
+            (Running, Idle),
+        ] {
+            assert_eq!(between(old, next), None, "{old:?} to {next:?}");
+        }
+        let done = activity(Unseen, 2);
+        assert_eq!(
+            Happened::between(Some(&activity(Unseen, 1)), &done),
+            Some(Happened::Finished),
+            "another run"
+        );
+        for quiet in [
+            Activity {
+                attended: true,
+                ..done.clone()
+            },
+            Activity {
+                archived: true,
+                ..done.clone()
+            },
+            Activity { run: None, ..done },
+        ] {
+            assert_eq!(Happened::between(None, &quiet), None);
+        }
     }
 
     #[test]

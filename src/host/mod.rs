@@ -2605,11 +2605,40 @@ impl Host {
                 (id.clone(), activity)
             });
         let now: Activities = ran.chain(marked).collect();
+        let mut happened = Vec::new();
         self.activity.send_if_modified(|activity| {
             let changed = *activity != now;
+            if changed && self.pushes_activity() {
+                happened.extend(now.iter().filter_map(|(id, next)| {
+                    let new = crate::push::Happened::between(activity.get(id), next)?;
+                    Some((id.clone(), new))
+                }));
+            }
             *activity = now;
             changed
         });
+        if happened.is_empty() {
+            return;
+        }
+        let Some(fcm) = self.fcm() else { return };
+        for (id, happened) in happened {
+            let fcm = fcm.clone();
+            self.tasks.spawn(async move {
+                if let Err(error) = fcm.activity(happened, id.as_str()).await {
+                    tracing::warn!(
+                        thread = id.as_str(),
+                        error = format!("{error:#}"),
+                        "cannot alert the phone"
+                    );
+                }
+            });
+        }
+    }
+
+    /// Whether phones hear of what conversations do. Only a served host's can
+    /// be opened from a phone, and runs a restart cuts off are no news.
+    fn pushes_activity(&self) -> bool {
+        matches!(self.hosting, Hosting::Served { .. }) && !self.closing.load(Ordering::Acquire)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<SessionId, Thread>> {
