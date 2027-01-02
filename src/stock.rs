@@ -42,6 +42,7 @@ const DIRECT: &[&str] = &[
     crate::tools::TODO,
     "ask_user",
     crate::control::CONNECTIONS,
+    crate::control::THREADS,
     crate::projects::TOOL,
     crate::subagents::TOOL,
     crate::subagents::RESUME,
